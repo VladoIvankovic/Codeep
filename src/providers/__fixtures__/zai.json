@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "z.ai",
+      "name": "Z.AI (GLM Coding Plan)",
+      "kind": "generic",
+      "description": "GLM Coding Plan",
+      "hint": "Uses your Z.AI subscription — no per-token charges.",
+      "keyUrl": "https://z.ai/subscribe",
+      "envKey": ["ZAI_API_KEY", "ZHIPUAI_API_KEY"],
+      "flatFee": true,
+      "protocols": [
+        {
+          "protocol": "openai-chat",
+          "baseUrl": "https://api.z.ai/api/coding/paas/v4",
+          "auth": "bearer",
+          "nativeTools": true
+        },
+        {
+          "protocol": "anthropic",
+          "baseUrl": "https://api.z.ai/api/anthropic",
+          "auth": "bearer",
+          "nativeTools": true,
+          "preferredBy": ["mac"]
+        }
+      ],
+      "quirks": { "maxOutputTokens": 131072 },
+      "defaultModel": "glm-5.3",
+      "families": [
+        {
+          "match": ["glm-5-3", "glm-5-3-*"],
+          "contextWindow": 1000000,
+          "reasoning": {
+            "tiers": ["low", "high", "max"],
+            "maxSentAs": "max",
+            "param": { "anthropic": "reasoning_effort" }
+          }
+        },
+        {
+          "match": ["glm-5-2", "glm-5-2-*"],
+          "contextWindow": 1000000,
+          "reasoning": {
+            "tiers": ["high", "max"],
+            "maxSentAs": "max",
+            "param": { "anthropic": "reasoning_effort" }
+          }
+        }
+      ],
+      "models": {
+        "list": [
+          {
+            "id": "glm-5.3",
+            "name": "GLM-5.3",
+            "description": "Latest flagship for project-scale engineering (1M context)",
+            "price": { "in": 1.4, "out": 4.4 }
+          },
+          {
+            "id": "glm-5.3-flash",
+            "name": "GLM-5.3 Flash",
+            "description": "Same 1M context at roughly a ninth of the price",
+            "price": { "in": 0.15, "out": 0.5 }
+          },
+          {
+            "id": "glm-5.2",
+            "name": "GLM-5.2",
+            "description": "Routed to GLM-5.3 by the plan",
+            "replacedBy": "glm-5.3",
+            "price": { "in": 1.4, "out": 4.4 }
+          },
+          {
+            "id": "glm-5.1",
+            "name": "GLM-5.1",
+            "description": "Routed to GLM-5.3 by the plan",
+            "replacedBy": "glm-5.3",
+            "contextWindow": 200000,
+            "price": { "in": 1.4, "out": 4.4 }
+          },
+          {
+            "id": "glm-5",
+            "name": "GLM-5",
+            "description": "Codeep's extension of the plan's routing to GLM-5.3",
+            "replacedBy": "glm-5.3"
+          },
+          {
+            "id": "glm-5-turbo",
+            "name": "GLM-5 Turbo",
+            "description": "Routed to GLM-5.3 Flash",
+            "replacedBy": "glm-5.3-flash",
+            "contextWindow": 202752,
+            "price": { "in": 1.2, "out": 4.0 }
+          }
+        ],
+        "endpoint": null
+      }
+    }
+  ]
+}

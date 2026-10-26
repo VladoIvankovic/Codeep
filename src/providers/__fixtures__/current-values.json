@@ -1,0 +1,1366 @@
+{
+ "rows": [
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-5-5",
+   "contextWindow": 1000000,
+   "minResponseTokens": {
+    "auto": 32768,
+    "low": 32768,
+    "medium": 32768,
+    "high": 32768,
+    "max": 65536
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": true,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": true,
+   "availableTiers": [
+    "auto",
+    "low",
+    "medium",
+    "high",
+    "max"
+   ],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "max": "max"
+   },
+   "reasoningParams": {
+    "anthropic": {
+     "auto": {},
+     "low": {
+      "output_config": {
+       "effort": "low"
+      }
+     },
+     "medium": {
+      "output_config": {
+       "effort": "medium"
+      }
+     },
+     "high": {
+      "output_config": {
+       "effort": "high"
+      }
+     },
+     "max": {
+      "output_config": {
+       "effort": "max"
+      }
+     }
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 200000,
+   "effectiveMaxTokens_32768": 32768,
+   "price": {
+    "in": 4,
+    "out": 20,
+    "longPrompt": null
+   },
+   "cacheReadRate": 0.05,
+   "cacheWriteRate": 1.25,
+   "flatFee": false,
+   "replacement": null,
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "anthropic": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0.24,
+    "cached": 0.286,
+    "at-threshold": 0.42,
+    "over-threshold": 0.420004
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-haiku-5-5",
+   "contextWindow": 1000000,
+   "minResponseTokens": {
+    "auto": 32768,
+    "low": 32768,
+    "medium": 32768,
+    "high": 32768,
+    "max": 65536
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": true,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": true,
+   "availableTiers": [
+    "auto",
+    "low",
+    "medium",
+    "high",
+    "max"
+   ],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "max": "max"
+   },
+   "reasoningParams": {
+    "anthropic": {
+     "auto": {},
+     "low": {
+      "output_config": {
+       "effort": "low"
+      }
+     },
+     "medium": {
+      "output_config": {
+       "effort": "medium"
+      }
+     },
+     "high": {
+      "output_config": {
+       "effort": "high"
+      }
+     },
+     "max": {
+      "output_config": {
+       "effort": "max"
+      }
+     }
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 200000,
+   "effectiveMaxTokens_32768": 32768,
+   "price": {
+    "in": 0.1,
+    "out": 0.5,
+    "longPrompt": {
+     "overTokens": 100000,
+     "inputPer1M": 0.5,
+     "outputPer1M": 2.5
+    }
+   },
+   "cacheReadRate": 0.1,
+   "cacheWriteRate": 1.25,
+   "flatFee": false,
+   "replacement": null,
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "anthropic": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0.006,
+    "cached": 0.03775,
+    "at-threshold": 0.0105,
+    "over-threshold": 0.0525005
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-haiku-4-5-20251001",
+   "contextWindow": 200000,
+   "minResponseTokens": {
+    "auto": 0,
+    "low": 0,
+    "medium": 0,
+    "high": 0,
+    "max": 0
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": false,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": false,
+   "availableTiers": [],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "auto",
+    "medium": "auto",
+    "high": "auto",
+    "max": "auto"
+   },
+   "reasoningParams": {
+    "anthropic": {
+     "auto": {},
+     "low": {},
+     "medium": {},
+     "high": {},
+     "max": {}
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 200000,
+   "effectiveMaxTokens_32768": 32768,
+   "price": {
+    "in": 1,
+    "out": 5,
+    "longPrompt": null
+   },
+   "cacheReadRate": 0.1,
+   "cacheWriteRate": 1.25,
+   "flatFee": false,
+   "replacement": null,
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "anthropic": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0.06,
+    "cached": 0.0755,
+    "at-threshold": 0.105,
+    "over-threshold": 0.105001
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-sonnet-5-5",
+   "contextWindow": 1000000,
+   "minResponseTokens": {
+    "auto": 32768,
+    "low": 32768,
+    "medium": 32768,
+    "high": 32768,
+    "max": 65536
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": true,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": true,
+   "availableTiers": [
+    "auto",
+    "low",
+    "medium",
+    "high",
+    "max"
+   ],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "max": "max"
+   },
+   "reasoningParams": {
+    "anthropic": {
+     "auto": {},
+     "low": {
+      "output_config": {
+       "effort": "low"
+      }
+     },
+     "medium": {
+      "output_config": {
+       "effort": "medium"
+      }
+     },
+     "high": {
+      "output_config": {
+       "effort": "high"
+      }
+     },
+     "max": {
+      "output_config": {
+       "effort": "max"
+      }
+     }
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 200000,
+   "effectiveMaxTokens_32768": 32768,
+   "price": {
+    "in": 2,
+    "out": 10,
+    "longPrompt": null
+   },
+   "cacheReadRate": 0.1,
+   "cacheWriteRate": 1.25,
+   "flatFee": false,
+   "replacement": null,
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "anthropic": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0.12,
+    "cached": 0.151,
+    "at-threshold": 0.21,
+    "over-threshold": 0.210002
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "contextWindow": 1000000,
+   "minResponseTokens": {
+    "auto": 0,
+    "low": 0,
+    "medium": 0,
+    "high": 0,
+    "max": 0
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": true,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": true,
+   "availableTiers": [
+    "auto",
+    "low",
+    "medium",
+    "high",
+    "max"
+   ],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "max": "max"
+   },
+   "reasoningParams": {
+    "anthropic": {
+     "auto": {},
+     "low": {
+      "output_config": {
+       "effort": "low"
+      }
+     },
+     "medium": {
+      "output_config": {
+       "effort": "medium"
+      }
+     },
+     "high": {
+      "output_config": {
+       "effort": "high"
+      }
+     },
+     "max": {
+      "output_config": {
+       "effort": "max"
+      }
+     }
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 200000,
+   "effectiveMaxTokens_32768": 32768,
+   "price": {
+    "in": 2,
+    "out": 10,
+    "longPrompt": null
+   },
+   "cacheReadRate": 0.1,
+   "cacheWriteRate": 1.25,
+   "flatFee": false,
+   "replacement": null,
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "anthropic": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0.12,
+    "cached": 0.151,
+    "at-threshold": 0.21,
+    "over-threshold": 0.210002
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-5",
+   "contextWindow": 1000000,
+   "minResponseTokens": {
+    "auto": 0,
+    "low": 0,
+    "medium": 0,
+    "high": 0,
+    "max": 0
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": true,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": true,
+   "availableTiers": [
+    "auto",
+    "low",
+    "medium",
+    "high",
+    "max"
+   ],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "max": "max"
+   },
+   "reasoningParams": {
+    "anthropic": {
+     "auto": {},
+     "low": {
+      "output_config": {
+       "effort": "low"
+      }
+     },
+     "medium": {
+      "output_config": {
+       "effort": "medium"
+      }
+     },
+     "high": {
+      "output_config": {
+       "effort": "high"
+      }
+     },
+     "max": {
+      "output_config": {
+       "effort": "max"
+      }
+     }
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 200000,
+   "effectiveMaxTokens_32768": 32768,
+   "price": {
+    "in": 5,
+    "out": 25,
+    "longPrompt": null
+   },
+   "cacheReadRate": 0.1,
+   "cacheWriteRate": 1.25,
+   "flatFee": false,
+   "replacement": null,
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "anthropic": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0.3,
+    "cached": 0.3775,
+    "at-threshold": 0.525,
+    "over-threshold": 0.525005
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-fable-5-1",
+   "contextWindow": 1000000,
+   "minResponseTokens": {
+    "auto": 0,
+    "low": 0,
+    "medium": 0,
+    "high": 0,
+    "max": 0
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": true,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": true,
+   "availableTiers": [
+    "auto",
+    "low",
+    "medium",
+    "high",
+    "max"
+   ],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "max": "max"
+   },
+   "reasoningParams": {
+    "anthropic": {
+     "auto": {},
+     "low": {
+      "output_config": {
+       "effort": "low"
+      }
+     },
+     "medium": {
+      "output_config": {
+       "effort": "medium"
+      }
+     },
+     "high": {
+      "output_config": {
+       "effort": "high"
+      }
+     },
+     "max": {
+      "output_config": {
+       "effort": "max"
+      }
+     }
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 200000,
+   "effectiveMaxTokens_32768": 32768,
+   "price": {
+    "in": 10,
+    "out": 50,
+    "longPrompt": null
+   },
+   "cacheReadRate": 0.025,
+   "cacheWriteRate": 1.25,
+   "flatFee": false,
+   "replacement": null,
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "anthropic": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0.6,
+    "cached": 0.695,
+    "at-threshold": 1.05,
+    "over-threshold": 1.05001
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-5-5-20261001",
+   "contextWindow": 128000,
+   "minResponseTokens": {
+    "auto": 32768,
+    "low": 32768,
+    "medium": 32768,
+    "high": 32768,
+    "max": 65536
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": true,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": true,
+   "availableTiers": [
+    "auto",
+    "low",
+    "medium",
+    "high",
+    "max"
+   ],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "max": "max"
+   },
+   "reasoningParams": {
+    "anthropic": {
+     "auto": {},
+     "low": {
+      "output_config": {
+       "effort": "low"
+      }
+     },
+     "medium": {
+      "output_config": {
+       "effort": "medium"
+      }
+     },
+     "high": {
+      "output_config": {
+       "effort": "high"
+      }
+     },
+     "max": {
+      "output_config": {
+       "effort": "max"
+      }
+     }
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 200000,
+   "effectiveMaxTokens_32768": 32768,
+   "price": null,
+   "cacheReadRate": 0.1,
+   "cacheWriteRate": 1.25,
+   "flatFee": false,
+   "replacement": null,
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "anthropic": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0,
+    "cached": 0,
+    "at-threshold": 0,
+    "over-threshold": 0
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-4-8",
+   "contextWindow": 128000,
+   "minResponseTokens": {
+    "auto": 0,
+    "low": 0,
+    "medium": 0,
+    "high": 0,
+    "max": 0
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": true,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": true,
+   "availableTiers": [
+    "auto",
+    "low",
+    "medium",
+    "high",
+    "max"
+   ],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "max": "max"
+   },
+   "reasoningParams": {
+    "anthropic": {
+     "auto": {},
+     "low": {
+      "output_config": {
+       "effort": "low"
+      }
+     },
+     "medium": {
+      "output_config": {
+       "effort": "medium"
+      }
+     },
+     "high": {
+      "output_config": {
+       "effort": "high"
+      }
+     },
+     "max": {
+      "output_config": {
+       "effort": "max"
+      }
+     }
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 200000,
+   "effectiveMaxTokens_32768": 32768,
+   "price": null,
+   "cacheReadRate": 0.1,
+   "cacheWriteRate": 1.25,
+   "flatFee": false,
+   "replacement": null,
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "anthropic": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0,
+    "cached": 0,
+    "at-threshold": 0,
+    "over-threshold": 0
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-sonnet-4-6",
+   "contextWindow": 1000000,
+   "minResponseTokens": {
+    "auto": 0,
+    "low": 0,
+    "medium": 0,
+    "high": 0,
+    "max": 0
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": false,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": true,
+   "availableTiers": [
+    "auto",
+    "low",
+    "medium",
+    "high",
+    "max"
+   ],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "max": "max"
+   },
+   "reasoningParams": {
+    "anthropic": {
+     "auto": {},
+     "low": {
+      "output_config": {
+       "effort": "low"
+      }
+     },
+     "medium": {
+      "output_config": {
+       "effort": "medium"
+      }
+     },
+     "high": {
+      "output_config": {
+       "effort": "high"
+      }
+     },
+     "max": {
+      "output_config": {
+       "effort": "max"
+      }
+     }
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 200000,
+   "effectiveMaxTokens_32768": 32768,
+   "price": {
+    "in": 3,
+    "out": 15,
+    "longPrompt": null
+   },
+   "cacheReadRate": 0.1,
+   "cacheWriteRate": 1.25,
+   "flatFee": false,
+   "replacement": null,
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "anthropic": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0.18,
+    "cached": 0.2265,
+    "at-threshold": 0.315,
+    "over-threshold": 0.315003
+   }
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-4-1",
+   "contextWindow": 128000,
+   "minResponseTokens": {
+    "auto": 0,
+    "low": 0,
+    "medium": 0,
+    "high": 0,
+    "max": 0
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": false,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": false,
+   "availableTiers": [],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "auto",
+    "medium": "auto",
+    "high": "auto",
+    "max": "auto"
+   },
+   "reasoningParams": {
+    "anthropic": {
+     "auto": {},
+     "low": {},
+     "medium": {},
+     "high": {},
+     "max": {}
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 200000,
+   "effectiveMaxTokens_32768": 32768,
+   "price": null,
+   "cacheReadRate": 0.1,
+   "cacheWriteRate": 1.25,
+   "flatFee": false,
+   "replacement": null,
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "anthropic": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0,
+    "cached": 0,
+    "at-threshold": 0,
+    "over-threshold": 0
+   }
+  },
+  {
+   "provider": "z.ai",
+   "model": "glm-5.3",
+   "contextWindow": 1000000,
+   "minResponseTokens": {
+    "auto": 0,
+    "low": 0,
+    "medium": 0,
+    "high": 0,
+    "max": 0
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": false,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": true,
+   "availableTiers": [
+    "auto",
+    "low",
+    "high",
+    "max"
+   ],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "low",
+    "medium": "high",
+    "high": "high",
+    "max": "max"
+   },
+   "reasoningParams": {
+    "openai": {
+     "auto": {},
+     "low": {
+      "reasoning_effort": "low"
+     },
+     "medium": {
+      "reasoning_effort": "high"
+     },
+     "high": {
+      "reasoning_effort": "high"
+     },
+     "max": {
+      "reasoning_effort": "max"
+     }
+    },
+    "anthropic": {
+     "auto": {},
+     "low": {
+      "reasoning_effort": "low"
+     },
+     "medium": {
+      "reasoning_effort": "high"
+     },
+     "high": {
+      "reasoning_effort": "high"
+     },
+     "max": {
+      "reasoning_effort": "max"
+     }
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 131072,
+   "effectiveMaxTokens_32768": 32768,
+   "price": {
+    "in": 1.4,
+    "out": 4.4,
+    "longPrompt": null
+   },
+   "cacheReadRate": 0.1,
+   "cacheWriteRate": 1.25,
+   "flatFee": true,
+   "replacement": null,
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "openai": true,
+    "anthropic": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0.0788,
+    "cached": 0.0927,
+    "at-threshold": 0.1444,
+    "over-threshold": 0.1444014
+   }
+  },
+  {
+   "provider": "z.ai",
+   "model": "glm-5.3-flash",
+   "contextWindow": 1000000,
+   "minResponseTokens": {
+    "auto": 0,
+    "low": 0,
+    "medium": 0,
+    "high": 0,
+    "max": 0
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": false,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": true,
+   "availableTiers": [
+    "auto",
+    "low",
+    "high",
+    "max"
+   ],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "low",
+    "medium": "high",
+    "high": "high",
+    "max": "max"
+   },
+   "reasoningParams": {
+    "openai": {
+     "auto": {},
+     "low": {
+      "reasoning_effort": "low"
+     },
+     "medium": {
+      "reasoning_effort": "high"
+     },
+     "high": {
+      "reasoning_effort": "high"
+     },
+     "max": {
+      "reasoning_effort": "max"
+     }
+    },
+    "anthropic": {
+     "auto": {},
+     "low": {
+      "reasoning_effort": "low"
+     },
+     "medium": {
+      "reasoning_effort": "high"
+     },
+     "high": {
+      "reasoning_effort": "high"
+     },
+     "max": {
+      "reasoning_effort": "max"
+     }
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 131072,
+   "effectiveMaxTokens_32768": 32768,
+   "price": {
+    "in": 0.15,
+    "out": 0.5,
+    "longPrompt": null
+   },
+   "cacheReadRate": 0.1,
+   "cacheWriteRate": 1.25,
+   "flatFee": true,
+   "replacement": null,
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "openai": true,
+    "anthropic": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0.0085,
+    "cached": 0.010075,
+    "at-threshold": 0.0155,
+    "over-threshold": 0.01550015
+   }
+  },
+  {
+   "provider": "z.ai",
+   "model": "glm-5.2",
+   "contextWindow": 1000000,
+   "minResponseTokens": {
+    "auto": 0,
+    "low": 0,
+    "medium": 0,
+    "high": 0,
+    "max": 0
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": false,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": true,
+   "availableTiers": [
+    "auto",
+    "high",
+    "max"
+   ],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "high",
+    "medium": "high",
+    "high": "high",
+    "max": "max"
+   },
+   "reasoningParams": {
+    "openai": {
+     "auto": {},
+     "low": {
+      "reasoning_effort": "high"
+     },
+     "medium": {
+      "reasoning_effort": "high"
+     },
+     "high": {
+      "reasoning_effort": "high"
+     },
+     "max": {
+      "reasoning_effort": "max"
+     }
+    },
+    "anthropic": {
+     "auto": {},
+     "low": {
+      "reasoning_effort": "high"
+     },
+     "medium": {
+      "reasoning_effort": "high"
+     },
+     "high": {
+      "reasoning_effort": "high"
+     },
+     "max": {
+      "reasoning_effort": "max"
+     }
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 131072,
+   "effectiveMaxTokens_32768": 32768,
+   "price": {
+    "in": 1.4,
+    "out": 4.4,
+    "longPrompt": null
+   },
+   "cacheReadRate": 0.1,
+   "cacheWriteRate": 1.25,
+   "flatFee": true,
+   "replacement": "glm-5.3",
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "openai": true,
+    "anthropic": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0.0788,
+    "cached": 0.0927,
+    "at-threshold": 0.1444,
+    "over-threshold": 0.1444014
+   }
+  },
+  {
+   "provider": "z.ai",
+   "model": "glm-5.1",
+   "contextWindow": 200000,
+   "minResponseTokens": {
+    "auto": 0,
+    "low": 0,
+    "medium": 0,
+    "high": 0,
+    "max": 0
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": false,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": false,
+   "availableTiers": [],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "auto",
+    "medium": "auto",
+    "high": "auto",
+    "max": "auto"
+   },
+   "reasoningParams": {
+    "openai": {
+     "auto": {},
+     "low": {},
+     "medium": {},
+     "high": {},
+     "max": {}
+    },
+    "anthropic": {
+     "auto": {},
+     "low": {},
+     "medium": {},
+     "high": {},
+     "max": {}
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 131072,
+   "effectiveMaxTokens_32768": 32768,
+   "price": {
+    "in": 1.4,
+    "out": 4.4,
+    "longPrompt": null
+   },
+   "cacheReadRate": 0.1,
+   "cacheWriteRate": 1.25,
+   "flatFee": true,
+   "replacement": "glm-5.3",
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "openai": true,
+    "anthropic": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0.0788,
+    "cached": 0.0927,
+    "at-threshold": 0.1444,
+    "over-threshold": 0.1444014
+   }
+  },
+  {
+   "provider": "z.ai",
+   "model": "glm-5-turbo",
+   "contextWindow": 202752,
+   "minResponseTokens": {
+    "auto": 0,
+    "low": 0,
+    "medium": 0,
+    "high": 0,
+    "max": 0
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": false,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": false,
+   "availableTiers": [],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "auto",
+    "medium": "auto",
+    "high": "auto",
+    "max": "auto"
+   },
+   "reasoningParams": {
+    "openai": {
+     "auto": {},
+     "low": {},
+     "medium": {},
+     "high": {},
+     "max": {}
+    },
+    "anthropic": {
+     "auto": {},
+     "low": {},
+     "medium": {},
+     "high": {},
+     "max": {}
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 131072,
+   "effectiveMaxTokens_32768": 32768,
+   "price": {
+    "in": 1.2,
+    "out": 4,
+    "longPrompt": null
+   },
+   "cacheReadRate": 0.1,
+   "cacheWriteRate": 1.25,
+   "flatFee": true,
+   "replacement": "glm-5.3-flash",
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "openai": true,
+    "anthropic": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0.068,
+    "cached": 0.0806,
+    "at-threshold": 0.124,
+    "over-threshold": 0.1240012
+   }
+  },
+  {
+   "provider": "z.ai",
+   "model": "glm-5",
+   "contextWindow": 128000,
+   "minResponseTokens": {
+    "auto": 0,
+    "low": 0,
+    "medium": 0,
+    "high": 0,
+    "max": 0
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": false,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": false,
+   "availableTiers": [],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "auto",
+    "medium": "auto",
+    "high": "auto",
+    "max": "auto"
+   },
+   "reasoningParams": {
+    "openai": {
+     "auto": {},
+     "low": {},
+     "medium": {},
+     "high": {},
+     "max": {}
+    },
+    "anthropic": {
+     "auto": {},
+     "low": {},
+     "medium": {},
+     "high": {},
+     "max": {}
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 131072,
+   "effectiveMaxTokens_32768": 32768,
+   "price": null,
+   "cacheReadRate": 0.1,
+   "cacheWriteRate": 1.25,
+   "flatFee": true,
+   "replacement": "glm-5.3",
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "openai": true,
+    "anthropic": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0,
+    "cached": 0,
+    "at-threshold": 0,
+    "over-threshold": 0
+   }
+  },
+  {
+   "provider": "z.ai-api",
+   "model": "glm-5.3-flashx",
+   "contextWindow": 1000000,
+   "minResponseTokens": {
+    "auto": 0,
+    "low": 0,
+    "medium": 0,
+    "high": 0,
+    "max": 0
+   },
+   "minRequestTimeoutMs": 0,
+   "rejectsSampling": false,
+   "requiresDefaultTemperature": false,
+   "supportsReasoning": true,
+   "availableTiers": [
+    "auto",
+    "low",
+    "high",
+    "max"
+   ],
+   "resolvedTier": {
+    "auto": "auto",
+    "low": "low",
+    "medium": "high",
+    "high": "high",
+    "max": "max"
+   },
+   "reasoningParams": {
+    "openai": {
+     "auto": {},
+     "low": {
+      "reasoning_effort": "low"
+     },
+     "medium": {
+      "reasoning_effort": "high"
+     },
+     "high": {
+      "reasoning_effort": "high"
+     },
+     "max": {
+      "reasoning_effort": "max"
+     }
+    }
+   },
+   "toolsForceReasoningOff": false,
+   "chatCannotCallTools": false,
+   "effectiveMaxTokens_200000": 131072,
+   "effectiveMaxTokens_32768": 32768,
+   "price": {
+    "in": 0.37,
+    "out": 1.25,
+    "longPrompt": null
+   },
+   "cacheReadRate": 0.2027027027027027,
+   "cacheWriteRate": 1.25,
+   "flatFee": false,
+   "replacement": null,
+   "usesMaxCompletionTokens": false,
+   "noStreamWithTools": false,
+   "nativeTools": {
+    "openai": true
+   },
+   "wire": "chat",
+   "cost": {
+    "plain": 0.021,
+    "cached": 0.027975,
+    "at-threshold": 0.03825,
+    "over-threshold": 0.03825037
+   }
+  }
+ ],
+ "retired": {
+  "z.ai": {
+   "glm-5.2": "glm-5.3",
+   "glm-5.1": "glm-5.3",
+   "glm-5": "glm-5.3",
+   "glm-5-turbo": "glm-5.3-flash"
+  },
+  "anthropic": null
+ }
+}

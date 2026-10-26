@@ -1,0 +1,946 @@
+{
+ "source": "The 37 negative cases of examples/check_examples.py (fromCheckExamples: true) as data, plus extra cases. Every mutation is applied to examples/zai.json. \"strict\" is what validateDocument reports (null: the JSON Schema accepts it); \"loader\" is what parse reports and what happens to the unit.",
+ "base": "zai.json",
+ "cases": [
+  {
+   "label": "protocol without baseUrl",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "remove",
+     "path": "/providers/0/protocols/0/baseUrl"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/baseUrl",
+    "code": "missing-field"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols/0/baseUrl",
+    "code": "missing-field",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "baseUrl with user-info",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/baseUrl",
+     "value": "https://u:p@api.z.ai/x"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/baseUrl",
+    "code": "invalid-field"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols/0/baseUrl",
+    "code": "invalid-field",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "baseUrl with query",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/baseUrl",
+     "value": "https://api.z.ai/x?k=1"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/baseUrl",
+    "code": "invalid-field"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols/0/baseUrl",
+    "code": "invalid-field",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "unknown auth value",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/auth",
+     "value": "basic"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/auth",
+    "code": "invalid-field"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols/0/auth",
+    "code": "invalid-field",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "header with non-env $",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/headers",
+     "value": {
+      "X-Key": "${lower}"
+     }
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/headers/X-Key",
+    "code": "invalid-header-value"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols/0/headers/X-Key",
+    "code": "invalid-header-value",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "forbidden header name (Host)",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/headers",
+     "value": {
+      "HOST": "x"
+     }
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/headers/HOST",
+    "code": "invalid-header-name"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols/0/headers/HOST",
+    "code": "invalid-header-name",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "provider id with slash",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/id",
+     "value": "a/b"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/id",
+    "code": "invalid-field"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/id",
+    "code": "invalid-field",
+    "effect": "provider-disabled"
+   }
+  },
+  {
+   "label": "provider id uppercase",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/id",
+     "value": "Z.AI"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/id",
+    "code": "invalid-field"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/id",
+    "code": "invalid-field",
+    "effect": "provider-disabled"
+   }
+  },
+  {
+   "label": "unknown kind",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/kind",
+     "value": "xai"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/kind",
+    "code": "unknown-kind"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/kind",
+    "code": "unknown-kind",
+    "effect": "warning-only",
+    "kind": "generic"
+   }
+  },
+  {
+   "label": "schemaVersion 2",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/schemaVersion",
+     "value": 2
+    }
+   ],
+   "strict": {
+    "path": "/schemaVersion",
+    "code": "invalid-schema-version"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/schemaVersion",
+    "code": "schema-version-newer",
+    "effect": "read-only"
+   }
+  },
+  {
+   "label": "family without match",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "remove",
+     "path": "/providers/0/families/0/match"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/families/0/match",
+    "code": "missing-field"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/families/0/match",
+    "code": "missing-field",
+    "effect": "entry-ignored",
+    "families": 1
+   }
+  },
+  {
+   "label": "family with id",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/families/0/id",
+     "value": "x"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/families/0/id",
+    "code": "invalid-entry"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/families/0/id",
+    "code": "invalid-entry",
+    "effect": "entry-ignored",
+    "families": 1
+   }
+  },
+  {
+   "label": "model entry with match",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/models/list/0/match",
+     "value": "x*"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/models/list/0/match",
+    "code": "invalid-entry"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/models/list/0/match",
+    "code": "invalid-entry",
+    "effect": "entry-ignored",
+    "models": 5
+   }
+  },
+  {
+   "label": "model entry without id",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "remove",
+     "path": "/providers/0/models/list/0/id"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/models/list/0/id",
+    "code": "missing-field"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/models/list/0/id",
+    "code": "missing-field",
+    "effect": "entry-ignored",
+    "models": 5
+   }
+  },
+  {
+   "label": "tier typo",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/families/0/reasoning/tiers",
+     "value": [
+      "low",
+      "huge"
+     ]
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/families/0/reasoning/tiers/1",
+    "code": "invalid-field"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/families/0/reasoning/tiers/1",
+    "code": "invalid-field",
+    "effect": "field-dropped",
+    "absent": "/families/0/reasoning"
+   }
+  },
+  {
+   "label": "duplicate tier",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/families/0/reasoning/tiers",
+     "value": [
+      "low",
+      "low"
+     ]
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/families/0/reasoning/tiers",
+    "code": "invalid-field"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/families/0/reasoning/tiers",
+    "code": "invalid-field",
+    "effect": "field-dropped",
+    "absent": "/families/0/reasoning"
+   }
+  },
+  {
+   "label": "price in without out",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/models/list/0/price",
+     "value": {
+      "in": 1
+     }
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/models/list/0/price/out",
+    "code": "missing-field"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/models/list/0/price/out",
+    "code": "missing-field",
+    "effect": "field-dropped",
+    "absent": "/models/list/0/price"
+   }
+  },
+  {
+   "label": "negative price",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/models/list/0/price",
+     "value": {
+      "in": -1,
+      "out": 1
+     }
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/models/list/0/price/in",
+    "code": "invalid-field"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/models/list/0/price/in",
+    "code": "invalid-field",
+    "effect": "field-dropped",
+    "absent": "/models/list/0/price"
+   }
+  },
+  {
+   "label": "longPrompt without over",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/models/list/0/price",
+     "value": {
+      "in": 1,
+      "out": 1,
+      "longPrompt": {
+       "in": 1,
+       "out": 1
+      }
+     }
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/models/list/0/price/longPrompt/over",
+    "code": "missing-field"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/models/list/0/price/longPrompt/over",
+    "code": "missing-field",
+    "effect": "field-dropped",
+    "absent": "/models/list/0/price"
+   }
+  },
+  {
+   "label": "contextWindow 0",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/families/0/contextWindow",
+     "value": 0
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/families/0/contextWindow",
+    "code": "invalid-field"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/families/0/contextWindow",
+    "code": "invalid-field",
+    "effect": "field-dropped",
+    "absent": "/families/0/contextWindow"
+   }
+  },
+  {
+   "label": "endpoint not a path or URL",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/models/endpoint",
+     "value": "models"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/models/endpoint",
+    "code": "invalid-field"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/models/endpoint",
+    "code": "invalid-field",
+    "effect": "provider-disabled"
+   }
+  },
+  {
+   "label": "envKey lowercase",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/envKey",
+     "value": "zai_key"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/envKey",
+    "code": "invalid-field"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/envKey",
+    "code": "invalid-field",
+    "effect": "provider-disabled"
+   }
+  },
+  {
+   "label": "empty protocols",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols",
+     "value": []
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols",
+    "code": "invalid-field"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols",
+    "code": "invalid-field",
+    "effect": "provider-disabled"
+   }
+  },
+  {
+   "label": "literal key in Authorization header",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/headers",
+     "value": {
+      "Authorization": "Bearer sk-ant-api03-abc"
+     }
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/headers/Authorization",
+    "code": "key-material"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols/0/headers/Authorization",
+    "code": "key-material",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "literal key in x-api-key header",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/headers",
+     "value": {
+      "x-api-key": "sk-abc"
+     }
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/headers/x-api-key",
+    "code": "key-material"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols/0/headers/x-api-key",
+    "code": "key-material",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "literal token in request.headers",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/request",
+     "value": {
+      "headers": {
+       "X-Token": "ghp_abc"
+      }
+     }
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/request/headers/X-Token",
+    "code": "key-material"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/request/headers/X-Token",
+    "code": "key-material",
+    "effect": "provider-disabled"
+   }
+  },
+  {
+   "label": "credential header mixing text and ${ENV}",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/headers",
+     "value": {
+      "Authorization": "Bearer abc${ZAI_API_KEY}"
+     }
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/headers/Authorization",
+    "code": "key-material"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols/0/headers/Authorization",
+    "code": "key-material",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "apiKey on the provider",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/apiKey",
+     "value": "sk-secret"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/apiKey",
+    "code": "key-material"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/apiKey",
+    "code": "key-material",
+    "effect": "provider-disabled"
+   }
+  },
+  {
+   "label": "token on a protocol",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/token",
+     "value": "x"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/token",
+    "code": "key-material"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols/0/token",
+    "code": "key-material",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "secret in request",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/request",
+     "value": {
+      "secret": "x",
+      "body": {}
+     }
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/request/secret",
+    "code": "key-material"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/request/secret",
+    "code": "key-material",
+    "effect": "provider-disabled"
+   }
+  },
+  {
+   "label": "protocol \"openai\" (the 3.x name)",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/protocol",
+     "value": "openai"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/protocol",
+    "code": "unknown-protocol"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/protocols/0/protocol",
+    "code": "unknown-protocol",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "protocol \"openai-completions\"",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/protocol",
+     "value": "openai-completions"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/protocol",
+    "code": "unknown-protocol"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/protocols/0/protocol",
+    "code": "unknown-protocol",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "protocol \"claude\"",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/protocol",
+     "value": "claude"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/protocol",
+    "code": "unknown-protocol"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/protocols/0/protocol",
+    "code": "unknown-protocol",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "match with a slash (string)",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/families/0/match",
+     "value": "anthropic/*"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/families/0/match",
+    "code": "match-slash"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/families/0/match",
+    "code": "match-slash",
+    "effect": "entry-ignored",
+    "families": 1
+   }
+  },
+  {
+   "label": "match with a slash (array)",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/families/0/match",
+     "value": [
+      "glm-5-3",
+      "meta-llama/*"
+     ]
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/families/0/match/1",
+    "code": "match-slash"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/families/0/match/1",
+    "code": "match-slash",
+    "effect": "entry-ignored",
+    "families": 1
+   }
+  },
+  {
+   "label": "endpoint starting with //",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/models/endpoint",
+     "value": "//evil.example/models"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/models/endpoint",
+    "code": "invalid-field"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/models/endpoint",
+    "code": "invalid-field",
+    "effect": "provider-disabled"
+   }
+  },
+  {
+   "label": "endpoint with a .. segment",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/models/endpoint",
+     "value": "/../x"
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/models/endpoint",
+    "code": "invalid-field"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/models/endpoint",
+    "code": "invalid-field",
+    "effect": "provider-disabled"
+   }
+  },
+  {
+   "label": "unknown protocol string \"quantum-wire\" appended",
+   "fromCheckExamples": false,
+   "mutations": [
+    {
+     "op": "append",
+     "path": "/providers/0/protocols",
+     "value": {
+      "protocol": "quantum-wire",
+      "baseUrl": "https://example.org"
+     }
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/2/protocol",
+    "code": "unknown-protocol"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/protocols/2/protocol",
+    "code": "unknown-protocol",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "openai-chat",
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "${NAME} outside envKey (the schema cannot see this)",
+   "fromCheckExamples": false,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/headers",
+     "value": {
+      "X-Trace": "${AWS_SECRET_ACCESS_KEY}"
+     }
+    }
+   ],
+   "strict": null,
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols/0/headers/X-Trace",
+    "code": "foreign-env",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "duplicate protocol entry",
+   "fromCheckExamples": false,
+   "mutations": [
+    {
+     "op": "append",
+     "path": "/providers/0/protocols",
+     "value": {
+      "protocol": "openai-chat",
+      "baseUrl": "https://other.example/v1"
+     }
+    }
+   ],
+   "strict": null,
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols/2/protocol",
+    "code": "duplicate-protocol",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "openai-chat",
+     "anthropic"
+    ]
+   }
+  }
+ ]
+}
