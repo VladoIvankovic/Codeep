@@ -81,6 +81,23 @@ describe('layers: defaults, families by specificity, entry (SCHEMA 10)', () => {
     expect(m.supports.images).toBe(false);
   });
 
+  // SCHEMA 10 (revision B): a null removes what a lower layer gave; a field with a default then reads as that default.
+  it('7: null on a field that has a default reads as the default: contextWindow 128000, supports.tools true, requestTimeoutMs 0', () => {
+    const family: FamilyEntry = { match: '*', contextWindow: 200000, requestTimeoutMs: 90000, supports: { tools: false, images: true, parallelToolCalls: false, temperature: false, toolsOnChat: false, responses: true } };
+    const nulled: ModelEntry = { id: 'm', contextWindow: null, requestTimeoutMs: null, supports: { tools: null, images: null, parallelToolCalls: null, temperature: null, toolsOnChat: null, responses: null } };
+    const m = resolveModel(provider([nulled], [family]), 'm');
+    expect(m.contextWindow).toBe(128000);
+    expect(m.requestTimeoutMs).toBe(0);
+    expect(m.supports).toEqual({ tools: true, images: false, parallelToolCalls: true, temperature: true, toolsOnChat: true, responses: false });
+    // the same on a family over a less specific family, and with no lower layer at all
+    const over = resolveModel(provider([], [family, { match: 'm', contextWindow: null, supports: { tools: null } }]), 'm');
+    expect(over.contextWindow).toBe(128000);
+    expect(over.supports.tools).toBe(true);
+    expect(over.supports.images).toBe(true); // only the nulled member is unset
+    expect(over.requestTimeoutMs).toBe(90000);
+    expect(resolveModel(provider([{ id: 'm', contextWindow: null, requestTimeoutMs: null, supports: { tools: null } }]), 'm')).toMatchObject({ contextWindow: 128000, requestTimeoutMs: 0, supports: { tools: true } });
+  });
+
   it('null for one reasoning member unsets only that member', () => {
     const m = resolveModel(provider([{ id: 'glm-5.3', reasoning: { tiers: null } }], families), 'glm-5.3');
     expect(m.reasoning?.tiers).toEqual([]);

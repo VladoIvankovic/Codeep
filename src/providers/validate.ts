@@ -107,6 +107,8 @@ export const MAX_PROTOCOLS = 8;
 export const MAX_MODELS = 1000;
 /** Families per provider (SCHEMA 2). */
 export const MAX_FAMILIES = 200;
+/** Patterns in one family's `match` array, counted before duplicates are removed (SCHEMA 9.3). */
+export const MAX_PATTERNS = 50;
 
 const SUPPORTS_KEYS = ['tools', 'images', 'parallelToolCalls', 'temperature', 'toolsOnChat', 'responses'] as const;
 const REASONING_KEYS = ['tiers', 'maxSentAs', 'default', 'offWithTools', 'param'] as const;
@@ -227,8 +229,9 @@ export function checkHeaders(
       emit(sink, 'error', at, 'key-material', `header ${q(name)} looks like a credential header and may only hold a single \${NAME} placeholder, optionally after "Bearer " or "Basic "; a literal value is not allowed (the value is not shown)`);
       continue;
     }
+    // SCHEMA 3, 4.5 (revision B): the schema's value pattern excludes CR, LF and NUL, so the strict reading rejects them too.
     if (hasLineBreak(value)) {
-      emit(sink, 'error', at, 'invalid-header-value', `header ${q(name)} contains a line break or NUL character`, false);
+      emit(sink, 'error', at, 'invalid-header-value', `header ${q(name)} contains a line break or NUL character (the value is not shown)`);
       continue;
     }
     if (envKeys !== null) {
@@ -693,7 +696,11 @@ export function sanitizeFamilyEntry(raw: unknown, path: string, sink: Sink): Fam
     if (!patternProblem(raw.match, path + pointer('match'))) match = raw.match;
   } else if (Array.isArray(raw.match)) {
     if (raw.match.length === 0) ignore(path + pointer('match'), 'invalid-field', '"match" must not be an empty array');
-    else {
+    else if (raw.match.length > MAX_PATTERNS) {
+      // SCHEMA 9.3, 18 (revision B): counted on the array as written, before duplicates are removed. One warning for
+      // the array; the patterns are not walked (a hostile family would otherwise warn once per pattern) and not quoted.
+      ignore(path + pointer('match'), 'invalid-field', `"match" has more than ${MAX_PATTERNS} patterns (the limit is counted before duplicates are removed; use a glob instead)`);
+    } else {
       let bad = false;
       raw.match.forEach((pattern, i) => {
         if (patternProblem(pattern, path + pointer('match', i))) bad = true;
@@ -961,19 +968,30 @@ export function checkSemantics(
   const list = input.models.map((m) => m.value);
   // The same pattern in two families matters only where both set the same field: then "later wins" decides
   // (SCHEMA 9.4). claude.json repeats patterns across families with disjoint fields; that is not a conflict.
+  // One warning per PAIR (later family, earlier family), however many patterns they share (SCHEMA 9.4, B.1): for each
+  // pattern of the later family only the NEAREST earlier family that has the pattern and sets one of the same
+  // top-level fields counts, and the distinct earlier families found that way each get one warning.
   const seenPatterns = new Map<string, Array<{ index: number; fields: Set<string> }>>();
   for (const { value, index } of input.families) {
     const fields = new Set(Object.keys(value).filter((k) => k !== 'match'));
+    const fieldList = [...fields];
     const patterns = typeof value.match === 'string' ? [value.match] : [...value.match];
+    const collidesWith = new Set<number>();
     for (const pattern of patterns) {
       const key = canon(pattern);
       const earlier = seenPatterns.get(key) ?? [];
-      const clash = earlier.find((e) => e.index !== index && [...fields].some((f) => e.fields.has(f)));
-      if (clash) {
-        emit(sink, 'warning', path + pointer('families', index, 'match'), 'duplicate-pattern', `the same pattern is in family ${clash.index} and both set the same field; the later family wins`, false);
+      for (let i = earlier.length - 1; i >= 0; i--) {
+        const e = earlier[i] as { index: number; fields: Set<string> };
+        if (e.index !== index && fieldList.some((f) => e.fields.has(f))) {
+          collidesWith.add(e.index);
+          break;
+        }
       }
       if (!earlier.some((e) => e.index === index)) earlier.push({ index, fields });
       seenPatterns.set(key, earlier);
+    }
+    for (const other of [...collidesWith].sort((a, b) => a - b)) {
+      emit(sink, 'warning', path + pointer('families', index, 'match'), 'duplicate-pattern', `a pattern is shared with family ${other} and both set the same field; the later family wins`, false);
     }
   }
   for (const { value, index } of input.models) {
@@ -1021,11 +1039,15 @@ export interface DocumentValidation {
  *
  * It is the SCHEMA reading only, not the whole check of a file about to be
  * written or imported. It accepts documents the loader rejects or degrades: a
- * `${NAME}` outside `envKey`, a duplicate provider id or protocol, a header
- * value with a line break, a `baseUrl` that `new URL()` refuses, duplicate model
- * ids, and every warning (unreachable `defaultModel`, `replacedBy` chains,
- * unknown keys...). For write or import, also run `parse(JSON.stringify(doc))`
- * and look at its diagnostics and disabled providers (step 3.5 composes the two).
+ * `${NAME}` outside `envKey`, a duplicate provider id or protocol, a `baseUrl`
+ * that matches the schema pattern but that `new URL()` refuses (`https://x:99999`,
+ * `https://:80`: a pattern cannot express that, SCHEMA 3), duplicate model ids,
+ * and every warning (unreachable `defaultModel`, `replacedBy` chains, unknown
+ * keys...). It does reject what the schema's patterns and limits reject, since
+ * revision B a header value with CR, LF or NUL (`protocols[].headers` and
+ * `request.headers`) and a `match` of more than 50 patterns. For write or
+ * import, also run `parse(JSON.stringify(doc))` and look at its diagnostics and
+ * disabled providers (step 3.5 composes the two).
  */
 export function validateDocument(doc: unknown): DocumentValidation {
   const sink: Sink = [];

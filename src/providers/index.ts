@@ -1,7 +1,8 @@
 /**
- * Public API of the providers.json module (Codeep 4.0, phase 3, step 3.1).
+ * Public API of the providers.json module (Codeep 4.0, phase 3, step 3.1,
+ * brought to SCHEMA.md revision B in step 3.1B).
  *
- * Pure functions that carry SCHEMA.md v1 in code: the loader and validator, the
+ * Pure functions that carry SCHEMA.md (schemaVersion 1) in code: the loader and validator, the
  * resolver (canon, matching, merge, resolveModel), reasoning, limits, price,
  * sampling, protocol and header functions, and the self-correction reader.
  * Nothing outside this directory imports it yet (step 3.3 wires the callers).
@@ -68,6 +69,7 @@ export type { DocumentValidation } from './validate';
 
 // canonical ids, entries, families, specificity (SCHEMA 9)
 export {
+  asciiLowerCase,
   canon,
   compareSpecificity,
   compileFamilies,
@@ -78,7 +80,6 @@ export {
   matchFamilies,
   patternMatches,
   patternSpecificity,
-  simpleLowerCase,
 } from './matching';
 export type { CompiledFamilies, EntryHit, EntryVia, FamilyHit, Specificity } from './matching';
 

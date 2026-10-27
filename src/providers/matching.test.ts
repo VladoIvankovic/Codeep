@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  asciiLowerCase,
   canon,
   compareSpecificity,
   familyPatterns,
@@ -8,25 +9,56 @@ import {
   matchFamilies,
   patternMatches,
   patternSpecificity,
-  simpleLowerCase,
 } from './index';
 import type { FamilyEntry, ModelEntry } from './index';
 
-describe('canon (SCHEMA 9.1)', () => {
-  it.each([
+describe('canon (SCHEMA 9.1, revision B: ASCII letters only)', () => {
+  // The eleven test vectors of SCHEMA 9.1, row for row, in the order of the table. Every client MUST pass them.
+  // The non-ASCII rows hold literal characters; the test 'the three non-ASCII rows hold the code points SCHEMA 9.1 names'
+  // below checks their code points, so an editor or a normalisation that changes one of them fails there.
+  const VECTORS: Array<[string, string]> = [
     ['anthropic/claude-opus-4.8', 'claude-opus-4-8'],
     ['GLM-5.3', 'glm-5-3'],
     ['Qwen/Qwen3.5-397B-A17B', 'qwen3-5-397b-a17b'],
     ['openai/gpt-6.1-sol', 'gpt-6-1-sol'],
     ['llama3.2:latest', 'llama3-2:latest'],
-    ['claude-opus-5-5', 'claude-opus-5-5'],
-    ['a/b/c.d', 'c-d'],
-    ['trailing/', ''],
+    ['A/B/C.D', 'c-d'],
+    ['models/', ''],
     ['', ''],
-    ['..', '--'],
-    ['/', ''],
-  ])('canon(%j) is %j', (input, expected) => {
+    ['ÉCOLE-X', 'École-x'], // ÉCOLE-X -> École-x: the É (U+00C9) is not ASCII and stays upper case
+    ['İSTANBUL', 'İstanbul'], // İSTANBUL -> İstanbul: U+0130 is not touched, it does not become i
+    ['ΣΑΣ', 'ΣΑΣ'], // ΣΑΣ -> ΣΑΣ: Greek capitals stay, no final sigma
+  ];
+
+  it('has all 11 rows of the SCHEMA 9.1 table', () => {
+    expect(VECTORS).toHaveLength(11);
+    expect(VECTORS.filter(([, out]) => out === '')).toHaveLength(2); // `models/` and the empty string
+  });
+
+  it('the three non-ASCII rows hold the code points SCHEMA 9.1 names (U+00C9, U+0130, U+03A3 U+0391 U+03A3), not look-alikes', () => {
+    const points = (text: string): number[] => Array.from(text, (ch) => ch.codePointAt(0) as number);
+    expect(points(VECTORS[8]![0])).toEqual([0x00c9, ...points('COLE-X')]);
+    expect(points(VECTORS[8]![1])).toEqual([0x00c9, ...points('cole-x')]);
+    expect(points(VECTORS[9]![0])).toEqual([0x0130, ...points('STANBUL')]);
+    expect(points(VECTORS[9]![1])).toEqual([0x0130, ...points('stanbul')]);
+    expect(points(VECTORS[10]![0])).toEqual([0x03a3, 0x0391, 0x03a3]);
+    expect(points(VECTORS[10]![1])).toEqual([0x03a3, 0x0391, 0x03a3]);
+    // and they are the only non-ASCII characters among the 11 rows
+    expect(VECTORS.flat().filter((s) => /[^\x00-\x7f]/.test(s))).toHaveLength(6);
+  });
+
+  it.each(VECTORS)('canon(%j) is %j', (input, expected) => {
     expect(canon(input)).toBe(expected);
+  });
+
+  it('other examples and edge cases', () => {
+    expect(canon('claude-opus-5-5')).toBe('claude-opus-5-5');
+    expect(canon('a/b/c.d')).toBe('c-d');
+    expect(canon('trailing/')).toBe('');
+    expect(canon('..')).toBe('--');
+    expect(canon('/')).toBe('');
+    expect(canon('Z/z')).toBe('z');
+    expect(canon('@[`{')).toBe('@[`{'); // the characters next to A-Z and a-z in ASCII are not letters
   });
 
   it('strips at the LAST slash, so a pattern with a slash would collapse (why 9.3 forbids it)', () => {
@@ -40,30 +72,47 @@ describe('canon (SCHEMA 9.1)', () => {
   });
 
   it('is idempotent', () => {
-    for (const s of ['Anthropic/Claude-Opus-4.8', 'a.b.c', 'X/Y/Z', 'ÄÖÜ.ß', '']) {
+    for (const s of ['Anthropic/Claude-Opus-4.8', 'a.b.c', 'X/Y/Z', 'ÄÖÜ.ß', 'İ.X', '']) {
       expect(canon(canon(s))).toBe(canon(s));
     }
   });
 
-  it('lowercases with simple (one-to-one) mapping, not the full mapping', () => {
-    // U+0130 (I with dot): full mapping gives "i" + U+0307, simple mapping gives "i".
-    expect(simpleLowerCase('İ')).toBe('i');
-    expect(canon('İstanbul')).toBe('istanbul');
-    // A capital sigma is never turned into a final sigma by context.
-    expect(simpleLowerCase('ΑΣ')).toBe('ασ');
-    expect('ΑΣ'.toLowerCase()).toBe('ας'); // the trap: the built-in gives a final sigma
-    expect(canon('ΑΣ')).toBe('ασ');
+  it('lowercases ASCII letters only: the Unicode lowercase tables are not consulted', () => {
+    // U+0130: the built-in maps it to "i" + U+0307, a "simple" mapping to "i"; revision B leaves it alone.
+    expect(canon('İ')).toBe('İ');
+    expect(canon('İstanbul')).toBe('İstanbul');
+    // A Greek capital sigma: the built-in gives a final sigma at the end of a word; revision B leaves it alone.
+    expect('ΑΣ'.toLowerCase()).toBe('ας'); // the trap, for the record
+    expect(canon('ΑΣ')).toBe('ΑΣ');
+    // Latin-1, Latin Extended, Cyrillic, fullwidth, astral capitals: all unchanged
+    for (const s of ['ÀÖ', 'ŸŁ', 'ЖД', 'ＡＢ', '\u{1d400}\u{10400}', 'K', 'ſ']) {
+      expect(canon(s)).toBe(s);
+    }
+    // ASCII around them is still lowercased
+    expect(canon('ABÉCD')).toBe('abÉcd');
   });
 
   it('handles non-ASCII and astral characters without throwing', () => {
     expect(canon('日本語/モデル.v2')).toBe('モデル-v2');
-    expect(canon('\u{1d400}.x')).toBe('\u{1d400}-x'.toLowerCase());
+    expect(canon('\u{1d400}.x')).toBe('\u{1d400}-x');
     expect(canon('\ud800')).toBe('\ud800'); // lone surrogate
+    expect(canon('\ud800X')).toBe('\ud800x');
   });
 
-  it('has a fast path for ASCII that agrees with the slow path', () => {
-    expect(simpleLowerCase('ABC-def')).toBe('abc-def');
-    expect(simpleLowerCase('ABC-dÉf')).toBe('abc-déf');
+  it('is linear on a megabyte of capital letters', () => {
+    const started = Date.now();
+    expect(canon('A'.repeat(1_000_000))).toBe('a'.repeat(1_000_000));
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('asciiLowerCase: A to Z become a to z and nothing else changes (the fast path and the replacing path agree)', () => {
+    expect(asciiLowerCase('abc-def')).toBe('abc-def');
+    expect(asciiLowerCase('ABC-def')).toBe('abc-def');
+    expect(asciiLowerCase('ABC-dÉf')).toBe('abc-dÉf');
+    expect(asciiLowerCase('É')).toBe('É');
+    const all = Array.from({ length: 0x250 }, (_, i) => String.fromCharCode(i)).join('');
+    const expected = all.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+    expect(asciiLowerCase(all)).toBe(expected);
   });
 });
 
@@ -170,6 +219,17 @@ describe('glob matching (SCHEMA 9.3)', () => {
     expect(patternMatches('GPT-6.1-*', 'openai/gpt-6.1-sol')).toBe(true);
     expect(patternMatches('gpt-6-1-sol', 'OpenAI/GPT-6.1-Sol')).toBe(true);
     expect(patternMatches('glm-5.3', 'z-ai/GLM-5-3')).toBe(true);
+  });
+
+  it('patternMatches is case-sensitive for non-ASCII capitals, like canon (SCHEMA 9.1): E-acute (U+00C9) is not e-acute (U+00E9)', () => {
+    expect(patternMatches('\u00c9COLE-X', '\u00c9cole-x')).toBe(true); // ASCII letters fold, the U+00C9 is the same on both sides
+    expect(patternMatches('\u00c9COLE-X', 'ECOLE-X')).toBe(false); // plain E is a different letter
+    expect(patternMatches('\u00c9COLE-X', '\u00e9cole-x')).toBe(false); // lower-case e-acute is a different letter
+    expect(patternMatches('\u00e9cole-x', '\u00c9COLE-X')).toBe(false);
+    expect(patternMatches('\u00c9*', '\u00e9cole')).toBe(false);
+    expect(patternMatches('\u00c9*', '\u00c9cole')).toBe(true);
+    expect(patternMatches('\u0130STANBUL', 'istanbul')).toBe(false); // U+0130 does not become i
+    expect(patternMatches('\u03a3\u0391\u03a3', '\u03c3\u03b1\u03c2')).toBe(false); // Greek capitals do not fold to sigma, alpha, final sigma
   });
 
   it('does not backtrack catastrophically', () => {

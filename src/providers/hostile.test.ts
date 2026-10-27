@@ -198,26 +198,46 @@ describe('very long arrays and strings, up to the limits of the schema', () => {
     expect(m.ms).toBeLessThan(2000);
   });
 
-  it('aliases and match patterns have no count limit in the schema: tens of thousands still work', () => {
+  // SCHEMA 9.3 (revision B): `match` has at most 50 patterns per family; aliases still have no count limit.
+  it('aliases have no count limit; patterns are limited to 50 per family, 200 families: ten thousand patterns still work', () => {
     const aliases = new Array(20_000).fill(0).map((_, i) => `alias-${i}`);
-    const patterns = new Array(20_000).fill(0).map((_, i) => `pattern-${i}-*`);
-    const r = time(() => load({ models: { list: [{ id: 'a', aliases }] }, families: [{ match: patterns, contextWindow: 5 }] }));
+    const families = new Array(200).fill(0).map((_, f) => ({
+      match: new Array(50).fill(0).map((_, k) => `pattern-${f * 50 + k}-*`),
+      contextWindow: 5 + f,
+    }));
+    const r = time(() => load({ models: { list: [{ id: 'a', aliases }] }, families }));
     expect(r.value.providers[0]!.disabled).toBeNull();
+    expect(r.value.diagnostics).toEqual([]);
+    expect(config(r.value).families).toHaveLength(200);
     expect(r.ms).toBeLessThan(5000);
-    const t = time(() => [resolveModel(config(r.value), 'alias-19999'), resolveModel(config(r.value), 'pattern-19999-x')]);
+    const t = time(() => [resolveModel(config(r.value), 'alias-19999'), resolveModel(config(r.value), 'pattern-9999-x'), resolveModel(config(r.value), 'pattern-0-x')]);
     expect(t.value[0]!.id).toBe('a');
-    expect(t.value[1]!.contextWindow).toBe(5);
+    expect(t.value[1]!.contextWindow).toBe(5 + 199);
+    expect(t.value[2]!.contextWindow).toBe(5);
     expect(t.ms).toBeLessThan(2000);
   });
 
-  // Review m1: models x patterns. 1000 models against 200 families of 440 patterns (about 986 KB, inside the 1 MiB limit)
-  // took 5 to 13 seconds to load before the patterns were canonicalised once; now it is a fraction of a second.
+  it('one family with twenty thousand patterns is ignored with ONE warning, not one per pattern, and the rest of the file loads', () => {
+    const patterns = new Array(20_000).fill(0).map((_, i) => `pattern-${i}-*`);
+    const r = time(() => load({ families: [{ match: patterns, contextWindow: 5 }, { match: 'ok', contextWindow: 6 }] }));
+    expect(r.value.providers[0]!.disabled).toBeNull();
+    expect(config(r.value).families.map((f) => f.match)).toEqual(['ok']);
+    expect(r.value.diagnostics).toHaveLength(1);
+    expect(r.value.diagnostics[0]).toMatchObject({ level: 'warning', path: '/providers/0/families/0/match' });
+    expect(r.value.diagnostics[0]!.message).not.toContain('pattern-19999');
+    expect(r.ms).toBeLessThan(2000);
+    expect(resolveModel(config(r.value), 'pattern-5-x').contextWindow).toBe(128000);
+  });
+
+  // Review m1: models x patterns. Revision B caps `match` at 50 patterns, so the largest legal shape is 200 families of
+  // 50 patterns (10,000 patterns) against 1000 models. Before the patterns were canonicalised once, the same load took 5 to 13
+  // seconds with 88,000 patterns; the old 88,000-pattern shape is no longer a legal file (each family would be ignored).
   it.each([
     ['without a price anywhere', false],
     ['with a price on every family (the price check has to match every model)', true],
-  ])('1000 models against 88,000 patterns in 200 families load fast, %s', (_label, withPrice) => {
+  ])('1000 models against 200 families of 50 patterns load fast, %s', (_label, withPrice) => {
     const families = Array.from({ length: 200 }, (_, f) => ({
-      match: Array.from({ length: 440 }, (_, k) => (k % 3 === 0 ? `v${f}-${k}-*` : `m${f}x${k}`)),
+      match: Array.from({ length: 50 }, (_, k) => (k % 3 === 0 ? `v${f}-${k}-*` : `m${f}x${k}`)),
       contextWindow: 1000 + f,
       ...(withPrice ? { price: { in: 1, out: 2 } } : {}),
     }));
@@ -229,7 +249,47 @@ describe('very long arrays and strings, up to the limits of the schema', () => {
     expect(Date.now() - started).toBeLessThan(3000);
     expect(r.diagnostics).toEqual([]);
     expect(r.providers[0]!.disabled).toBeNull();
+    expect(config(r).families.every((f) => (f.match as string[]).length === 50)).toBe(true);
     expect(resolveModel(config(r), 'm5x5').contextWindow).toBe(1005);
+  });
+
+  // Counted, not timed: a timing bound has to leave room for a slow machine, and 10 million canonicalisations
+  // (every pattern for every model) still fit under it (about 1.4 s against 0.06 s). The count does not depend on the machine.
+  it('the patterns are canonicalised once, not once per model: the work does not grow with models x patterns', () => {
+    const families = Array.from({ length: 200 }, (_, f) => ({
+      match: Array.from({ length: 50 }, (_, k) => `Model${f}X${k}.V1`),
+      contextWindow: 1000 + f,
+    }));
+    const list = Array.from({ length: 1000 }, (_, i) => ({ id: `m${i % 200}x${i}` }));
+    const text = JSON.stringify({ schemaVersion: 1, providers: [{ id: 'big', name: 'Big', protocols: [protocol], models: { list }, families }] });
+    const realReplace = String.prototype.replace;
+    let canonCalls = 0; // canon() ends with .replace(/\./g, '-'); nothing else in the module runs that expression
+    // plain wrapper, not vi.spyOn: a mock records every call and its arguments
+    String.prototype.replace = function (this: string, ...args: unknown[]): string {
+      const first = args[0];
+      if (first instanceof RegExp && first.source === '\\.' && first.flags === 'g') canonCalls++;
+      return (realReplace as (...a: unknown[]) => string).apply(this, args);
+    } as typeof String.prototype.replace;
+    let parsed: ParseResult;
+    try {
+      parsed = parse(text);
+    } finally {
+      String.prototype.replace = realReplace;
+    }
+    expect(parsed.diagnostics).toEqual([]);
+    expect(canonCalls).toBeGreaterThanOrEqual(10_000); // at least every pattern once: the probe is looking at the right thing
+    expect(canonCalls).toBeLessThan(100_000); // patterns + ids a few times over; 10,000,000 when it is done per model
+  });
+
+  it('the same shape with 51 patterns in every family: all 200 families are ignored, with 200 warnings, and the load stays fast', () => {
+    const families = Array.from({ length: 200 }, (_, f) => ({ match: Array.from({ length: 51 }, (_, k) => `m${f}x${k}`), contextWindow: 1000 + f }));
+    const list = Array.from({ length: 1000 }, (_, i) => ({ id: `m${i % 200}x${i}` }));
+    const started = Date.now();
+    const r = parse(JSON.stringify({ schemaVersion: 1, providers: [{ id: 'big', name: 'Big', protocols: [protocol], models: { list }, families }] }));
+    expect(Date.now() - started).toBeLessThan(3000);
+    expect(config(r).families).toHaveLength(0);
+    expect(r.diagnostics).toHaveLength(200);
+    expect(resolveModel(config(r), 'm5x5').contextWindow).toBe(128000);
   });
 
   it('a long envKey list', () => {
@@ -262,7 +322,7 @@ describe('match with a slash (SCHEMA 9.3)', () => {
   });
 });
 
-describe('unicode ids', () => {
+describe('unicode ids (SCHEMA 9.1, revision B: canon lowercases ASCII letters only)', () => {
   it('model ids, aliases and patterns in other scripts', () => {
     const r = load({
       models: { list: [{ id: '模型-é-\u{1f600}', aliases: ['École'], contextWindow: 11 }, { id: 'Straße', contextWindow: 12 }] },
@@ -271,16 +331,43 @@ describe('unicode ids', () => {
     expect(r.providers[0]!.disabled).toBeNull();
     const m = resolveModel(config(r), '模型-é-\u{1f600}');
     expect(m).toMatchObject({ contextWindow: 11, maxOutputTokens: 4, entryMatch: 'raw' });
-    expect(resolveModel(config(r), 'école')).toMatchObject({ contextWindow: 11, entryMatch: 'canonical' });
+    // an alias with a non-ASCII capital matches itself (raw) and nothing else: `école` is a different canonical id now
+    expect(resolveModel(config(r), 'École')).toMatchObject({ contextWindow: 11, entryMatch: 'raw' });
+    expect(resolveModel(config(r), 'école').entryMatch).toBeNull();
+    // the ASCII capitals around a non-ASCII letter are still folded: Straße is found as STRAßE, ß is not a capital
     expect(resolveModel(config(r), 'STRAßE')).toMatchObject({ contextWindow: 12, entryMatch: 'canonical' });
-    // simple lowercase keeps the German sharp s as it is (the full mapping of the capital sharp s differs)
     expect(resolveModel(config(r), 'vendor/模型-X').maxOutputTokens).toBe(4);
   });
 
-  it('the dotted capital I of Turkish and the Greek final sigma are lowercased one code point at a time', () => {
-    const r = load({ models: { list: [{ id: 'istanbul' }, { id: 'ασ' }] } });
-    expect(resolveModel(config(r), 'İSTANBUL').entryMatch).toBe('canonical');
-    expect(resolveModel(config(r), 'ΑΣ').entryMatch).toBe('canonical');
+  // SPEC 3.1B, S1: an id with a non-ASCII letter still works, but it matches case-sensitively.
+  it('an id with a non-ASCII capital: `École-x` hits ÉCOLE-X through the canonical branch, `école-x` does not', () => {
+    const r = load({ models: { list: [{ id: 'ÉCOLE-X', contextWindow: 21 }] } });
+    expect(r.diagnostics).toEqual([]);
+    expect(resolveModel(config(r), 'ÉCOLE-X')).toMatchObject({ contextWindow: 21, entryMatch: 'raw' });
+    expect(resolveModel(config(r), 'École-x')).toMatchObject({ contextWindow: 21, entryMatch: 'canonical', id: 'ÉCOLE-X' });
+    expect(resolveModel(config(r), 'vendor/École-X')).toMatchObject({ contextWindow: 21, entryMatch: 'canonical' });
+    const lower = resolveModel(config(r), 'école-x'); // é, U+00E9
+    expect(lower.entryMatch).toBeNull();
+    expect(lower.contextWindow).toBe(128000);
+  });
+
+  it('a family pattern with a non-ASCII capital is case-sensitive in the same way', () => {
+    const r = load({ families: [{ match: 'ÉCOLE-*', contextWindow: 22 }] });
+    expect(resolveModel(config(r), 'École-x').contextWindow).toBe(22); // pattern canon: École-*
+    expect(resolveModel(config(r), 'école-x').contextWindow).toBe(128000);
+  });
+
+  it('the dotted capital I of Turkish and the Greek capitals are not lowercased at all', () => {
+    const r = load({ models: { list: [{ id: 'istanbul' }, { id: 'ασ' }, { id: 'İSTANBUL' }, { id: 'ΣΑΣ' }] } });
+    // İSTANBUL (U+0130) is not istanbul, and Greek capitals are not the small letters
+    expect(resolveModel(config(r), 'İSTANBUL')).toMatchObject({ id: 'İSTANBUL', entryMatch: 'raw' });
+    expect(resolveModel(config(r), 'İstanbul')).toMatchObject({ id: 'İSTANBUL', entryMatch: 'canonical' });
+    expect(resolveModel(config(r), 'İstanbul').id).not.toBe('istanbul');
+    expect(resolveModel(config(r), 'ΑΣ').entryMatch).toBeNull(); // ΑΣ is not the entry ασ
+    expect(resolveModel(config(r), 'ΣΑΣ')).toMatchObject({ entryMatch: 'raw' });
+    expect(resolveModel(config(r), 'σας').entryMatch).toBeNull(); // σας
+    // and no capital I, dotted or dotless, folds to a plain i
+    expect(resolveModel(config(r), 'ISTANBUL')).toMatchObject({ id: 'istanbul', entryMatch: 'canonical' }); // ASCII I does
   });
 
   it('whitespace of any kind in an id is refused; invisible non-whitespace is not', () => {

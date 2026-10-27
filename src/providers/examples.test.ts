@@ -1,7 +1,10 @@
 /**
- * The two example files and the 37 negative cases of check_examples.py
+ * The two example files and the 44 negative cases of check_examples.py
  * (+ extras) as data. The Python check still runs unchanged against the
- * originals; these are copies in __fixtures__.
+ * originals; these are copies in __fixtures__. Revision B added five of the
+ * 44: header values with LF, CR and NUL (protocol headers), a LF in
+ * request.headers, and a match with 51 patterns; B.1 added two more, a value
+ * and a credential header that END in a LF (Python's `$` lets a final LF through).
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'fs';
@@ -10,6 +13,7 @@ import { parse, validateDocument } from './index';
 
 const fixture = (name: string): string => readFileSync(fileURLToPath(new URL(`./__fixtures__/${name}`, import.meta.url)), 'utf8');
 const json = (name: string): any => JSON.parse(fixture(name));
+const pythonLabels: { negativeCount: number; negativeLabels: string[] } = json('python-labels.json');
 
 interface Mutation {
   op: 'set' | 'remove' | 'append';
@@ -92,6 +96,21 @@ describe('claude.json and zai.json', () => {
     expect(JSON.stringify(zai)).not.toMatch(/\bic=/); // the owner removed the referral parameter
   });
 
+  // check_examples.py: "50 patterns and a tab in a header value accepted". The positive side of the two revision-B limits.
+  it('the revision B boundaries stay valid in both readings: 50 patterns in a match, a TAB inside a header value', () => {
+    const doc = json('zai.json');
+    doc.providers[0].families[0].match = Array.from({ length: 50 }, (_, i) => `m${i}`);
+    doc.providers[0].protocols[0].headers = { 'X-Title': 'Codeep\tCLI ${ZAI_API_KEY}' };
+    expect(doc.providers[0].protocols[0].headers['X-Title']).toContain('\t');
+    expect(validateDocument(doc)).toEqual({ valid: true, errors: [] });
+    const loaded = parse(JSON.stringify(doc));
+    expect(loaded.diagnostics).toEqual([]);
+    expect(loaded.providers[0]!.disabled).toBeNull();
+    expect(loaded.providers[0]!.config!.protocols).toHaveLength(2);
+    expect(loaded.providers[0]!.config!.protocols[0]!.headers).toEqual({ 'X-Title': 'Codeep\tCLI ${ZAI_API_KEY}' });
+    expect(loaded.providers[0]!.config!.families[0]!.match).toHaveLength(50);
+  });
+
   it('unknown fields at six levels are accepted by both readings (check_examples.py does the same)', () => {
     const doc = json('zai.json');
     doc.futureRoot = 1;
@@ -109,14 +128,34 @@ describe('claude.json and zai.json', () => {
   });
 });
 
-describe('the negative cases of check_examples.py (37) and the extras, as data', () => {
+describe('the negative cases of check_examples.py (44) and the extras, as data', () => {
   const data = json('negative-cases.json') as { base: string; cases: NegativeCase[] };
 
-  it('has the 37 cases of the Python check, each exactly once, plus extras', () => {
+  it('has the 44 cases of the Python check, each exactly once, plus extras', () => {
     expect(data.base).toBe('zai.json');
-    expect(data.cases.filter((c) => c.fromCheckExamples)).toHaveLength(37);
+    expect(data.cases.filter((c) => c.fromCheckExamples)).toHaveLength(44);
     expect(new Set(data.cases.map((c) => c.label)).size).toBe(data.cases.length);
     expect(data.cases.filter((c) => !c.fromCheckExamples).length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('the labels are the ones the Python script prints, in its order (python-labels.json lists them)', () => {
+    expect(pythonLabels.negativeCount).toBe(44);
+    expect(pythonLabels.negativeLabels).toHaveLength(44);
+    expect(data.cases.filter((c) => c.fromCheckExamples).map((c) => c.label)).toEqual(pythonLabels.negativeLabels);
+    // the seven of revision B and B.1, last among the 44, in the script's order (the two trailing-LF cases sit between
+    // 'request.headers value with LF' and 'match with 51 patterns')
+    expect(pythonLabels.negativeLabels.slice(37)).toEqual([
+      'header value with LF',
+      'header value with CR',
+      'header value with NUL',
+      'request.headers value with LF',
+      'header value ending in LF',
+      'credential header placeholder then LF',
+      'match with 51 patterns',
+    ]);
+    // the extras come after the 44 and are not in the script
+    expect(data.cases.slice(0, 44).every((c) => c.fromCheckExamples)).toBe(true);
+    expect(data.cases.slice(44).some((c) => c.fromCheckExamples)).toBe(false);
   });
 
   it.each(json('negative-cases.json').cases as NegativeCase[])('$label', (c) => {

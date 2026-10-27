@@ -1154,3 +1154,401 @@ describe('limits of three small patterns (SCHEMA 3, 12)', () => {
     expect(validateDocument({ schemaVersion: 1, providers: [{ ...zai().providers[0], families: [{ match: 'x', reasoning: { param: 'Reasoning_Effort' } }] }] }).valid).toBe(true);
   });
 });
+
+// ================================================================== revision B (step 3.1B)
+
+const miniDoc = (provider: Record<string, unknown> = {}): any => ({
+  schemaVersion: 1,
+  providers: [{ id: 'x', name: 'X', envKey: 'X_API_KEY', protocols: [{ protocol: 'openai-chat', baseUrl: 'https://x.example/v1' }], ...provider }],
+});
+const mini = (provider: Record<string, unknown> = {}): ParseResult => parse(JSON.stringify(miniDoc(provider)));
+
+describe('S2 (SCHEMA 3, 4.5, 18): a header value never contains CR, LF or NUL', () => {
+  const bad: Array<[string, string]> = [
+    ['LF', 'a\nb'],
+    ['CR', 'a\rb'],
+    ['NUL', 'a\u0000b'],
+    ['CR LF with an injected header', 'a\r\nX-Evil: 1'],
+    ['a leading LF', '\nsecret-leak'],
+    ['a trailing CR', 'secret-leak\r'],
+    ['a trailing LF', 'secret-leak\n'],
+    ['only a LF', '\n'],
+    ['only a NUL', '\u0000'],
+    ['LF next to a placeholder', '${X_API_KEY}\n'],
+  ];
+  const skipped = (r: ParseResult): boolean => r.providers[0]!.config!.protocols.map((x) => x.protocol).join() === 'anthropic';
+
+  it.each(bad)('protocols[].headers, %s: both readings reject it; the loader skips that protocol entry only', (_label, value) => {
+    const doc = zai();
+    doc.providers[0].protocols[0].headers = { 'X-Title': value };
+    const strict = validateDocument(doc);
+    expect(strict.valid).toBe(false);
+    expect(strict.errors).toEqual([{ level: 'error', path: `${P0}/protocols/0/headers/X-Title`, code: 'invalid-header-value', message: expect.any(String) }]);
+    const r = parse(JSON.stringify(doc));
+    expect(skipped(r)).toBe(true);
+    expect(r.providers[0]!.disabled).toBeNull();
+    expect(where(r, 'invalid-header-value', `${P0}/protocols/0/headers/X-Title`)).toHaveLength(1);
+    expect(where(r, 'invalid-header-value')[0]!.level).toBe('error');
+    // the message names the header, never the value
+    const text = JSON.stringify(r.diagnostics) + JSON.stringify(strict.errors);
+    expect(text).not.toContain('secret-leak');
+    expect(text).not.toContain('X-Evil');
+  });
+
+  it.each(bad)('request.headers, %s: both readings reject it; the loader disables the provider (it is a provider property)', (_label, value) => {
+    const doc = zai();
+    doc.providers[0].request = { headers: { 'X-Title': value } };
+    const strict = validateDocument(doc);
+    expect(strict.valid).toBe(false);
+    expect(strict.errors.map((e) => [e.path, e.code])).toEqual([[`${P0}/request/headers/X-Title`, 'invalid-header-value']]);
+    const r = parse(JSON.stringify(doc));
+    expect(r.providers[0]!.disabled).not.toBeNull();
+    expect(r.providers[0]!.config).toBeNull();
+    expect(where(r, 'invalid-header-value', `${P0}/request/headers/X-Title`)).toHaveLength(1);
+    expect(JSON.stringify(r.diagnostics)).not.toContain('secret-leak');
+  });
+
+  it('the rejection applies in claude.json too, on a header whose name is not credential-looking', () => {
+    const doc = claude();
+    doc.providers[0].protocols[0].headers = { 'anthropic-beta': 'x\ny' };
+    expect(validateDocument(doc).valid).toBe(false);
+    expect(parse(JSON.stringify(doc)).providers[0]!.config!.protocols).toHaveLength(0);
+  });
+
+  it.each([
+    ['a TAB', 'a\tb'],
+    ['a TAB next to a placeholder', 'Codeep\tCLI ${ZAI_API_KEY}'],
+    ['a vertical tab and a form feed (SCHEMA names only CR, LF and NUL)', 'a\u000bb\u000cc'],
+    ['DEL and a C1 control', 'a\u007fb\u0085c'],
+    ['U+2028 and U+2029', 'a b c'],
+    ['non-ASCII text', 'Codeep é中'],
+    ['an empty value', ''],
+    ['a lone $', '$'],
+  ])('%s is valid in both readings (protocol headers and request.headers)', (_label, value) => {
+    for (const where_ of ['protocols', 'request'] as const) {
+      const doc = zai();
+      if (where_ === 'protocols') doc.providers[0].protocols[0].headers = { 'X-Title': value };
+      else doc.providers[0].request = { headers: { 'X-Title': value } };
+      expect(validateDocument(doc), where_).toEqual({ valid: true, errors: [] });
+      const r = parse(JSON.stringify(doc));
+      expect(r.diagnostics, where_).toEqual([]);
+      expect(r.providers[0]!.disabled).toBeNull();
+    }
+  });
+});
+
+describe('S3 (SCHEMA 9.3, 18): match has at most 50 patterns, counted before duplicates are removed', () => {
+  const patterns = (n: number, prefix = 'model-'): string[] => Array.from({ length: n }, (_, i) => `${prefix}${i}`);
+  const families = (r: ParseResult) => r.providers[0]!.config!.families;
+
+  it('50 patterns: the family loads whole, no diagnostic, both readings', () => {
+    const doc = miniDoc({ families: [{ match: patterns(50), contextWindow: 7 }] });
+    expect(validateDocument(doc)).toEqual({ valid: true, errors: [] });
+    const r = parse(JSON.stringify(doc));
+    expect(r.diagnostics).toEqual([]);
+    expect(families(r)[0]!.match).toEqual(patterns(50));
+    expect(resolveModel(r.providers[0]!.config!, 'model-49').contextWindow).toBe(7);
+  });
+
+  it('49 patterns load too', () => {
+    expect(mini({ families: [{ match: patterns(49) }] }).diagnostics).toEqual([]);
+  });
+
+  it('51 patterns: the family is ignored with ONE warning on its match; the other families stay', () => {
+    const doc = miniDoc({ families: [{ match: 'first', contextWindow: 1 }, { match: patterns(51), contextWindow: 2 }, { match: 'third', contextWindow: 3 }] });
+    const r = parse(JSON.stringify(doc));
+    expect(r.providers[0]!.disabled).toBeNull();
+    expect(families(r).map((f) => f.match)).toEqual(['first', 'third']);
+    expect(r.diagnostics).toHaveLength(1);
+    expect(r.diagnostics[0]).toMatchObject({ level: 'warning', path: `${P0}/families/1/match`, code: 'invalid-field' });
+    expect(r.diagnostics[0]!.message).toContain('50');
+    expect(r.diagnostics[0]!.message).toContain('entry ignored');
+    // what the ignored family would have matched resolves to the defaults
+    expect(resolveModel(r.providers[0]!.config!, 'model-30').contextWindow).toBe(128000);
+    // the raw JSON keeps the family as written (a disabled or ignored unit is preserved on rewrite)
+    expect((r.providers[0]!.raw as any).families[1].match).toHaveLength(51);
+  });
+
+  it('51 patterns: validateDocument rejects it, as an error at the match', () => {
+    const strict = validateDocument(miniDoc({ families: [{ match: 'first' }, { match: patterns(51) }] }));
+    expect(strict.valid).toBe(false);
+    expect(strict.errors.map((e) => [e.level, e.path, e.code])).toEqual([['error', `${P0}/families/1/match`, 'invalid-field']]);
+  });
+
+  it('the count is taken before duplicates are removed: 51 identical patterns are too many, 50 with repeats are not', () => {
+    const same = mini({ families: [{ match: new Array(51).fill('same'), contextWindow: 1 }] });
+    expect(families(same)).toHaveLength(0);
+    expect(same.diagnostics.map((d) => d.code)).toEqual(['invalid-field']);
+    // 25 distinct patterns, each twice: 50 as written, so allowed; 25 duplicates removed with a warning each
+    const twice = mini({ families: [{ match: [...patterns(25), ...patterns(25)] }] });
+    expect(families(twice)[0]!.match).toEqual(patterns(25));
+    expect(twice.diagnostics.filter((d) => d.code === 'duplicate-pattern')).toHaveLength(25);
+    expect(twice.diagnostics).toHaveLength(25);
+    // 60 as written but only 10 distinct: still ignored
+    expect(families(mini({ families: [{ match: [...patterns(10), ...patterns(10), ...patterns(10), ...patterns(10), ...patterns(10), ...patterns(10)] }] }))).toHaveLength(0);
+  });
+
+  it('the warning states the rule and never repeats a pattern (messages do not echo file content)', () => {
+    const r = mini({ families: [{ match: patterns(51, 'secret-model-name-') }] });
+    expect(r.diagnostics).toHaveLength(1);
+    const d = r.diagnostics[0]!;
+    expect(d.message).toMatch(/more than 50 patterns/);
+    expect(d.message).toMatch(/before duplicates/);
+    expect(JSON.stringify(d)).not.toContain('secret-model-name');
+    expect(d.path).toBe(`${P0}/families/0/match`);
+  });
+
+  it('a hostile family of 100,000 patterns costs one warning and no walk over its patterns', () => {
+    const started = Date.now();
+    const r = mini({ families: [{ match: patterns(100_000) }] });
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(r.diagnostics).toHaveLength(1);
+  });
+
+  it('the limit is per family: 200 families of 50 patterns load', () => {
+    const r = mini({ families: Array.from({ length: 200 }, (_, f) => ({ match: patterns(50, `f${f}-`) })) });
+    expect(r.diagnostics).toEqual([]);
+    expect(families(r)).toHaveLength(200);
+  });
+
+  it('a string match is one pattern; an array of one is fine', () => {
+    expect(mini({ families: [{ match: 'a' }, { match: ['b'] }] }).diagnostics).toEqual([]);
+  });
+
+  it('the strict reading and the loader agree on the pattern limit for every length from 45 to 55', () => {
+    for (let n = 45; n <= 55; n++) {
+      const doc = miniDoc({ families: [{ match: patterns(n) }] });
+      const strictOk = validateDocument(doc).valid;
+      const loaded = families(parse(JSON.stringify(doc))).length === 1;
+      expect(strictOk, String(n)).toBe(n <= 50);
+      expect(loaded, String(n)).toBe(n <= 50);
+    }
+  });
+});
+
+describe('#9 (SCHEMA 9.3): a warning about a pattern points at the pattern and never repeats its text', () => {
+  const fam = (match: unknown): Record<string, unknown> => ({ match, contextWindow: 5 });
+
+  it('a slash in an array pattern: path `.../families/3/match/1`, message without the pattern', () => {
+    const r = mini({ families: [fam('a'), fam('b'), fam('c'), fam(['fine', 'vendor-zeta/secret-model']), fam('e')] });
+    const d = where(r, 'match-slash');
+    expect(d).toHaveLength(1);
+    expect(d[0]).toMatchObject({ level: 'warning', path: `${P0}/families/3/match/1` });
+    expect(d[0]!.message).toMatch(/catch-all/);
+    expect(JSON.stringify(r.diagnostics)).not.toContain('vendor-zeta');
+    expect(JSON.stringify(r.diagnostics)).not.toContain('secret-model');
+    expect(JSON.stringify(r.diagnostics)).not.toContain('fine');
+    expect(r.providers[0]!.config!.families.map((f) => f.match)).toEqual(['a', 'b', 'c', 'e']);
+  });
+
+  it('a slash in a string match: the path is the match itself', () => {
+    const r = mini({ families: [fam('vendor-zeta/secret-model')] });
+    expect(where(r, 'match-slash')[0]).toMatchObject({ path: `${P0}/families/0/match` });
+    expect(JSON.stringify(r.diagnostics)).not.toContain('vendor-zeta');
+  });
+
+  it('an empty or non-string pattern and a duplicate inside the family point at the pattern too', () => {
+    const r = mini({ families: [fam(['dup-secret', 'x', 'dup-secret', 'DUP-SECRET'])] });
+    expect(where(r, 'duplicate-pattern').map((d) => d.path)).toEqual([`${P0}/families/0/match/2`, `${P0}/families/0/match/3`]);
+    expect(JSON.stringify(r.diagnostics).toLowerCase()).not.toContain('dup-secret');
+    const bad = mini({ families: [fam(['ok', ''])], });
+    expect(where(bad, 'invalid-field')[0]).toMatchObject({ path: `${P0}/families/0/match/1` });
+  });
+
+  it('the strict reading also points at the pattern', () => {
+    const strict = validateDocument(miniDoc({ families: [fam(['fine', 'a/b'])] }));
+    expect(strict.errors.map((e) => [e.path, e.code])).toEqual([[`${P0}/families/0/match/1`, 'match-slash']]);
+    expect(JSON.stringify(strict.errors)).not.toContain('a/b');
+  });
+});
+
+describe('13 (SCHEMA 3, 18): a baseUrl the schema pattern accepts and the URL parser rejects', () => {
+  it.each(['https://x:99999', 'https://x:65536', 'https://x:99999/v1', 'https://:80', 'http://:8080/v1', 'http://[::1'])(
+    '%s: the entry is skipped with an error; validateDocument accepts it (a pattern cannot express this)',
+    (url) => {
+      const doc = zai();
+      doc.providers[0].protocols[0].baseUrl = url;
+      expect(validateDocument(doc)).toEqual({ valid: true, errors: [] });
+      const r = parse(JSON.stringify(doc));
+      expect(r.providers[0]!.disabled).toBeNull();
+      expect(r.providers[0]!.config!.protocols.map((p) => p.protocol)).toEqual(['anthropic']);
+      const d = where(r, 'invalid-field', `${P0}/protocols/0/baseUrl`);
+      expect(d).toHaveLength(1);
+      expect(d[0]!.level).toBe('error');
+      expect(JSON.stringify(r.diagnostics)).not.toContain(url.replace(/^https?:\/\//, ''));
+    },
+  );
+
+  it('the largest port is fine', () => {
+    const doc = zai();
+    doc.providers[0].protocols[0].baseUrl = 'https://x.example:65535/v1';
+    expect(validateDocument(doc).valid).toBe(true);
+    expect(parse(JSON.stringify(doc)).diagnostics).toEqual([]);
+  });
+
+  it('a skipped entry is not a duplicate for a later one, and the raw JSON keeps it', () => {
+    const doc = zai();
+    doc.providers[0].protocols[0].baseUrl = 'https://x:99999';
+    doc.providers[0].protocols.push({ protocol: 'openai-chat', baseUrl: 'https://ok.example/v1' });
+    const r = parse(JSON.stringify(doc));
+    expect(r.providers[0]!.config!.protocols.map((p) => [p.protocol, p.baseUrl])).toEqual([['anthropic', 'https://api.z.ai/api/anthropic'], ['openai-chat', 'https://ok.example/v1']]);
+    expect((r.providers[0]!.raw as any).protocols[0].baseUrl).toBe('https://x:99999');
+  });
+});
+
+describe('8 (SCHEMA 11): a family carries no name and no description', () => {
+  it('both are accepted silently on a family and not kept; the resolved name comes from the entry only', () => {
+    const r = mini({
+      models: { list: [{ id: 'plain-model' }, { id: 'named-model', name: 'Entry Name', description: 'Entry description' }] },
+      families: [{ match: '*', name: 'Family Name', description: 'Family description', contextWindow: 9 }],
+    });
+    expect(r.diagnostics).toEqual([]);
+    const family = r.providers[0]!.config!.families[0]!;
+    expect(Object.keys(family).sort()).toEqual(['contextWindow', 'match']);
+    const config = r.providers[0]!.config!;
+    expect(resolveModel(config, 'plain-model')).toMatchObject({ name: 'plain-model', contextWindow: 9 }); // the entry id, not the family name
+    expect(resolveModel(config, 'plain-model').description).toBeUndefined();
+    expect(resolveModel(config, 'named-model')).toMatchObject({ name: 'Entry Name', description: 'Entry description' });
+    expect(resolveModel(config, 'unlisted-model').name).toBeUndefined(); // no entry: no name, the client shows the requested id
+    expect(resolveModel(config, 'unlisted-model').description).toBeUndefined();
+    expect(resolveModel(config, 'unlisted-model').contextWindow).toBe(9);
+    expect(r.providers[0]!.raw).toEqual(miniDoc({ models: { list: [{ id: 'plain-model' }, { id: 'named-model', name: 'Entry Name', description: 'Entry description' }] }, families: [{ match: '*', name: 'Family Name', description: 'Family description', contextWindow: 9 }] }).providers[0]);
+  });
+
+  it('a name or description of the wrong type on a family does not matter either: it is not read', () => {
+    const r = mini({ families: [{ match: '*', name: 5, description: ['x'], contextWindow: 9 }] });
+    expect(r.diagnostics).toEqual([]);
+    expect(validateDocument(miniDoc({ families: [{ match: '*', name: 5 }] })).valid).toBe(true); // the schema does not forbid it either
+  });
+});
+
+describe('6 (SCHEMA 9.4, 18): the same pattern in two families warns only when both set the same field', () => {
+  const warn = (families: unknown[]) => where(mini({ families }), 'duplicate-pattern');
+
+  it('disjoint fields: no diagnostic at all (the examples do this)', () => {
+    const r = mini({ families: [{ match: 'm-1', contextWindow: 1 }, { match: 'm-1', maxOutputTokens: 2 }, { match: ['m-1', 'x'], reasoning: { tiers: ['low'] } }] });
+    expect(r.diagnostics).toEqual([]);
+    expect(where(parse(fixture('claude.json')), 'duplicate-pattern')).toEqual([]);
+  });
+
+  it('the same field in both: one warning at the later family, naming the earlier index, not the pattern', () => {
+    const w = warn([{ match: 'secret-pattern', contextWindow: 1 }, { match: 'other', maxOutputTokens: 1 }, { match: 'SECRET-PATTERN', contextWindow: 2, maxOutputTokens: 3 }]);
+    expect(w).toHaveLength(1);
+    expect(w[0]).toMatchObject({ level: 'warning', path: `${P0}/families/2/match` });
+    expect(w[0]!.message).toContain('family 0');
+    expect(JSON.stringify(w)).not.toMatch(/secret-pattern/i);
+  });
+
+  it('three families on one pattern: a warning for each later family that clashes with an earlier one', () => {
+    expect(warn([{ match: 'p', contextWindow: 1 }, { match: 'p', maxOutputTokens: 1 }, { match: 'p', maxOutputTokens: 2 }]).map((d) => d.path)).toEqual([`${P0}/families/2/match`]);
+    expect(warn([{ match: 'p', contextWindow: 1 }, { match: 'p', contextWindow: 2 }, { match: 'p', contextWindow: 3 }]).map((d) => d.path)).toEqual([`${P0}/families/1/match`, `${P0}/families/2/match`]);
+  });
+
+  it('different patterns never warn, however many fields they share', () => {
+    expect(warn([{ match: 'a', contextWindow: 1 }, { match: 'b', contextWindow: 2 }])).toEqual([]);
+  });
+
+  it('the granularity is the top-level field: two `supports` objects with different keys still count as one field (SCHEMA ISSUE 1, reported)', () => {
+    expect(warn([{ match: 'p', supports: { tools: false } }, { match: 'p', supports: { images: true } }])).toHaveLength(1);
+  });
+});
+
+// SCHEMA 9.4 (B.1): one warning per later family and per earlier family it collides with, however many patterns they share.
+describe('6b (SCHEMA 9.4, B.1): the warning is per pair of families, not per pattern', () => {
+  const shared = (n: number): string[] => Array.from({ length: n }, (_, i) => `shared-model-${i}`);
+  const warn = (families: unknown[]) => where(mini({ families }), 'duplicate-pattern');
+
+  it('two families that share 50 patterns and set the same field: ONE warning, at the later family match, naming the earlier one', () => {
+    const w = warn([{ match: shared(50), contextWindow: 1 }, { match: shared(50), contextWindow: 2 }]);
+    expect(w).toHaveLength(1);
+    expect(w[0]).toMatchObject({ level: 'warning', path: `${P0}/families/1/match` });
+    expect(w[0]!.message).toContain('family 0');
+    expect(JSON.stringify(w)).not.toContain('shared-model');
+  });
+
+  it('200 families sharing the same 50 patterns and one field: 199 warnings, one per later family, each naming the NEAREST earlier family', () => {
+    const families = Array.from({ length: 200 }, (_, i) => ({ match: shared(50), contextWindow: i + 1 }));
+    const w = warn(families);
+    expect(w).toHaveLength(199);
+    expect(w.map((d) => d.path)).toEqual(Array.from({ length: 199 }, (_, i) => `${P0}/families/${i + 1}/match`));
+    w.forEach((d, i) => expect(d.message, d.path).toContain(`family ${i} `)); // family i, the nearest earlier one: not family 0
+    expect(w.every((d) => d.level === 'warning')).toBe(true);
+  });
+
+  it('50 shared patterns on disjoint fields: no warning', () => {
+    expect(warn([{ match: shared(50), contextWindow: 1 }, { match: shared(50), maxOutputTokens: 2 }])).toEqual([]);
+  });
+
+  it('different members of one top-level field still count as the same field, however many patterns are shared (SCHEMA ISSUE 3, documented)', () => {
+    const w = warn([{ match: shared(50), supports: { tools: false } }, { match: shared(50), supports: { images: true } }]);
+    expect(w).toHaveLength(1);
+  });
+
+  it('a later family that collides with TWO different earlier families (one pattern each) gets one warning for each, oldest first', () => {
+    const w = warn([{ match: 'a', contextWindow: 1 }, { match: 'b', contextWindow: 2 }, { match: ['b', 'a', 'unrelated'], contextWindow: 3 }]); // found b first, a second
+    expect(w.map((d) => d.path)).toEqual([`${P0}/families/2/match`, `${P0}/families/2/match`]);
+    expect(w.map((d) => /family (\d+) /.exec(d.message)![1])).toEqual(['0', '1']);
+  });
+
+  it('only the NEAREST earlier family that has the pattern and sets the field counts: an older one behind it is not warned about again', () => {
+    const w = warn([{ match: 'p', contextWindow: 1 }, { match: 'p', contextWindow: 2 }, { match: 'p', contextWindow: 3 }]);
+    expect(w.map((d) => [d.path, /family (\d+) /.exec(d.message)![1]])).toEqual([
+      [`${P0}/families/1/match`, '0'],
+      [`${P0}/families/2/match`, '1'],
+    ]);
+  });
+
+  it('an earlier family on the same pattern that sets other fields is skipped: the warning names the nearest one that clashes', () => {
+    const w = warn([{ match: 'p', contextWindow: 1 }, { match: 'p', maxOutputTokens: 2 }, { match: 'p', contextWindow: 3 }]);
+    expect(w).toHaveLength(1);
+    expect(w[0]!.path).toBe(`${P0}/families/2/match`);
+    expect(w[0]!.message).toContain('family 0 ');
+  });
+
+  it('patterns that canonicalise to the same text are the same pattern, counted once per pair', () => {
+    const w = warn([{ match: ['GLM-5.3', 'Other.Model'], contextWindow: 1 }, { match: ['glm-5-3', 'other-model'], contextWindow: 2 }]);
+    expect(w.map((d) => d.path)).toEqual([`${P0}/families/1/match`]);
+  });
+});
+
+describe('11 (SCHEMA 18): every unknown key in supports, reasoning, price, price.longPrompt and outputFloor warns', () => {
+  const sites: Array<[string, (extra: Record<string, unknown>) => Record<string, unknown>, string]> = [
+    ['supports', (extra) => ({ supports: { tools: false, ...extra } }), 'supports'],
+    ['reasoning', (extra) => ({ reasoning: { tiers: ['low'], ...extra } }), 'reasoning'],
+    ['price', (extra) => ({ price: { in: 1, out: 2, ...extra } }), 'price'],
+    ['price.longPrompt', (extra) => ({ price: { in: 1, out: 2, longPrompt: { over: 5, in: 3, out: 4, ...extra } } }), 'price/longPrompt'],
+    ['outputFloor', (extra) => ({ outputFloor: { default: 5, ...extra } }), 'outputFloor'],
+  ];
+
+  it.each(sites)('%s: a key far from every known key warns and lists the known ones; the object stays in use', (_site, build, sub) => {
+    for (const owner of ['models', 'families'] as const) {
+      const entry = owner === 'models' ? { id: 'm', ...build({ zzzzzzzz: 1 }) } : { match: 'm', ...build({ zzzzzzzz: 1 }) };
+      const r = mini(owner === 'models' ? { models: { list: [entry] } } : { families: [entry] });
+      const at = owner === 'models' ? `${P0}/models/list/0/${sub}/zzzzzzzz` : `${P0}/families/0/${sub}/zzzzzzzz`;
+      const d = where(r, 'unknown-key');
+      expect(d.map((x) => x.path), `${owner} ${sub}`).toEqual([at]);
+      expect(d[0]!.level).toBe('warning');
+      expect(d[0]!.message).toContain('known keys:');
+      expect(r.providers[0]!.disabled).toBeNull();
+    }
+  });
+
+  it.each(sites)('%s: two unknown keys give two warnings, and a near one names the closest known key', (site, build) => {
+    const near = { supports: ['toolz', 'tools'], reasoning: ['tier', 'tiers'], price: ['inn', 'in'], 'price.longPrompt': ['ovr', 'over'], outputFloor: ['defualt', 'default'] }[site]!;
+    const r = mini({ models: { list: [{ id: 'm', ...build({ [near[0]!]: 1, qqqqqqqq: 1 }) }] } });
+    const d = where(r, 'unknown-key');
+    expect(d).toHaveLength(2);
+    expect(d.find((x) => x.path.endsWith(`/${near[0]}`))!.message).toContain(`did you mean '${near[1]}'?`);
+    expect(d.find((x) => x.path.endsWith('/qqqqqqqq'))!.message).toContain('known keys:');
+  });
+
+  it('the object with an unknown key still applies: nothing is lost', () => {
+    const r = mini({ models: { list: [{ id: 'm', supports: { tools: false, zzzz: 1 }, outputFloor: { default: 7, zzzz: 1 }, price: { in: 1, out: 2, longPrompt: { over: 5, in: 3, out: 4, zzzz: 1 }, zzzz: 1 }, reasoning: { tiers: ['low'], zzzz: 1 } }] } });
+    expect(where(r, 'unknown-key')).toHaveLength(5);
+    const m = resolveModel(r.providers[0]!.config!, 'm');
+    expect(m.supports.tools).toBe(false);
+    expect(m.outputFloor).toEqual({ default: 7 });
+    expect(m.price).toMatchObject({ in: 1, out: 2, longPrompt: { over: 5, in: 3, out: 4 } });
+    expect(m.reasoning?.tiers).toEqual(['low']);
+  });
+});

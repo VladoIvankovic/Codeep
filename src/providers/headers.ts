@@ -70,6 +70,23 @@ export function hasLineBreak(value: string): boolean {
   return value.includes('\r') || value.includes('\n') || value.includes('\0');
 }
 
+/**
+ * Whether a header value, as it would go on the wire, holds a character an HTTP stack refuses or that could split the
+ * line (SCHEMA 4.5, revision B.1): a control character other than TAB (U+0000 to U+001F without U+0009), DEL (U+007F)
+ * or a character above U+00FF (an HTTP/1.1 header value is Latin-1 bytes). This is the set Node's own check
+ * (`http.validateHeaderValue`) rejects. U+0080 to U+009F are Unicode control characters too, but no stack refuses
+ * them and the text names DEL alone, so they pass (reported as a SCHEMA ISSUE). The FILE accepts all of these but
+ * CR, LF and NUL (`hasLineBreak`); this check runs at request time, after expansion, in `buildRequestHeaders` only.
+ * A code-unit loop, no regular expression: a value can be a megabyte long.
+ */
+function hasUnsendableChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if ((code < 0x20 && code !== 0x09) || code === 0x7f || code > 0xff) return true;
+  }
+  return false;
+}
+
 /** The name of the auth header (SCHEMA 3, `auth`): `Authorization` for bearer and bearer-optional, `x-api-key`, `x-goog-api-key`; null for `none`. */
 export function authHeaderName(auth: AuthMode): string | null {
   switch (auth) {
@@ -113,7 +130,11 @@ export type OmitReason = 'unset' | 'not-approved' | 'not-allowed' | 'invalid-val
 
 export interface OmittedHeader {
   header: string;
-  /** The variable that caused it; '' when the key argument was the cause. Never a value. */
+  /**
+   * The variable that caused it; '' when no variable did (the `key` argument, or a character of the file's own text
+   * around a placeholder). Never a value. The module logs nothing: SCHEMA 4.5's one-time warning, which names the
+   * header and this variable, is the caller's, and `omitted` is its data.
+   */
   variable: string;
   reason: OmitReason;
 }
@@ -125,15 +146,28 @@ export interface HeaderInput {
   envKey: readonly string[];
   /** `request.headers` of the provider; wins over the protocol's `headers` (SCHEMA 4.6). */
   requestHeaders?: { readonly [name: string]: string };
-  /** The API key for the origin of this protocol, from the caller's key store. */
+  /**
+   * The API key to send, for the origin THIS REQUEST GOES TO (SCHEMA 16.1): the key stored for that origin, or the
+   * environment key approved for it (16.3). Never the key of another origin of the same provider, whichever protocol
+   * entry was selected: a model-list request to `https://claude.example.com/models` takes the key slot of that origin,
+   * or none. `null` or absent: no auth header. The module cannot tell which origin a key belongs to, so choosing it
+   * is the caller's duty (the recipe for a model-list request is pinned in protocol.test.ts).
+   */
   key?: string | null;
   /** The environment, passed in. */
   env: { readonly [name: string]: string | undefined };
   /**
-   * Origin approval (SCHEMA 16.3), REQUIRED: called with the name of each `envKey` variable a header
-   * references; `true` lets the variable be read for this origin. It is the only guard against a pasted
-   * file that points `ANTHROPIC_API_KEY` at another host, so there is no default: a caller that passes
-   * nothing (a JS caller, an `as any`) gets `not-approved` for every placeholder, never the value.
+   * Origin approval (SCHEMA 16.3), REQUIRED: called with the name of each `envKey` variable a header references;
+   * `true` lets the variable be read and expanded for the origin this request goes to, that is when the triple
+   * (provider id, origin, variable) is approved. It is the guard against a pasted file that points
+   * `ANTHROPIC_API_KEY` at another host, so there is no default: a caller that passes nothing (a JS caller, an
+   * `as any`) gets `not-approved` for every placeholder, never the value.
+   *
+   * A model-list request (SCHEMA 8.3, B.1) adds the origin rule of `modelsRequest`; it does not replace 16.3. Pass
+   *   `approve: (v) => sendCredentials && <the 16.3 approval of (provider id, origin of the request URL, v)>`
+   *   `key: sendCredentials ? <key stored for the TARGET origin, or the env key approved for it> : null`.
+   * `approve: () => sendCredentials` alone is wrong: for a path endpoint the flag is always true, so every `envKey`
+   * variable a header names would be expanded with no approval at all.
    */
   approve: (variable: string) => boolean;
 }
@@ -151,7 +185,7 @@ function expand(
 ): { value: string } | { omit: OmitReason; variable: string } {
   const scan = scanPlaceholders(value);
   if (!scan.ok) return { omit: 'invalid-value', variable: '' };
-  if (scan.names.length === 0) return hasLineBreak(value) ? { omit: 'invalid-value', variable: '' } : { value };
+  if (scan.names.length === 0) return hasUnsendableChar(value) ? { omit: 'invalid-value', variable: '' } : { value };
   let out = '';
   let i = 0;
   while (i < value.length) {
@@ -162,7 +196,7 @@ function expand(
       if (typeof input.approve !== 'function' || !input.approve(name)) return { omit: 'not-approved', variable: name };
       const replacement = hasOwn(input.env, name) ? input.env[name] : undefined;
       if (replacement === undefined || replacement === '') return { omit: 'unset', variable: name };
-      if (hasLineBreak(replacement)) return { omit: 'invalid-value', variable: name };
+      if (hasUnsendableChar(replacement)) return { omit: 'invalid-value', variable: name };
       out += replacement;
       i = close + 1;
     } else {
@@ -170,6 +204,9 @@ function expand(
       i++;
     }
   }
+  // SCHEMA 4.5 (B.1): the value as it would go out. The replacements were checked one by one above (so the variable is
+  // named); this catches what the file's own text next to a placeholder brings, a literal line break included.
+  if (hasUnsendableChar(out)) return { omit: 'invalid-value', variable: '' };
   return { value: out };
 }
 
@@ -178,11 +215,16 @@ function expand(
  * 1. the auth header for the protocol's `auth` (`bearer`, `x-api-key`,
  *    `x-goog-api-key`; `bearer-optional` only with a key; `none` nothing);
  * 2. `protocols[].headers`, then `request.headers` over them, by lowercase name,
- *    the later one winning; a user header replaces the auth header of the same name;
+ *    the later one winning; a user header replaces the auth header of the same name,
+ *    and when that header is then omitted (its variable unset, empty or not approved)
+ *    the request has no auth header at all: the stored `key` is NOT used instead
+ *    (SCHEMA 3, `auth`: a silent fallback to another credential would be worse than a clear 401);
  * 3. `${NAME}` expanded from `env`, only for names in `envKey` AND approved by
  *    `approve` (16.3; no approver means nothing is expanded). A header whose
- *    variable is unset, empty or not approved, or whose value would contain a
- *    line break, is omitted and listed in `omitted`.
+ *    variable is unset, empty or not approved is omitted and listed in `omitted`;
+ *    so is one whose value, AFTER expansion, still holds a control character other
+ *    than TAB, DEL or a character above U+00FF (SCHEMA 4.5, B.1: reason
+ *    `invalid-value`; the same for the auth header built from `key`).
  */
 export function buildRequestHeaders(input: HeaderInput): HeaderResult {
   const omitted: OmittedHeader[] = [];
@@ -191,7 +233,7 @@ export function buildRequestHeaders(input: HeaderInput): HeaderResult {
   const authName = authHeaderName(auth);
   const key = input.key;
   if (authName && typeof key === 'string' && key !== '') {
-    if (hasLineBreak(key)) {
+    if (hasUnsendableChar(key)) {
       omitted.push({ header: authName, variable: '', reason: 'invalid-value' });
     } else {
       slots.set(authName.toLowerCase(), {

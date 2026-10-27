@@ -1,5 +1,5 @@
 {
- "source": "The 37 negative cases of examples/check_examples.py (fromCheckExamples: true) as data, plus extra cases. Every mutation is applied to examples/zai.json. \"strict\" is what validateDocument reports (null: the JSON Schema accepts it); \"loader\" is what parse reports and what happens to the unit.",
+ "source": "The 44 negative cases of examples/check_examples.py (fromCheckExamples: true) as data, plus extra cases. Every mutation is applied to examples/zai.json. \"strict\" is what validateDocument reports (null: the JSON Schema accepts it); \"loader\" is what parse reports and what happens to the unit.",
  "base": "zai.json",
  "cases": [
   {
@@ -864,6 +864,235 @@
     "path": "/providers/0/models/endpoint",
     "code": "invalid-field",
     "effect": "provider-disabled"
+   }
+  },
+  {
+   "label": "header value with LF",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/headers",
+     "value": {
+      "X-Title": "a\nX-Evil: 1"
+     }
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/headers/X-Title",
+    "code": "invalid-header-value"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols/0/headers/X-Title",
+    "code": "invalid-header-value",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "header value with CR",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/headers",
+     "value": {
+      "X-Title": "a\rb"
+     }
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/headers/X-Title",
+    "code": "invalid-header-value"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols/0/headers/X-Title",
+    "code": "invalid-header-value",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "header value with NUL",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/headers",
+     "value": {
+      "X-Title": "a\u0000b"
+     }
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/headers/X-Title",
+    "code": "invalid-header-value"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols/0/headers/X-Title",
+    "code": "invalid-header-value",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "request.headers value with LF",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/request",
+     "value": {
+      "headers": {
+       "X-Title": "a\nb"
+      }
+     }
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/request/headers/X-Title",
+    "code": "invalid-header-value"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/request/headers/X-Title",
+    "code": "invalid-header-value",
+    "effect": "provider-disabled"
+   }
+  },
+  {
+   "label": "header value ending in LF",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/headers",
+     "value": {
+      "X-Title": "a\n"
+     }
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/headers/X-Title",
+    "code": "invalid-header-value"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols/0/headers/X-Title",
+    "code": "invalid-header-value",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "credential header placeholder then LF",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/protocols/0/headers",
+     "value": {
+      "Authorization": "${ZAI_API_KEY}\n"
+     }
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/protocols/0/headers/Authorization",
+    "code": "key-material"
+   },
+   "loader": {
+    "level": "error",
+    "path": "/providers/0/protocols/0/headers/Authorization",
+    "code": "key-material",
+    "effect": "protocol-skipped",
+    "protocols": [
+     "anthropic"
+    ]
+   }
+  },
+  {
+   "label": "match with 51 patterns",
+   "fromCheckExamples": true,
+   "mutations": [
+    {
+     "op": "set",
+     "path": "/providers/0/families/0/match",
+     "value": [
+      "m0",
+      "m1",
+      "m2",
+      "m3",
+      "m4",
+      "m5",
+      "m6",
+      "m7",
+      "m8",
+      "m9",
+      "m10",
+      "m11",
+      "m12",
+      "m13",
+      "m14",
+      "m15",
+      "m16",
+      "m17",
+      "m18",
+      "m19",
+      "m20",
+      "m21",
+      "m22",
+      "m23",
+      "m24",
+      "m25",
+      "m26",
+      "m27",
+      "m28",
+      "m29",
+      "m30",
+      "m31",
+      "m32",
+      "m33",
+      "m34",
+      "m35",
+      "m36",
+      "m37",
+      "m38",
+      "m39",
+      "m40",
+      "m41",
+      "m42",
+      "m43",
+      "m44",
+      "m45",
+      "m46",
+      "m47",
+      "m48",
+      "m49",
+      "m50"
+     ]
+    }
+   ],
+   "strict": {
+    "path": "/providers/0/families/0/match",
+    "code": "invalid-field"
+   },
+   "loader": {
+    "level": "warning",
+    "path": "/providers/0/families/0/match",
+    "code": "invalid-field",
+    "effect": "entry-ignored",
+    "families": 1
    }
   },
   {

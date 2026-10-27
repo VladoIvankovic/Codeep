@@ -95,6 +95,41 @@ describe('effective rates (SCHEMA 15.2)', () => {
       expect(effectiveRates({ in: 0, out: 0, cacheRead: 3, cacheReadRatio: 0.4 }, 1)!.readRatio).toBe(0.4);
       expect(effectiveRates({ in: 0, out: 0, cacheWrite: 3, cacheWriteRatio: 2 }, 1)!.writeRatio).toBe(2);
     });
+    // SCHEMA 15.2 (revision B): with in = 0 an absolute cacheRead does not produce a ratio; the ratio field decides, else 0.1.
+    describe('10: an absolute cacheRead or cacheWrite with in = 0', () => {
+      it('the base tier uses the absolute rate itself; the ratio is the ratio field when set, else the default', () => {
+        const noRatio = effectiveRates({ in: 0, out: 0, cacheRead: 3, cacheWrite: 7 }, 1)!;
+        expect([noRatio.readRate, noRatio.writeRate, noRatio.readRatio, noRatio.writeRatio]).toEqual([3, 7, 0.1, 1.25]);
+        const withRatio = effectiveRates({ in: 0, out: 0, cacheRead: 3, cacheReadRatio: 0.4, cacheWrite: 7, cacheWriteRatio: 2 }, 1)!;
+        expect([withRatio.readRate, withRatio.writeRate, withRatio.readRatio, withRatio.writeRatio]).toEqual([3, 7, 0.4, 2]);
+      });
+
+      it('the long tier derives from the ratio that was decided, times the long input rate', () => {
+        const long = { over: 5, in: 10, out: 10 };
+        const noRatio = effectiveRates({ in: 0, out: 0, cacheRead: 3, cacheWrite: 7, longPrompt: long }, 6)!;
+        near(noRatio.readRate, 1); // 0.1 x 10
+        near(noRatio.writeRate, 12.5); // 1.25 x 10
+        const withRatio = effectiveRates({ in: 0, out: 0, cacheRead: 3, cacheReadRatio: 0.4, cacheWrite: 7, cacheWriteRatio: 2, longPrompt: long }, 6)!;
+        near(withRatio.readRate, 4); // 0.4 x 10, NOT 3 / 0
+        near(withRatio.writeRate, 20); // 2 x 10
+      });
+
+      it('never NaN or Infinity, and the cost uses the absolute rates', () => {
+        const price: ResolvedPrice = { in: 0, out: 1, cacheRead: 3, cacheReadRatio: 0.4, cacheWrite: 7 };
+        const r = effectiveRates(price, 1)!;
+        for (const v of Object.values(r)) if (typeof v === 'number') expect(Number.isFinite(v)).toBe(true);
+        near(computeCost(price, { promptTokens: 1_000_000, completionTokens: 0, cacheReadTokens: 1_000_000 }), 3);
+        near(computeCost(price, { promptTokens: 1_000_000, completionTokens: 0, cacheWriteTokens: 1_000_000 }), 7);
+      });
+
+      it('with in above 0 the absolute rate still defines the ratio, and the ratio field is not used (the other side of the rule)', () => {
+        const r = effectiveRates({ in: 4, out: 20, cacheRead: 0.2, cacheReadRatio: 0.9, cacheWrite: 5, cacheWriteRatio: 9, longPrompt: { over: 10, in: 8, out: 40 } }, 11)!;
+        near(r.readRatio, 0.05);
+        near(r.writeRatio, 1.25);
+        near(r.readRate, 0.4);
+        near(r.writeRate, 10);
+      });
+    });
     it('the long tier derives from its own input rate', () => {
       const r = effectiveRates({ in: 0, out: 0, longPrompt: { over: 5, in: 10, out: 10 } }, 6)!;
       near(r.readRate, 1);

@@ -307,7 +307,7 @@ export function loadProvidersFile(file: string, options: ParseOptions = {}): Fil
       // "no file": reporting it as missing would send a writer to create a file over the link (review m11).
       try {
         fs.lstatSync(file);
-        return unreadable(file, 'the path is a link to a file that does not exist; no providers loaded');
+        return unreadable(file, 'the link points to a file that does not exist; no providers loaded');
       } catch {
         return { status: 'missing', path: file };
       }

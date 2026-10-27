@@ -12,6 +12,7 @@ import {
   loadProvidersFile,
   parse,
   providersFilePath,
+  validateDocument,
 } from './index';
 import { jsonErrorOffset } from './util';
 
@@ -131,6 +132,156 @@ describe('18: File | invalid JSON, root not an object, bad schemaVersion, provid
     const nestedBody = `{"schemaVersion":1,"providers":[{"id":"x","name":"X","protocols":[{"protocol":"openai-chat","baseUrl":"https://x.example"}],"request":{"body":{"deep":${deep}}}}]}`;
     const r = parse(nestedBody);
     expect(r.providers[0]!.disabled).toBeNull();
+  });
+});
+
+describe('1 (SCHEMA 1, Duplicate keys): in one JSON object the last of two equal keys wins, and nothing is reported', () => {
+  const base = '"name":"X","protocols":[{"protocol":"openai-chat","baseUrl":"https://x.example"}]';
+
+  it('{"id":"a","id":"b"} is a provider with the id b', () => {
+    const r = parse(`{"schemaVersion":1,"providers":[{"id":"a","id":"b",${base}}]}`);
+    expect(r.diagnostics).toEqual([]);
+    expect(r.providers[0]!.id).toBe('b');
+    expect(r.providers[0]!.config!.id).toBe('b');
+    expect((r.providers[0]!.raw as any).id).toBe('b'); // the earlier value is gone from what a rewrite would write
+    expect(r.providers[0]!.disabled).toBeNull();
+  });
+
+  it('it is the last one even when the last is the invalid one, and the first valid one does not rescue it', () => {
+    const r = parse(`{"schemaVersion":1,"providers":[{"id":"good","id":"BAD ID",${base}}]}`);
+    expect(r.providers[0]!.disabled).not.toBeNull();
+    expect(r.providers[0]!.id).toBeNull();
+    const reverse = parse(`{"schemaVersion":1,"providers":[{"id":"BAD ID","id":"good",${base}}]}`);
+    expect(reverse.providers[0]!.disabled).toBeNull();
+    expect(reverse.providers[0]!.id).toBe('good');
+    expect(reverse.diagnostics).toEqual([]);
+  });
+
+  it('at the root, in a protocol, in headers and in a model entry', () => {
+    const r = parse(
+      '{"schemaVersion":2,"schemaVersion":1,"providers":[{"id":"x","name":"X","name":"Y",' +
+        '"protocols":[{"protocol":"anthropic","protocol":"openai-chat","baseUrl":"https://a.example","baseUrl":"https://b.example/v1","headers":{"X-Title":"first","X-Title":"second"}}],' +
+        '"models":{"list":[{"id":"m","contextWindow":1,"contextWindow":2}]}}]}',
+    );
+    expect(r.diagnostics).toEqual([]);
+    expect(r.readOnly).toBe(false);
+    expect(r.schemaVersion).toBe(1);
+    const c = r.providers[0]!.config!;
+    expect(c.name).toBe('Y');
+    expect(c.protocols).toEqual([{ protocol: 'openai-chat', baseUrl: 'https://b.example/v1', headers: { 'X-Title': 'second' } }]);
+    expect(c.models.list[0]!.contextWindow).toBe(2);
+  });
+
+  it('two providers keys: the last providers array is the file', () => {
+    const r = parse(`{"schemaVersion":1,"providers":[{"id":"first",${base}}],"providers":[{"id":"second",${base}}]}`);
+    expect(r.providers.map((p) => p.id)).toEqual(['second']);
+  });
+});
+
+describe('12 (SCHEMA 18): the limits - at the limit everything loads, one over is refused', () => {
+  const entry = { protocol: 'openai-chat', baseUrl: 'https://x.example' };
+  const provider = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({ id: 'x', name: 'X', protocols: [entry], ...extra });
+  const file = (...providers: unknown[]): string => JSON.stringify({ schemaVersion: 1, providers });
+  /** n protocol entries: the four known protocols first, then well-formed names this loader does not know (skipped with a warning). */
+  const protocols = (n: number): unknown[] =>
+    Array.from({ length: n }, (_, i) => (i < 4 ? { protocol: ['openai-chat', 'openai-responses', 'anthropic', 'gemini'][i], baseUrl: `https://p${i}.example` } : { protocol: `future-${i}`, baseUrl: 'https://f.example' }));
+  const ok = { id: 'ok', name: 'OK', protocols: [entry] };
+
+  it('9 protocols disable the provider; 8 do not; the other providers load either way', () => {
+    const eight = parse(file(provider({ protocols: protocols(8) }), ok));
+    expect(eight.providers[0]!.disabled).toBeNull();
+    expect(eight.providers[0]!.config!.protocols).toHaveLength(4);
+    expect(eight.diagnostics.every((d) => d.code === 'unknown-protocol')).toBe(true);
+    const nine = parse(file(provider({ protocols: protocols(9) }), ok));
+    expect(nine.providers[0]!.disabled).toMatchObject({ code: 'invalid-field' });
+    expect(nine.providers[0]!.config).toBeNull();
+    expect(nine.providers[1]!.disabled).toBeNull();
+    expect(nine.diagnostics).toHaveLength(1);
+    expect(nine.diagnostics[0]).toMatchObject({ level: 'error', path: '/providers/0/protocols', code: 'invalid-field' });
+    expect(nine.diagnostics[0]!.message).toContain('8');
+    expect((nine.providers[0]!.raw as any).protocols).toHaveLength(9); // kept byte for byte
+  });
+
+  it('1001 models disable the provider; 1000 do not', () => {
+    const models = (n: number) => ({ list: Array.from({ length: n }, (_, i) => ({ id: `m${i}` })) });
+    const exact = parse(file(provider({ models: models(1000) }), ok));
+    expect(exact.diagnostics).toEqual([]);
+    expect(exact.providers[0]!.config!.models.list).toHaveLength(1000);
+    const over = parse(file(provider({ models: models(1001) }), ok));
+    expect(over.providers[0]!.disabled).toMatchObject({ code: 'invalid-field' });
+    expect(over.providers[1]!.disabled).toBeNull();
+    expect(over.diagnostics[0]).toMatchObject({ level: 'error', path: '/providers/0/models/list' });
+    expect(over.diagnostics[0]!.message).toContain('1000');
+  });
+
+  it('201 families disable the provider; 200 do not', () => {
+    const families = (n: number) => Array.from({ length: n }, (_, i) => ({ match: `f${i}`, contextWindow: 1 + i }));
+    const exact = parse(file(provider({ families: families(200) }), ok));
+    expect(exact.diagnostics).toEqual([]);
+    expect(exact.providers[0]!.config!.families).toHaveLength(200);
+    const over = parse(file(provider({ families: families(201) }), ok));
+    expect(over.providers[0]!.disabled).toMatchObject({ code: 'invalid-field' });
+    expect(over.providers[1]!.disabled).toBeNull();
+    expect(over.diagnostics[0]).toMatchObject({ level: 'error', path: '/providers/0/families' });
+    expect(over.diagnostics[0]!.message).toContain('200');
+  });
+
+  const many = (n: number): string => file(...Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: 'P', protocols: [entry] })));
+
+  it('101 providers reject the whole file, through parse and through loadProvidersFile; 100 load', () => {
+    const dir = tempDir();
+    for (const [n, loads] of [[100, true], [101, false]] as const) {
+      const text = many(n);
+      const parsed = parse(text);
+      expect(parsed.fileValid, `parse ${n}`).toBe(loads);
+      expect(parsed.providers, `parse ${n}`).toHaveLength(loads ? n : 0);
+      const path = join(dir, `providers-${n}.json`);
+      writeFileSync(path, text);
+      const disk = loadProvidersFile(path);
+      expect(disk.status).toBe('loaded');
+      const result = disk.status === 'loaded' ? disk.result : null;
+      expect(result!.fileValid, `file ${n}`).toBe(loads);
+      expect(result!.providers, `file ${n}`).toHaveLength(loads ? n : 0);
+      if (!loads) {
+        expect(result!.diagnostics).toEqual([{ level: 'error', path: '', code: 'too-many-providers', message: expect.stringContaining('100') }]);
+        expect(result!.root).not.toBeNull(); // the parsed root is returned, so a caller can see what the file held
+      }
+    }
+  });
+
+  it('a file of 1 MiB loads and one byte more is refused, through parse and through loadProvidersFile', () => {
+    const dir = tempDir();
+    const text = minimal();
+    expect(MAX_FILE_BYTES).toBe(1_048_576); // written out: the other tests build their files from the constant
+    const exact = text + ' '.repeat(1_048_576 - Buffer.byteLength(text));
+    expect(Buffer.byteLength(exact)).toBe(1_048_576);
+    const path = join(dir, 'exact.json');
+    writeFileSync(path, exact);
+    const a = loadProvidersFile(path);
+    expect(a.status === 'loaded' && a.result.fileValid).toBe(true);
+    expect(parse(exact).fileValid).toBe(true);
+    writeFileSync(path, exact + ' ');
+    const b = loadProvidersFile(path);
+    expect(b.status).toBe('unreadable');
+    expect(b.status === 'unreadable' && b.diagnostics[0]).toMatchObject({ level: 'error', code: 'file-too-large' });
+    expect(parse(exact + ' ')).toMatchObject({ fileValid: false, providers: [] });
+  });
+
+  it('validateDocument agrees: at the limit valid, one over invalid (providers, protocols, models, families)', () => {
+    const doc = (extra: Record<string, unknown>) => ({ schemaVersion: 1, providers: [provider(extra)] });
+    const known = (n: number) => Array.from({ length: n }, (_, i) => ({ protocol: 'openai-chat', baseUrl: `https://p${i}.example` }));
+    const list = (n: number) => ({ list: Array.from({ length: n }, (_, i) => ({ id: `m${i}` })) });
+    const fams = (n: number) => Array.from({ length: n }, (_, i) => ({ match: `f${i}` }));
+    expect(validateDocument(doc({ protocols: known(8) })).valid).toBe(true);
+    expect(validateDocument(doc({ protocols: known(9) })).valid).toBe(false);
+    expect(validateDocument(doc({ models: list(1000) })).valid).toBe(true);
+    expect(validateDocument(doc({ models: list(1001) })).valid).toBe(false);
+    expect(validateDocument(doc({ families: fams(200) })).valid).toBe(true);
+    expect(validateDocument(doc({ families: fams(201) })).valid).toBe(false);
+    expect(validateDocument(JSON.parse(many(100))).valid).toBe(true);
+    const over = validateDocument(JSON.parse(many(101)));
+    expect(over.valid).toBe(false);
+    expect(over.errors.map((e) => e.code)).toEqual(['too-many-providers']);
   });
 });
 
@@ -468,7 +619,8 @@ describe('reading from disk (SCHEMA 1, read only)', () => {
     symlinkSync(join(dir, 'nowhere.json'), join(dir, 'dangling.json'));
     const r = loadProvidersFile(join(dir, 'dangling.json'));
     expect(r.status).toBe('unreadable');
-    expect(r.status === 'unreadable' && r.diagnostics[0]!.message).toContain('link');
+    // the words of SCHEMA 1: "the message says the link points to a file that does not exist"
+    expect(r.status === 'unreadable' && r.diagnostics[0]!.message).toContain('the link points to a file that does not exist');
     expect(loadProvidersFile(join(dir, 'really-nothing.json')).status).toBe('missing');
   });
 

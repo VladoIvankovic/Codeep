@@ -7,28 +7,25 @@ import type { FamilyEntry, ModelEntry } from './types';
 import { isPlainObject } from './util';
 
 /**
- * Simple (one-to-one) Unicode lowercase, code point by code point. Differs from
- * String.toLowerCase and Python's str.lower in two places on purpose: U+0130
- * becomes `i` (not `i` plus a combining dot) and a Greek capital sigma is never
- * turned into a final sigma. SCHEMA 9.1 asks for "Unicode simple lowercase".
+ * Lowercases the ASCII letters `A` to `Z` and nothing else (SCHEMA 9.1, revision
+ * B). Every other character stays exactly as it is: no `toLowerCase()` over the
+ * whole string, no special case for U+0130, no final sigma. The Unicode
+ * lowercase tables of JavaScript, Swift and Python differ and change with the
+ * runtime version; the ids a file has to match are ASCII. An id with a
+ * non-ASCII letter still works, but it matches case-sensitively.
  */
-export function simpleLowerCase(text: string): string {
-  // eslint-disable-next-line no-control-regex
-  if (/^[\x00-\x7f]*$/.test(text)) return text.toLowerCase();
-  let out = '';
-  for (const ch of text) {
-    out += ch === 'İ' ? 'i' : ch.toLowerCase();
-  }
-  return out;
+export function asciiLowerCase(text: string): string {
+  // Linear in the length, no allocation for an id without a capital letter.
+  return /[A-Z]/.test(text) ? text.replace(/[A-Z]+/g, (run) => run.toLowerCase()) : text;
 }
 
 /**
- * `canon(s)` (SCHEMA 9.1): simple lowercase, drop everything up to and
- * including the last `/`, replace every `.` with `-`.
- * `anthropic/claude-opus-4.8` is `claude-opus-4-8`.
+ * `canon(s)` (SCHEMA 9.1): lowercase the ASCII letters only, drop everything up
+ * to and including the last `/`, replace every `.` with `-`.
+ * `anthropic/claude-opus-4.8` is `claude-opus-4-8`; `ÉCOLE-X` is `École-x`.
  */
 export function canon(text: string): string {
-  const lower = simpleLowerCase(text);
+  const lower = asciiLowerCase(text);
   return lower.slice(lower.lastIndexOf('/') + 1).replace(/\./g, '-');
 }
 

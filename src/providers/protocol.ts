@@ -185,10 +185,20 @@ export function ollamaNativeRoot(baseUrl: string): string {
 export interface ModelsRequest {
   url: string;
   /**
-   * The provider's credentials may be sent: the key AND the `${NAME}` placeholder headers of the protocol (SCHEMA
-   * 8.3 sends "the protocol's headers" too, and an expanded `${KEY}` is the key). One decision for both: always for a
-   * path (same host), for an absolute URL only on an origin that is the origin of one of the provider's `baseUrl`s.
-   * When false, send neither the auth header nor any header that references a variable.
+   * The origin rule of SCHEMA 8.3: the provider's credentials MAY go to this URL, the key AND the `${NAME}` placeholder
+   * headers of the protocol (an expanded `${KEY}` is the key). One decision for both: true for a path (same host),
+   * for an absolute URL only when its origin is the origin of one of the provider's `baseUrl`s. When false, send
+   * neither the auth header nor any header that references a variable.
+   *
+   * It is an ADDITIONAL condition, never a replacement for the origin approval of 16.3 or the origin binding of 16.1
+   * (SCHEMA 8.3, B.1). This module only DECIDES; it builds no headers. The caller applies the decision to
+   * `buildRequestHeaders` together with those two rules, where `target` is `origin(url)`:
+   *   `approve: (v) => sendCredentials && <approval of the triple (provider id, target, v) from 16.3>`
+   *   `key: sendCredentials ? <key stored for the TARGET origin, or the env key approved for it> : null`
+   * and not `approve: () => sendCredentials` (for a path that is always true: every `envKey` variable would be
+   * expanded unapproved) nor the key of the selected protocol when the URL's origin is another one of the provider's.
+   * The plain headers, `HTTP-Referer` and `X-Title`, are not credentials and go either way. protocol.test.ts pins
+   * the recipe with a real approver.
    */
   sendCredentials: boolean;
 }
@@ -197,8 +207,9 @@ export interface ModelsRequest {
  * URL of the model list (SCHEMA 8.3): a path starting with `/` is appended to
  * the protocol's `baseUrl` (to the native root for `kind: ollama`); an absolute
  * `http(s)://` URL is used as is, and the credentials (key and `${NAME}` headers)
- * go only to an origin that is the origin of one of the provider's `baseUrl`s.
- * Concatenation, never URL resolution.
+ * may go only to an origin that is the origin of one of the provider's `baseUrl`s
+ * (`sendCredentials`: a necessary condition, not a grant; 16.1 and 16.3 still decide
+ * which key and which variables). Concatenation, never URL resolution.
  */
 export function modelsRequest(
   provider: { readonly kind: ProviderKind; readonly protocols: readonly ProtocolEntry[] },
