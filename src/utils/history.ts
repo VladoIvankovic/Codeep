@@ -3,6 +3,7 @@
  */
 
 import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, rmdirSync, statSync, readdirSync } from 'fs';
+import { ensureHomePrivateDir, writePrivateFile } from './privateFiles';
 import { dirname, join, resolve } from 'path';
 import { homedir } from 'os';
 import { createHash } from 'crypto';
@@ -51,14 +52,14 @@ const HISTORY_DIR = join(homedir(), '.codeep', 'history');
  * Initialize history directory
  */
 function ensureHistoryDir(): void {
-  if (!existsSync(HISTORY_DIR)) {
-    mkdirSync(HISTORY_DIR, { recursive: true });
-  }
+  // The undo journal holds the prompt and the contents of every file the agent
+  // changed: ~/.codeep and this directory are owner-only, and so are the files.
+  ensureHomePrivateDir(HISTORY_DIR);
 }
 
 function writeSessionFile(session: ActionSession): void {
   ensureHistoryDir();
-  writeFileSync(join(HISTORY_DIR, `${session.id}.json`), JSON.stringify(session, null, 2));
+  writePrivateFile(join(HISTORY_DIR, `${session.id}.json`), JSON.stringify(session, null, 2));
 }
 
 /** Whether a run recorded anything undo can put back. Commands never can. */

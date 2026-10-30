@@ -4,6 +4,17 @@ vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
   return { ...actual, existsSync: vi.fn(), readFileSync: vi.fn(), readdirSync: vi.fn() };
 });
+
+// The loader reads a project's files through projectPaths (listProjectDir /
+// readProjectFile: lstat, O_NOFOLLOW, fstat), which these tests cannot feed with
+// fs mocks, so they get readers that take their text from the mocked fs. The
+// real ones are tested against real files in projectPaths.read.test.ts and
+// projectLoaders.symlink.test.ts.
+vi.mock('./projectPaths', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./projectPaths')>();
+  const { mockedFsReaders } = await import('./__fixtures__/mockedFsReaders');
+  return { ...actual, ...mockedFsReaders(await import('fs')) };
+});
 // No git in the specific-files path, but mock it so the import is inert.
 vi.mock('./git', () => ({ getChangedFiles: vi.fn(() => []), getGitDiff: vi.fn(() => '') }));
 

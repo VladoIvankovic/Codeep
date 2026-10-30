@@ -352,7 +352,8 @@ export async function purgeKeys(): Promise<boolean> {
 // remote body replaces them. Commands retain the older additive-only merge.
 // Pull never deletes a local file that disappeared from the server.
 
-import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync, renameSync, unlinkSync } from 'fs';
+import { readFileSync, readdirSync, existsSync, renameSync, unlinkSync } from 'fs';
+import { ensureHomePrivateDir, writeHomePrivateFile, writePrivateFile } from './privateFiles';
 import { join } from 'path';
 import { homedir } from 'os';
 
@@ -384,13 +385,14 @@ function readFileBundle(kind: 'personalities' | 'commands'): Record<string, stri
  *  never clobber local edits). Returns the count of newly written files. */
 function writeFileBundle(kind: 'personalities' | 'commands', items: Record<string, string>): number {
   const dir = globalDir(kind);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  // Owner-only, like everything else Codeep keeps under ~/.codeep.
+  ensureHomePrivateDir(dir);
   let written = 0;
   for (const [name, body] of Object.entries(items)) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(name) || name.length > 64 || typeof body !== 'string' || !body || body.length > 64 * 1024) continue;
     const filePath = join(dir, `${name}.md`);
     if (existsSync(filePath)) continue; // don't clobber local
-    try { writeFileSync(filePath, body); written++; } catch { /* skip */ }
+    try { writePrivateFile(filePath, body); written++; } catch { /* skip */ }
   }
   return written;
 }
@@ -404,14 +406,14 @@ let lastPersonalityPullBackupCount = 0;
  *  — nothing local is ever lost without a copy first. */
 function backupLocalPersonality(name: string, body: string): void {
   const backupDir = join(homedir(), '.codeep', 'backups', 'personalities');
-  if (!existsSync(backupDir)) mkdirSync(backupDir, { recursive: true });
+  ensureHomePrivateDir(backupDir);
   const suffix = new Date().toISOString().replace(/[:.]/g, '-');
   let backupPath = join(backupDir, `${name}-${suffix}.md`);
   let collision = 1;
   while (existsSync(backupPath)) {
     backupPath = join(backupDir, `${name}-${suffix}-${collision++}.md`);
   }
-  writeFileSync(backupPath, body);
+  writePrivateFile(backupPath, body);
   lastPersonalityPullBackupCount++;
 }
 
@@ -445,7 +447,7 @@ function applyPersonalityTombstones(deleted: readonly string[]): number {
 function writePulledPersonalityBundle(items: Record<string, string>): number {
   lastPersonalityPullBackupCount = 0;
   const dir = globalDir('personalities');
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  ensureHomePrivateDir(dir);
   let written = 0;
   for (const [name, body] of Object.entries(items)) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(name) || name.length > 64 || typeof body !== 'string' || !body || body.length > 64 * 1024) continue;
@@ -460,7 +462,7 @@ function writePulledPersonalityBundle(items: Record<string, string>): number {
       // Same-directory rename is atomic on supported local filesystems: a
       // crash cannot leave a half-written active personality.
       tempPath = join(dir, `.${name}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
-      writeFileSync(tempPath, body);
+      writePrivateFile(tempPath, body);
       renameSync(tempPath, filePath);
       written++;
     } catch {
@@ -844,9 +846,7 @@ export async function pullUserProfileResult(): Promise<SyncResult> {
   try {
     const path = userProfilePath();
     if (existsSync(path)) return skipped; // never clobber local
-    const dir = join(homedir(), '.codeep');
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    writeFileSync(path, data.content);
+    writeHomePrivateFile(path, data.content);
     return { ok: true, count: 1, removed: 0 };
   } catch {
     return { ok: false, reason: 'unwritable' };

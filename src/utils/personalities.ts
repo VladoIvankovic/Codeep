@@ -38,7 +38,7 @@
 import { readFileSync, readdirSync, existsSync, statSync } from 'fs';
 import { basename, join } from 'path';
 import { homedir } from 'os';
-import { leadsOutsideProject } from './projectPaths.js';
+import { listProjectDir, readProjectFile } from './projectPaths.js';
 import { config } from '../config/index.js';
 import { getProvider, replacementModelFor } from '../config/providers.js';
 import type { ToolCall } from './tools.js';
@@ -388,25 +388,37 @@ The user wants this merged today:
 
 /** Load custom personalities from a `.codeep/personalities/` directory. */
 function loadFromDir(dir: string, scope: PersonalityScope, projectRoot?: string): Personality[] {
-  if (!existsSync(dir)) return [];
   const out: Personality[] = [];
   let entries: string[];
-  try { entries = readdirSync(dir); } catch { return []; }
+  if (projectRoot) {
+    // A project's directory comes with the repo: [] when it is, or lies under,
+    // a symlink (.codeep itself, .codeep/personalities).
+    entries = listProjectDir(projectRoot, dir);
+  } else {
+    if (!existsSync(dir)) return [];
+    try { entries = readdirSync(dir); } catch { return []; }
+  }
   for (const entry of entries) {
     if (!entry.endsWith('.md')) continue;
     const name = entry.slice(0, -3).toLowerCase();
     if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) continue; // skip weirdly-named files
     try {
       const file = join(dir, entry);
-      // A project's files come with the repo: a link out of it would put an
-      // arbitrary file of the user's (credentials, history) into the prompt.
-      if (projectRoot && leadsOutsideProject(file, projectRoot)) continue;
-      // Cap at 64 KB, and check before reading: statSync follows symlinks,
-      // and a committed link to /dev/zero (or a FIFO) never comes back from
-      // readFileSync.
-      const stat = statSync(file);
-      if (!stat.isFile() || stat.size > 64 * 1024) continue;
-      const raw = readFileSync(file, 'utf8');
+      let raw: string;
+      if (projectRoot) {
+        // A project's files come with the repo: a symlink — out of it or into
+        // another file of it — is not read. Capped at 64 KB.
+        const read = readProjectFile(projectRoot, file, { maxBytes: 64 * 1024 });
+        if (!read) continue;
+        raw = read.text;
+      } else {
+        // Cap at 64 KB, and check before reading: statSync follows symlinks,
+        // and a link to /dev/zero (or a FIFO) never comes back from
+        // readFileSync.
+        const stat = statSync(file);
+        if (!stat.isFile() || stat.size > 64 * 1024) continue;
+        raw = readFileSync(file, 'utf8');
+      }
       out.push(parsePersonalityMarkdown(raw, name, scope));
     } catch {
       // Skip broken files — never crash personality loading.

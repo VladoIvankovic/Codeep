@@ -24,12 +24,13 @@
  * nothing, and the session goes on.
  */
 
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs';
+import { readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs';
 import { createHash, randomBytes } from 'crypto';
 import { homedir } from 'os';
-import { dirname, join } from 'path';
+import { join } from 'path';
 import type { TokenUsage } from './tokenTracker';
 import { logger } from './logger';
+import { appendPrivateFile, ensureHomePrivateDir } from './privateFiles';
 
 // Debug logging helper - writes to log file when CODEEP_DEBUG=1
 const debug = (...args: unknown[]) => {
@@ -177,11 +178,12 @@ function sessionKey(sessionId: string): string {
 /**
  * Owner-only, as Omarchy's updater leaves its agents' records (its mktemp
  * makes them 0600): when Codeep was used, and on what, is nobody else's to
- * read on a shared machine. Given when a file or the directory is created —
- * which is the only time a mode applies — so nothing already there changes.
+ * read on a shared machine. The directories (`~/.codeep` and `usage`) and the
+ * month files are made so by privateFiles.ts, which also tightens one that an
+ * older Codeep left wider (4.0; before it, "nothing already there changes").
+ * The cache file below is written with the same mode and renamed into place.
  */
 const FILE_MODE = 0o600;
-const DIR_MODE = 0o700;
 
 /** Called after every line that reached the ledger. */
 const appendListeners = new Set<() => void>();
@@ -200,10 +202,7 @@ function append(line: LedgerLine): void {
   let dir: string;
   try {
     dir = usageLedgerDir();
-    // ~/.codeep as the rest of Codeep makes it; only the ledger's own
-    // directory owner-only.
-    mkdirSync(dirname(dir), { recursive: true });
-    mkdirSync(dir, { recursive: true, mode: DIR_MODE });
+    ensureHomePrivateDir(dir);
   } catch {
     // No ~/.codeep to keep it in (a read-only home, a file in its place):
     // there is nowhere to record, and nothing to tell the user about.
@@ -213,7 +212,7 @@ function append(line: LedgerLine): void {
   // that moment, so the TUI and an ACP server appending at once interleave
   // whole lines instead of writing over each other's. One small line is one
   // write, synchronous because it is cheap and must not be lost to an exit.
-  appendFileSync(join(dir, ledgerFileName(line.t)), JSON.stringify(line) + '\n', { flag: 'a', mode: FILE_MODE });
+  appendPrivateFile(join(dir, ledgerFileName(line.t)), JSON.stringify(line) + '\n');
   for (const listener of appendListeners) {
     try {
       listener();

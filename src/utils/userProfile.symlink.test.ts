@@ -29,6 +29,29 @@ describe('project profile files that came with the repo', () => {
     expect(loadUserProfilePrompt(root)).not.toContain('OUTSIDE_SECRET');
   });
 
+  it('are read when they are regular files', () => {
+    writeFileSync(join(root, '.codeep', 'profile.md'), 'Reply in Croatian.');
+    writeFileSync(join(root, '.codeep', 'profile.learned.md'), '- Deploys with rsync');
+    const prompt = loadUserProfilePrompt(root);
+    expect(prompt).toContain('Reply in Croatian.');
+    expect(prompt).toContain('Deploys with rsync');
+  });
+
+  it('are not read through a link to another file inside the project either (4.0: no symlinks at all)', () => {
+    writeFileSync(join(root, 'notes.md'), 'INSIDE_PROFILE_TEXT');
+    symlinkSync(join(root, 'notes.md'), join(root, '.codeep', 'profile.md'));
+    symlinkSync(join(root, 'notes.md'), join(root, '.codeep', 'profile.learned.md'));
+    expect(loadUserProfilePrompt(root)).not.toContain('INSIDE_PROFILE_TEXT');
+  });
+
+  it('are not read when .codeep is a symlink', () => {
+    mkdirSync(join(outside, 'dotcodeep'));
+    writeFileSync(join(outside, 'dotcodeep', 'profile.md'), 'OUTSIDE_SECRET');
+    rmSync(join(root, '.codeep'), { recursive: true });
+    symlinkSync(join(outside, 'dotcodeep'), join(root, '.codeep'));
+    expect(loadUserProfilePrompt(root)).not.toContain('OUTSIDE_SECRET');
+  });
+
   it('do not hang on a link to a device', () => {
     symlinkSync('/dev/zero', join(root, '.codeep', 'profile.md'));
     expect(loadUserProfilePrompt(root)).not.toContain('\0');

@@ -4,12 +4,15 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 // it is one O_APPEND write — while every call still reaches the disk.
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
-  return { ...actual, appendFileSync: vi.fn(actual.appendFileSync) };
+  // The ledger appends through privateFiles.appendPrivateFile: one open with
+  // O_APPEND and one writeFileSync(fd, line). Spied, so a test can see each line
+  // written whole.
+  return { ...actual, writeFileSync: vi.fn(actual.writeFileSync) };
 });
 
-import { appendFileSync } from 'fs';
+import { writeFileSync as spiedWriteFileSync } from 'fs';
 import {
-  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -63,7 +66,7 @@ beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'codeep-ledger-home-'));
   process.env.HOME = home;
   resetTokenTracking();
-  vi.mocked(appendFileSync).mockClear();
+  vi.mocked(spiedWriteFileSync).mockClear();
 });
 
 afterEach(() => {
@@ -198,16 +201,20 @@ describe('the month file', () => {
 });
 
 describe('appending', () => {
-  it('writes each event as one whole line through O_APPEND', () => {
+  it('writes each event as one whole line, appended', () => {
     recordPromptInLedger('s1', 'tui', Date.UTC(2026, 9, 5, 12));
     recordTokenUsage({ promptTokens: 10, completionTokens: 5, totalTokens: 15 }, 'glm-5.3', 'z.ai');
-    const calls = vi.mocked(appendFileSync).mock.calls;
-    expect(calls).toHaveLength(2);
-    for (const [file, data, options] of calls) {
-      expect(String(file)).toMatch(/[/\\]\.codeep[/\\]usage[/\\]\d{4}-\d{2}\.jsonl$/);
-      expect(String(data)).toMatch(/^\{[^\n]*\}\n$/);
-      expect(options).toEqual({ flag: 'a', mode: 0o600 });
-    }
+    // One write to the open file per event (the cache, written by a read, goes
+    // to a path and not to a descriptor).
+    const lines = vi.mocked(spiedWriteFileSync).mock.calls.filter(([target]) => typeof target === 'number');
+    expect(lines).toHaveLength(2);
+    for (const [, data] of lines) expect(String(data)).toMatch(/^\{[^\n]*\}\n$/);
+    // Appended to month files in the ledger's directory, each line whole.
+    const written = readdirSync(ledger())
+      .filter(name => name.endsWith('.jsonl'))
+      .flatMap(name => readFileSync(join(ledger(), name), 'utf8').split('\n').filter(Boolean));
+    expect(written).toHaveLength(2);
+    for (const line of written) expect(() => JSON.parse(line)).not.toThrow();
   });
 
   it('keeps every line of two processes appending at once whole', async () => {
@@ -294,18 +301,23 @@ describe.skipIf(process.platform === 'win32')('who may read it', () => {
     expect(mode(join(ledger(), '2026-10.jsonl'))).toBe(0o600);
     expect(mode(join(ledger(), ledgerFileName(Date.now())))).toBe(0o600);
     expect(mode(join(ledger(), 'cache.json'))).toBe(0o600);
-    // ~/.codeep itself is made the way the rest of Codeep makes it.
-    expect(mode(join(home, '.codeep'))).toBe(0o755);
+    // ~/.codeep itself is Codeep's too (4.0): owner-only. Before it was left
+    // "the way the rest of Codeep makes it", which was 0755.
+    expect(mode(join(home, '.codeep'))).toBe(0o700);
   });
 
-  it('changes the mode of nothing that was there before', () => {
+  it('tightens a ledger an earlier version left wider (4.0; before it "nothing already there changed")', () => {
     mkdirSync(ledger(), { recursive: true, mode: 0o755 });
+    chmodSync(join(home, '.codeep'), 0o755);
+    chmodSync(ledger(), 0o755);
     const file = join(ledger(), ledgerFileName(Date.now()));
     writeFileSync(file, '', { mode: 0o644 });
+    chmodSync(file, 0o644);
     recordPromptInLedger('s1', 'tui');
     expect(readFileSync(file, 'utf8')).toContain('"k":"p"');
-    expect(mode(ledger())).toBe(0o755);
-    expect(mode(file)).toBe(0o644);
+    expect(mode(join(home, '.codeep'))).toBe(0o700);
+    expect(mode(ledger())).toBe(0o700);
+    expect(mode(file)).toBe(0o600);
   });
 });
 

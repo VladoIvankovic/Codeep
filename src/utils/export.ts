@@ -1,6 +1,6 @@
 import { Message } from '../config/index';
-import { writeFileSync } from 'fs';
 import { join } from 'path';
+import { writePrivateFile } from './privateFiles';
 
 export type ExportFormat = 'md' | 'json' | 'txt';
 
@@ -98,7 +98,13 @@ export function exportMessages(
 }
 
 /**
- * Save exported content to file
+ * Save exported content to file.
+ *
+ * An export is a whole conversation (prompts, answers, whatever was pasted into
+ * them), so the file is private data: 0600 whatever the umask, an older file of
+ * the same name that is wider is tightened, and a symlink at that name is
+ * refused rather than written through (privateFiles.writePrivateFile). The
+ * directory is the caller's; it is not changed.
  */
 export function saveExport(
   content: string,
@@ -113,7 +119,7 @@ export function saveExport(
       : `chat-export-${timestamp}.${format}`;
     
     const filePath = join(outputPath, fileName);
-    writeFileSync(filePath, content, 'utf-8');
+    writePrivateFile(filePath, content);
     
     return { success: true, filePath };
   } catch (error) {

@@ -9,7 +9,7 @@ vi.mock('fs', async (importOriginal) => {
 
 import { renameSync, writeFileSync } from 'fs';
 import {
-  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync,
 } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -153,16 +153,21 @@ describe.skipIf(process.platform === 'win32')('who may read it', () => {
     start();
     expect(mode(file())).toBe(0o600);
     expect(mode(dir)).toBe(0o700);
-    // What is above it is made the way anything else makes it: a recursive
+    // $XDG_STATE_HOME/codeep is Codeep's too (4.0): owner-only. What is above
+    // it is the user's and is made the way anything else makes it: a recursive
     // mkdir with a mode would have made ~/.local/state 0700 too.
-    expect(mode(join(root, 'state', 'codeep'))).toBe(0o755);
+    expect(mode(join(root, 'state', 'codeep'))).toBe(0o700);
     expect(mode(join(root, 'state'))).toBe(0o755);
   });
 
-  it('leaves a directory that is already there as it was', () => {
+  it('tightens a directory an earlier version left at 0755 (4.0), and nothing above it', () => {
     mkdirSync(dir, { recursive: true, mode: 0o755 });
+    chmodSync(join(root, 'state', 'codeep'), 0o755);
+    chmodSync(dir, 0o755);
     start();
-    expect(mode(dir)).toBe(0o755);
+    expect(mode(dir)).toBe(0o700);
+    expect(mode(join(root, 'state', 'codeep'))).toBe(0o700);
+    expect(mode(join(root, 'state'))).toBe(0o755);
     expect(mode(file())).toBe(0o600);
   });
 });

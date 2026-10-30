@@ -2,7 +2,9 @@
  * Learning Mode - remember user preferences and coding style
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
+import { ensureHomePrivateDir, writePrivateFile } from './privateFiles';
+import { readProjectFile } from './projectPaths';
 import { join } from 'path';
 import { homedir } from 'os';
 
@@ -101,9 +103,7 @@ const DEFAULT_PREFERENCES: UserPreferences = {
  * Ensure learning directory exists
  */
 function ensureLearningDir(): void {
-  if (!existsSync(LEARNING_DIR)) {
-    mkdirSync(LEARNING_DIR, { recursive: true });
-  }
+  ensureHomePrivateDir(LEARNING_DIR);
 }
 
 /**
@@ -136,7 +136,7 @@ export function loadGlobalPreferences(): UserPreferences {
 export function saveGlobalPreferences(prefs: UserPreferences): void {
   ensureLearningDir();
   prefs.lastUpdated = Date.now();
-  writeFileSync(GLOBAL_PREFS_FILE, JSON.stringify(prefs, null, 2));
+  writePrivateFile(GLOBAL_PREFS_FILE, JSON.stringify(prefs, null, 2));
 }
 
 /**
@@ -175,7 +175,7 @@ export function saveProjectPreferences(projectRoot: string, prefs: Partial<UserP
   }
   
   const merged = { ...existing, ...prefs, lastUpdated: Date.now() };
-  writeFileSync(projectPrefsPath, JSON.stringify(merged, null, 2));
+  writePrivateFile(projectPrefsPath, JSON.stringify(merged, null, 2));
 }
 
 /**
@@ -308,8 +308,12 @@ export function learnFromProject(projectRoot: string, files: string[]): UserPref
   
   for (const file of files.slice(0, 20)) { // Limit to 20 files
     try {
-      const content = readFileSync(join(projectRoot, file), 'utf-8');
-      const learned = learnFromCode(content, file, prefs);
+      // The files come from the repository and what is learned (the libraries
+      // it imports, its style) goes into the system prompt: not through a
+      // symlink, not past a size limit (projectPaths.readProjectFile).
+      const read = readProjectFile(projectRoot, join(projectRoot, file), { maxBytes: 1024 * 1024, truncate: true });
+      if (!read) continue;
+      const learned = learnFromCode(read.text, file, prefs);
       prefs = { ...prefs, ...learned };
     } catch {}
   }
@@ -407,7 +411,7 @@ export function resetPreferences(projectRoot?: string): void {
   if (projectRoot) {
     const projectPrefsPath = getProjectPrefsPath(projectRoot);
     if (existsSync(projectPrefsPath)) {
-      writeFileSync(projectPrefsPath, JSON.stringify({}, null, 2));
+      writePrivateFile(projectPrefsPath, JSON.stringify({}, null, 2));
     }
   } else {
     saveGlobalPreferences({ ...DEFAULT_PREFERENCES });

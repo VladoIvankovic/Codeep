@@ -9,6 +9,7 @@ import { ProjectContext } from './project';
 import { loadIgnoreRules, isIgnored } from './gitignore';
 import { isRefusedMention, isSensitiveFile, looksLikeKeyMaterial, resolvesWithin } from './mentions';
 import { logger } from './logger';
+import { projectEntryExists } from './projectPaths';
 
 export interface RelatedFile {
   path: string;
@@ -332,7 +333,12 @@ function findTypeDefinitions(
   
   for (const typePath of typePaths) {
     const fullPath = join(projectRoot, typePath);
-    if (existsSync(fullPath)) {
+    // Fixed names that come with the repository and go into the system prompt
+    // unseen: a symlink does not count, inside the project or out of it (a
+    // committed `src/types.ts -> config/local.settings.json` is a file the user
+    // kept out of git). Files the user or the code NAMES — the target, its
+    // imports, a path in the task — are judged by where they resolve instead.
+    if (projectEntryExists(projectRoot, fullPath)) {
       try {
         const stat = statSync(fullPath);
         related.push({
@@ -370,7 +376,10 @@ function findConfigFiles(projectRoot: string): RelatedFile[] {
   
   for (const config of configFiles) {
     const fullPath = join(projectRoot, config.path);
-    if (existsSync(fullPath)) {
+    // As for the type definitions above: a link is not "there", whatever it
+    // points at (`tsconfig.json -> config/local.settings.json` would be inlined
+    // by the resolve-within-the-project check alone).
+    if (projectEntryExists(projectRoot, fullPath)) {
       try {
         const stat = statSync(fullPath);
         related.push({

@@ -73,7 +73,8 @@ import {
   ActionLog
 } from './tools';
 import { trustBearingWrite, forgetHooksDirectory, NO_CONFIRMER_REFUSAL, type TrustBearingWrite } from './toolExecution';
-import { config, Message, agentOpenAIWire } from '../config/index';
+import { config, Message, agentOpenAIWire, resolveBaseUrl } from '../config/index';
+import { snapshotRequestTarget } from '../api/requestTarget';
 import { supportsNativeTools, chatCompletionsCannotCallTools, agentToolsNote } from '../config/providers';
 import { isMcpToolName, isVirtualMcpToolName } from './mcpRegistry';
 import { startSession, endSession, undoLastAction, undoAllActions, getCurrentSession, getRecentSessions, formatSession, ActionSession } from './history';
@@ -563,6 +564,16 @@ export async function runAgent(
     ...(personalityModel ?? currentRuntime),
     responsesState,
   };
+  // Where this run's requests go and with which key, decided once, now: every
+  // turn, retry and fallback below uses it, so switching provider (or the URL
+  // setting) while the run is going cannot move a later request to another
+  // address with this run's key. If it cannot be resolved here, each call
+  // resolves its own at its start, as before.
+  try {
+    const runtimeModel = personalityModel ?? currentRuntime;
+    const baseUrl = resolveBaseUrl(runtimeModel.providerId, runtimeModel.protocol);
+    if (baseUrl) chatRuntime.target = snapshotRequestTarget(runtimeModel.providerId, runtimeModel.protocol, baseUrl);
+  } catch { /* the call that needs it reports it */ }
   
   // Start history session for undo support. Skipped for nested (delegated)
   // runs so we don't reset the parent's currentSession singleton — the
@@ -577,7 +588,6 @@ export async function runAgent(
   // did, not a separate story. Only the top-level call opens a run.
   let auditFailure: string | undefined;
   const auditRun = opts.nested ? '' : beginAuditRun(auditRoot, {
-    prompt,
     agent: activePersonality?.displayName,
     capabilities: activePersonality?.declaredTools,
   });

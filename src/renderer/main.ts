@@ -42,8 +42,7 @@ import { getProvider, getProviderList, isNoApiKeyProvider, resolveReasoningTier 
 import { getSessionStats, getCostBreakdown, getRecordCount } from '../utils/tokenTracker';
 import { getGitStatus, isGitRepository, type GitStatus } from '../utils/git';
 import { reportStats, syncSession, syncSessionAsync, generateProjectId, ensureDeviceRegistered } from '../utils/codeepCloud';
-import { expandFileAndFolderMentions, expandGitMentions } from '../utils/mentions';
-import { expandWebMentions } from '../utils/webFetch';
+import { expandPromptMentions } from '../utils/promptMentions';
 import { handleCommand as dispatchCommand, AppCommandContext } from './commands';
 import { logAppError } from '../utils/logger';
 import { forgetSessionPermissions } from '../utils/permissionScope';
@@ -419,36 +418,28 @@ async function handleSubmit(message: string): Promise<void> {
     // deriveSessionName so the title reflects what the user typed, not the
     // expanded path.
     const mentionRoot = projectContext?.root || projectPath || process.cwd();
-    // Expand @folder and @file mentions in one pass, merged into a single
-    // [Attached files] block.
-    const { enrichedPrompt: fileExpanded, loaded: loadedMentions, failures: mentionFailures } =
-      expandFileAndFolderMentions(message, { root: mentionRoot });
-    if (loadedMentions.length > 0) {
-      app.notify(`Loaded ${loadedMentions.length} file(s) from @mentions/@folder`);
+    // @file, @folder, @git and @web are found in what the user TYPED and
+    // nowhere else, then put in front of it as [files] [git] [web] <text>.
+    // They used to run one after another over each other's output, so a file
+    // that held "@web http://127.0.0.1:8080/x" made Codeep fetch it the moment
+    // it was attached (utils/promptMentions.ts).
+    const mentions = await expandPromptMentions(message, { root: mentionRoot });
+    if (mentions.loadedFiles.length > 0) {
+      app.notify(`Loaded ${mentions.loadedFiles.length} file(s) from @mentions/@folder`);
     }
-    for (const f of mentionFailures) {
+    for (const f of mentions.fileFailures) {
       app.notify(`${f.mention}: ${f.reason}`);
     }
-
-    // Expand @git <ref> mentions — resolve diffs / file-at-ref / commit
-    // patches into a [Git ref] block. Runs between file and web mentions
-    // so the prompt flows: [files] [git] [web] <text>.
-    const { enrichedPrompt: gitExpanded, failures: gitFailures } =
-      await expandGitMentions(fileExpanded, { root: mentionRoot });
-    for (const f of gitFailures) {
+    for (const f of mentions.gitFailures) {
       app.notify(`${f.mention}: ${f.reason}`);
     }
-
-    // Expand @web <url> mentions — fetch each page and prepend its text.
-    // Runs after file mentions so the prompt flows: [files] [web] <text>.
-    const { enrichedPrompt: webExpanded, loaded: loadedPages, failures: webFailures } =
-      await expandWebMentions(gitExpanded);
-    if (loadedPages.length > 0) {
-      app.notify(`Fetched ${loadedPages.length} page(s) from @web`);
+    if (mentions.loadedPages.length > 0) {
+      app.notify(`Fetched ${mentions.loadedPages.length} page(s) from @web`);
     }
-    for (const f of webFailures) {
+    for (const f of mentions.webFailures) {
       app.notify(`${f.mention}: ${f.reason}`);
     }
+    const webExpanded = mentions.prompt;
 
     if (!sessionDisplayName && history.filter(m => m.role === 'user').length === 0) {
       sessionDisplayName = deriveSessionName(message);
@@ -692,7 +683,11 @@ Commands (in chat):
   // that cannot be taken ends the launch like a malformed command line does —
   // not by opening a session that looks as if nothing had been asked. From
   // here on it is exactly `-- <prompt>`: a leading "/" is text, and --yolo
-  // means what it always did.
+  // means what it always did. That includes what @file, @git and @web do with
+  // it: the text of the file is treated as TYPED text (submitAsTyped ->
+  // handleSubmit expands the mentions in it), so a launcher must only ever
+  // write the user's own words into this file, never text it assembled from
+  // attachments, fetched pages or command output.
   let launchPrompt: string | null = launch.prompt;
   if (launch.promptFile !== null) {
     const read = readLaunchPromptFile(launch.promptFile);

@@ -34,8 +34,8 @@
  * }
  */
 
-import { existsSync, readdirSync, readFileSync, unlinkSync, statSync } from 'fs';
-import { isSafeProjectWriteTarget, writeProjectFile } from './projectPaths';
+import { existsSync, statSync, unlinkSync } from 'fs';
+import { isSafeProjectWriteTarget, listProjectDir, readProjectFile, writeProjectFile } from './projectPaths';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
 import { execSync } from 'child_process';
@@ -65,6 +65,9 @@ export interface CheckpointMeta {
   filesTouchedCount: number;
   gitHead?: string;
 }
+
+/** A checkpoint holds a whole conversation: far larger than a config file, still bounded. */
+const MAX_CHECKPOINT_BYTES = 32 * 1024 * 1024;
 
 function getCheckpointsDir(workspaceRoot: string): string {
   return join(workspaceRoot, '.codeep', 'checkpoints');
@@ -123,7 +126,8 @@ export function createCheckpoint(opts: {
 
   const dir = getCheckpointsDir(opts.workspaceRoot);
   // .codeep/ can come with a cloned repo: never write through a symlink.
-  writeProjectFile(opts.workspaceRoot, join(dir, `${checkpoint.id}.json`), JSON.stringify(checkpoint, null, 2));
+  // A checkpoint is a conversation: owner-only, in an owner-only directory.
+  writeProjectFile(opts.workspaceRoot, join(dir, `${checkpoint.id}.json`), JSON.stringify(checkpoint, null, 2), 'private');
   return checkpoint;
 }
 
@@ -135,9 +139,12 @@ export function loadCheckpoint(workspaceRoot: string, id: string): Checkpoint | 
   // `ck-YYYY-MM-DD-<hex>` so the regex is tight enough to catch typos too.
   if (!/^ck-\d{4}-\d{2}-\d{2}-[a-f0-9]{8}$/.test(id)) return null;
   const file = join(getCheckpointsDir(workspaceRoot), `${id}.json`);
-  if (!existsSync(file)) return null;
   try {
-    return JSON.parse(readFileSync(file, 'utf-8')) as Checkpoint;
+    // A checkpoint can arrive with a cloned repo and /rewind puts its messages
+    // back into the conversation: read it like any repo-controlled file (no
+    // symlinks, regular file, size limit).
+    const read = readProjectFile(workspaceRoot, file, { maxBytes: MAX_CHECKPOINT_BYTES });
+    return read ? JSON.parse(read.text) as Checkpoint : null;
   } catch {
     return null;
   }
@@ -149,23 +156,20 @@ export function loadCheckpoint(workspaceRoot: string, id: string): Checkpoint | 
  */
 export function listCheckpoints(workspaceRoot: string): CheckpointMeta[] {
   const dir = getCheckpointsDir(workspaceRoot);
-  let files: string[];
-  try {
-    files = readdirSync(dir).filter(f => f.endsWith('.json'));
-  } catch {
-    return [];
-  }
+  // [] for a missing directory and for one that is, or lies under, a symlink.
+  const files = listProjectDir(workspaceRoot, dir).filter(f => f.endsWith('.json'));
 
   const metas: CheckpointMeta[] = [];
   for (const file of files) {
     try {
       const full = join(dir, file);
-      const stat = statSync(full);
-      const cp = JSON.parse(readFileSync(full, 'utf-8')) as Checkpoint;
+      const read = readProjectFile(workspaceRoot, full, { maxBytes: MAX_CHECKPOINT_BYTES });
+      if (!read) continue; // a symlink, a special file, or too large
+      const cp = JSON.parse(read.text) as Checkpoint;
       metas.push({
         id: cp.id,
         name: cp.name,
-        createdAt: cp.createdAt || stat.mtime.toISOString(),
+        createdAt: cp.createdAt || (statSync(full).mtime.toISOString()),
         sessionId: cp.sessionId,
         messageCount: cp.messages?.length ?? 0,
         filesTouchedCount: cp.filesTouched?.length ?? 0,

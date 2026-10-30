@@ -11,9 +11,20 @@ vi.mock('fs', async (importOriginal) => {
   };
 });
 
+// The rules loader reads through projectPaths.readProjectFile (lstat, O_NOFOLLOW,
+// fstat), which these tests cannot feed with fs mocks: it gets a reader that
+// takes the text from the mocked fs. The real reader is tested in
+// projectPaths.read.test.ts and agentChat.test.ts ("on disk").
+vi.mock('./projectPaths', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./projectPaths')>();
+  const { mockedFsReaders } = await import('./__fixtures__/mockedFsReaders');
+  return { ...actual, ...mockedFsReaders(await import('fs')) };
+});
+
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { loadProjectRules, formatAgentResult, formatChatHistoryForAgent, buildPausedResult, classifyPermissionOutcome, AgentResult } from './agent';
+import { getApiKey, resolveBaseUrl } from '../config/index';
 
 // Cast mocked functions for convenience
 const mockExistsSync = existsSync as ReturnType<typeof vi.fn>;
@@ -434,10 +445,17 @@ vi.mock('../config/index', () => ({
     }),
   },
   getApiKey: vi.fn(() => 'sk-test'),
+  resolveBaseUrl: vi.fn(() => 'https://api.example.com'),
   Message: {},
 }));
 
 vi.mock('../config/providers', () => ({
+  // personalities.ts resolves a bot's "provider/model" preference with these.
+  getProvider: vi.fn((id: string) =>
+    id === 'anthropic' || id === 'openai'
+      ? { id, dynamicModels: true, models: [], defaultProtocol: id === 'anthropic' ? 'anthropic' : 'openai', protocols: { openai: id === 'openai' ? {} : undefined, anthropic: id === 'anthropic' ? {} : undefined } }
+      : undefined),
+  replacementModelFor: vi.fn(() => undefined),
   supportsNativeTools: vi.fn(() => true),
   getProviderBaseUrl: vi.fn(() => 'https://api.example.com'),
   getProviderAuthHeader: vi.fn(() => 'Bearer sk-test'),
@@ -592,7 +610,8 @@ describe('audit record wiring', () => {
 
     const runs = readAuditRuns(auditRoot);
     expect(runs).toHaveLength(1);
-    expect(runs[0].prompt).toBe('run the tests');
+    // The prompt is not recorded (4.0): who ran what, not what they typed.
+    expect(runs[0].prompt).toBeUndefined();
     expect(runs[0].outcome).toBe('ok');
 
     const command = runs[0].events.find(e => e.action === 'command');
@@ -936,5 +955,87 @@ describe('getCurrentSessionActions', () => {
 
   it('returns nothing when there is no run', () => {
     expect(getCurrentSessionActions()).toEqual([]);
+  });
+});
+
+// ─── The request target of a run (4.0 security round, point 4) ───────────────
+
+describe('the request target of a run', () => {
+  let root: string;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockAgentChat.mockReset();
+    root = mkdtempSync(join(tmpdir(), 'codeep-run-target-'));
+  });
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+    // Put back what the mock factory above returns, for the tests after this block.
+    vi.mocked(resolveBaseUrl).mockImplementation((() => 'https://api.example.com') as never);
+    vi.mocked(getApiKey).mockImplementation((() => 'sk-test') as never);
+  });
+
+  it('is resolved once when the run begins and handed, as the same object, to every agentChat call', async () => {
+    mockAgentChat
+      .mockResolvedValueOnce({
+        content: '',
+        toolCalls: [{ tool: 'execute_command', parameters: { command: 'npm', args: ['test'] } }],
+        usedNativeTools: true,
+      })
+      .mockResolvedValueOnce({ content: 'Done.', toolCalls: [], usedNativeTools: true });
+
+    await runAgent('run the tests', { root, name: 'p', type: 'node', structure: '' } as never, {
+      onExecuteCommand: vi.fn().mockResolvedValue({ stdout: 'ok', stderr: '', exitCode: 0 }),
+      maxIterations: 5,
+    });
+
+    const runtimes = mockAgentChat.mock.calls.map(call => call[6]);
+    expect(runtimes.length).toBeGreaterThanOrEqual(2);
+    expect(runtimes[0].target).toMatchObject({
+      providerId: 'openai', protocol: 'openai', baseUrl: 'https://api.example.com', apiKey: 'sk-test',
+    });
+    for (const runtime of runtimes) expect(runtime.target).toBe(runtimes[0].target);
+  });
+
+  // Second pass, F6/M75. A bot (custom personality) can name another provider's
+  // model. The run then talks to THAT provider, and tells the model so; the
+  // snapshot must be for it too — its address and its key, not the runtime's.
+  // Taken for the current runtime instead, the request would go to the bot's
+  // provider name with the wrong address and the wrong key.
+  it('a bot that names another provider\'s model gets that provider\'s URL and key, not the current one\'s', async () => {
+    vi.mocked(resolveBaseUrl).mockImplementation(((id: string) =>
+      id === 'anthropic' ? 'https://anthropic.example.test' : 'https://openai.example.test') as never);
+    vi.mocked(getApiKey).mockImplementation(((id?: string) =>
+      id === 'anthropic' ? 'key-for-anthropic-0001' : 'key-for-openai-0001') as never);
+    mockAgentChat
+      .mockResolvedValueOnce({
+        content: '',
+        toolCalls: [{ tool: 'execute_command', parameters: { command: 'npm', args: ['test'] } }],
+        usedNativeTools: true,
+      })
+      .mockResolvedValueOnce({ content: 'Done.', toolCalls: [], usedNativeTools: true });
+
+    await runAgent('run the tests', { root, name: 'p', type: 'node', structure: '' } as never, {
+      onExecuteCommand: vi.fn().mockResolvedValue({ stdout: 'ok', stderr: '', exitCode: 0 }),
+      personalityOverride: {
+        name: 'on-anthropic', displayName: 'On Anthropic', description: '', prompt: '',
+        scope: 'project', structured: true, restrictTools: false,
+        tools: [], declaredTools: [], projectScope: 'all',
+        modelPreference: 'anthropic/claude-test-model',
+      } as never,
+      maxIterations: 5,
+    });
+
+    const runtimes = mockAgentChat.mock.calls.map(call => call[6]);
+    expect(runtimes.length).toBeGreaterThanOrEqual(2);
+    // The run is the bot's: its provider, protocol and model...
+    expect(runtimes[0]).toMatchObject({ providerId: 'anthropic', protocol: 'anthropic', model: 'claude-test-model' });
+    // ... and so is the snapshot, in every call of the run, as one object.
+    expect(runtimes[0].target).toMatchObject({
+      providerId: 'anthropic', protocol: 'anthropic', baseUrl: 'https://anthropic.example.test', apiKey: 'key-for-anthropic-0001',
+    });
+    for (const runtime of runtimes) expect(runtime.target).toBe(runtimes[0].target);
+    // Nothing of the runtime's own provider is in it.
+    expect(JSON.stringify(runtimes[0].target)).not.toContain('key-for-openai-0001');
+    expect(JSON.stringify(runtimes[0].target)).not.toContain('openai.example.test');
   });
 });

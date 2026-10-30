@@ -36,6 +36,10 @@ const USER_AGENT = `Codeep/1 (+https://codeep.dev)`;
 export interface WebExpansionResult {
   /** The prompt with fetched page text prepended. */
   enrichedPrompt: string;
+  /** The prompt with each `@web ` sigil removed but WITHOUT the fetched block. */
+  strippedPrompt: string;
+  /** The `[Web pages]` block alone ('' when nothing was fetched). */
+  block: string;
   /** Successfully fetched pages. */
   loaded: Array<{ url: string; title: string; content: string }>;
   /** Mentions that couldn't be fetched, with a human-readable reason. */
@@ -112,7 +116,7 @@ export async function expandWebMentions(
 ): Promise<WebExpansionResult> {
   const tokens = extractWebMentions(prompt);
   if (tokens.length === 0) {
-    return { enrichedPrompt: prompt, loaded: [], failures: [] };
+    return { enrichedPrompt: prompt, strippedPrompt: prompt, block: '', loaded: [], failures: [] };
   }
 
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
@@ -154,6 +158,8 @@ export async function expandWebMentions(
   const block = formatWebBlock(loaded);
   return {
     enrichedPrompt: block ? block + stripped.trimStart() : stripped,
+    strippedPrompt: stripped,
+    block,
     loaded,
     failures,
   };

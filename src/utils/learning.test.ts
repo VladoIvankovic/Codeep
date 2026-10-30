@@ -19,6 +19,16 @@ vi.mock('fs', async (importOriginal) => {
   };
 });
 
+// The module writes through privateFiles (owner-only files and directories),
+// which opens files with a mode and cannot be observed through these mocks:
+// it gets writers that make the same writeFileSync / mkdirSync calls on the
+// mocked fs. The real modes are tested in privateFiles.test.ts.
+vi.mock('./privateFiles', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./privateFiles')>();
+  const { mockedFsWriters } = await import('./__fixtures__/mockedFsReaders');
+  return { ...actual, ...mockedFsWriters(await import('fs') as never) };
+});
+
 import {
   loadGlobalPreferences,
   saveGlobalPreferences,

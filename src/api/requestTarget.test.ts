@@ -1,0 +1,358 @@
+/**
+ * A request goes where, and with the key, it was resolved to at the start —
+ * not to wherever the configuration points by the time an attempt runs (4.0
+ * security round, point 4).
+ *
+ * The story: the first attempt of chat() fails, the user (or a script, or the
+ * phone) switches provider with `/provider`, and `withRetry` runs the second
+ * attempt. It used to re-read the active provider, so the second attempt went
+ * to provider B's address carrying provider A's key. Here `fetch` is a mock
+ * that flips the active provider DURING the first attempt, then answers 500 so
+ * that the attempt is retried; the retry loop is the real one with its sleeps
+ * taken out. The providers module is the real one, so the header style, URL
+ * rules and identity line come from production code.
+ *
+ * Every key is made up and says which provider it belongs to.
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+const cfg = vi.hoisted(() => ({
+  values: {} as Record<string, unknown>,
+  keys: {} as Record<string, string>,
+  urls: {} as Record<string, string | null>,
+}));
+
+vi.mock('../config/index', () => ({
+  config: { get: vi.fn((k: string) => cfg.values[k]) },
+  // The key stored for the NAMED provider; with no name, for the active one —
+  // which is exactly the lookup a re-read would make.
+  getApiKey: vi.fn((id?: string) => cfg.keys[id ?? String(cfg.values.provider)] ?? ''),
+  resolveBaseUrl: vi.fn((id: string) => cfg.urls[id] ?? null),
+  describeUnsendableKey: vi.fn(() => null),
+  Message: undefined,
+}));
+vi.mock('../utils/logger', () => ({ logApiRequest: vi.fn(), logApiResponse: vi.fn(), logAppError: vi.fn() }));
+vi.mock('../utils/projectIntelligence', () => ({
+  loadProjectIntelligence: vi.fn(() => null),
+  generateContextFromIntelligence: vi.fn(() => ''),
+}));
+vi.mock('../utils/agent', () => ({ loadProjectRules: vi.fn(() => '') }));
+vi.mock('../utils/ratelimit', () => ({ checkApiRateLimit: vi.fn(() => ({ allowed: true })) }));
+vi.mock('../utils/tokenTracker', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../utils/tokenTracker')>()),
+  recordTokenUsage: vi.fn(),
+}));
+// The real retry loop, minus the waiting between attempts.
+vi.mock('../utils/retry', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../utils/retry')>();
+  return {
+    ...actual,
+    withRetry: async <T>(fn: () => Promise<T>, options: Parameters<typeof actual.withRetry>[1] = {}): Promise<T> => {
+      const max = options.maxAttempts ?? 3;
+      let last: unknown;
+      for (let attempt = 1; attempt <= max; attempt++) {
+        try { return await fn(); } catch (error) {
+          last = error;
+          if (attempt < max && (options.shouldRetry ? options.shouldRetry(error as Error) : true)) continue;
+          throw error;
+        }
+      }
+      throw last;
+    },
+  };
+});
+vi.mock('./ollamaNative.js', () => ({
+  getOllamaContextLength: vi.fn(async () => 8192),
+  streamOllamaNativeChat: vi.fn(),
+}));
+// Ollama's plain transport is node:http (not fetch); nothing here opens a socket.
+vi.mock('node:http', async (importOriginal) => ({ ...(await importOriginal<typeof import('node:http')>()), request: vi.fn() }));
+
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
+import * as http from 'node:http';
+import { chat } from './index';
+import { recordTokenUsage } from '../utils/tokenTracker';
+import { streamOllamaNativeChat } from './ollamaNative.js';
+import { snapshotRequestTarget, ollamaNativeBase } from './requestTarget';
+
+const KEY_A = 'key-for-provider-a-0001';
+const KEY_B = 'key-for-provider-b-0002';
+const A = 'deepseek';
+const B = 'kimi';
+
+const originalFetch = global.fetch;
+let calls: Array<{ url: string; headers: Record<string, string>; body: Record<string, any> }>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+function useConfig(provider: string, protocol: 'openai' | 'anthropic' = 'openai', extra: Record<string, unknown> = {}): void {
+  cfg.values = {
+    provider, protocol, model: 'm1', language: 'en',
+    apiTimeout: 30_000, temperature: 0.7, maxTokens: 4096, reasoningEffort: 'auto',
+    ...extra,
+  };
+  cfg.keys = { [A]: KEY_A, [B]: KEY_B, anthropic: KEY_A, 'z.ai': KEY_B, ollama: '' };
+  cfg.urls = { [A]: 'https://a.example.test/v1', [B]: 'https://b.example.test/v1', 'z.ai': 'https://b.example.test/v1' };
+}
+
+const ok = (protocol: 'openai' | 'anthropic') => new Response(JSON.stringify(
+  protocol === 'openai'
+    ? { choices: [{ message: { content: 'done' } }] }
+    : { content: [{ type: 'text', text: 'done' }] },
+), { status: 200 });
+
+/** Record the call; on the first one switch the active provider, then fail. */
+function installFetch(opts: { flipTo?: string; protocol?: 'openai' | 'anthropic'; respond?: (n: number) => Response }): void {
+  global.fetch = vi.fn(async (url: unknown, init?: RequestInit) => {
+    calls.push({ url: String(url), headers: { ...(init?.headers as Record<string, string>) }, body: JSON.parse(String(init?.body)) });
+    const n = calls.length;
+    if (n === 1 && opts.flipTo) cfg.values.provider = opts.flipTo; // /provider, mid-attempt
+    return (opts.respond ?? ((i: number) => (i === 1 ? new Response('upstream broke', { status: 500 }) : ok(opts.protocol ?? 'openai'))))(n);
+  }) as typeof fetch;
+}
+
+beforeEach(() => {
+  calls = [];
+  vi.mocked(recordTokenUsage).mockClear();
+});
+afterEach(() => {
+  global.fetch = originalFetch;
+});
+
+describe('chat() on the OpenAI protocol', () => {
+  it('sends the retry to the same address with the same key, whatever the provider is by then', async () => {
+    useConfig(A);
+    installFetch({ flipTo: B });
+
+    await expect(chat('hello')).resolves.toBe('done');
+
+    expect(calls).toHaveLength(2);
+    expect(calls.map(c => c.url)).toEqual([
+      'https://a.example.test/v1/chat/completions',
+      'https://a.example.test/v1/chat/completions',
+    ]);
+    expect(calls.map(c => c.headers.Authorization)).toEqual([`Bearer ${KEY_A}`, `Bearer ${KEY_A}`]);
+    // Provider A's key was never in a request to B, and B's never in one to A.
+    for (const c of calls) {
+      expect(JSON.stringify(c)).not.toContain(KEY_B);
+      expect(c.url).not.toContain('b.example.test');
+    }
+    expect(cfg.values.provider).toBe(B); // the switch really happened mid-flight
+  });
+
+  it('a chat() started after the switch goes to B with B\'s key — so the above is not vacuous', async () => {
+    useConfig(A);
+    installFetch({ flipTo: B });
+    await chat('first');
+    calls.length = 0;
+
+    installFetch({ respond: () => ok('openai') });
+    await chat('second');
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe('https://b.example.test/v1/chat/completions');
+    expect(calls[0].headers.Authorization).toBe(`Bearer ${KEY_B}`);
+    expect(JSON.stringify(calls[0])).not.toContain(KEY_A);
+  });
+
+  it('names the same provider in both attempts\' system prompt (no re-read for the identity line)', async () => {
+    useConfig(A);
+    installFetch({ flipTo: B });
+    await chat('hello');
+    const systems = calls.map(c => String(c.body.messages[0].content));
+    for (const s of systems) {
+      expect(s).toContain('via DeepSeek'); // provider A's display name in the identity line
+      expect(s).not.toContain(`via ${B}`);
+    }
+  });
+
+  it('records the usage of a reply under the provider it came from, even when the switch came before it ended', async () => {
+    useConfig(A);
+    const sse = (...chunks: object[]) => new Response(
+      new ReadableStream({
+        start(c) {
+          const enc = new TextEncoder();
+          for (const chunk of chunks) c.enqueue(enc.encode(`data: ${JSON.stringify(chunk)}\n\n`));
+          c.enqueue(enc.encode('data: [DONE]\n\n'));
+          c.close();
+        },
+      }),
+      { status: 200 },
+    );
+    installFetch({
+      flipTo: B,
+      respond: i => (i === 1
+        ? new Response('upstream broke', { status: 500 })
+        : sse({ choices: [{ delta: { content: 'hi' } }] }, { usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } })),
+    });
+
+    await chat('hello', [], () => {});
+
+    const recorded = vi.mocked(recordTokenUsage).mock.calls;
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0][2]).toBe(A);
+  });
+
+  it('records a non-streamed reply\'s usage under the provider it was sent to', async () => {
+    useConfig(A);
+    installFetch({
+      flipTo: B,
+      respond: i => (i === 1
+        ? new Response('upstream broke', { status: 500 })
+        : new Response(JSON.stringify({ choices: [{ message: { content: 'done' } }], usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } }), { status: 200 })),
+    });
+    await chat('hello');
+    expect(vi.mocked(recordTokenUsage).mock.calls.map(c => c[2])).toEqual([A]);
+  });
+
+  it('still refuses with the same messages: no key, and a provider without the protocol', async () => {
+    installFetch({ respond: () => ok('openai') });
+    useConfig(A);
+    cfg.keys[A] = '';
+    await expect(chat('hi')).rejects.toThrow('API key not configured');
+
+    useConfig(A);
+    cfg.urls[A] = null;
+    await expect(chat('hi')).rejects.toThrow(`Provider ${A} does not support OpenAI protocol`);
+    expect(calls).toHaveLength(0); // nothing was sent, and nothing was retried
+  });
+});
+
+describe('chat() on the Anthropic protocol', () => {
+  it('sends the retry to the same address with the same key', async () => {
+    useConfig('anthropic', 'anthropic');
+    installFetch({ flipTo: 'z.ai', protocol: 'anthropic' });
+
+    await expect(chat('hello')).resolves.toBe('done');
+
+    expect(calls.map(c => c.url)).toEqual([
+      'https://api.anthropic.com/v1/messages',
+      'https://api.anthropic.com/v1/messages',
+    ]);
+    expect(calls.map(c => c.headers['x-api-key'])).toEqual([KEY_A, KEY_A]);
+    for (const c of calls) expect(JSON.stringify(c)).not.toContain(KEY_B);
+    // The native system parameter is chosen by the provider the request was made for.
+    for (const c of calls) expect(c.body.system).toBeDefined();
+  });
+
+  it('uses the other provider\'s emulation (no native system parameter) when that is who it was started for', async () => {
+    useConfig('z.ai', 'anthropic');
+    installFetch({ flipTo: 'anthropic', protocol: 'anthropic' });
+    await chat('hello');
+    for (const c of calls) {
+      expect(c.body.system).toBeUndefined(); // a flip to 'anthropic' must not switch it to the native form
+      expect(c.headers['x-api-key']).toBe(KEY_B);
+    }
+  });
+
+  it('records the usage of a non-streamed reply under the provider it was sent to', async () => {
+    useConfig('anthropic', 'anthropic');
+    installFetch({
+      flipTo: 'z.ai',
+      respond: i => (i === 1
+        ? new Response('upstream broke', { status: 500 })
+        : new Response(JSON.stringify({ content: [{ type: 'text', text: 'done' }], usage: { input_tokens: 4, output_tokens: 2 } }), { status: 200 })),
+    });
+    await chat('hello');
+    expect(vi.mocked(recordTokenUsage).mock.calls.map(c => c[2])).toEqual(['anthropic']);
+  });
+
+  it('records the usage of a streamed reply under the provider it was sent to', async () => {
+    useConfig('anthropic', 'anthropic');
+    const sse = (...chunks: object[]) => new Response(
+      new ReadableStream({
+        start(c) {
+          const enc = new TextEncoder();
+          for (const chunk of chunks) c.enqueue(enc.encode(`data: ${JSON.stringify(chunk)}\n\n`));
+          c.close();
+        },
+      }),
+      { status: 200 },
+    );
+    installFetch({
+      flipTo: 'z.ai',
+      respond: i => (i === 1
+        ? new Response('upstream broke', { status: 500 })
+        : sse(
+          { type: 'message_start', message: { model: 'm1', usage: { input_tokens: 4 } } },
+          { type: 'content_block_delta', delta: { text: 'hi' } },
+          { type: 'message_delta', usage: { output_tokens: 2 } },
+        )),
+    });
+    await chat('hello', [], () => {});
+    expect(vi.mocked(recordTokenUsage).mock.calls.map(c => c[2])).toEqual(['anthropic']);
+  });
+});
+
+describe('chat() with Ollama\'s native transport', () => {
+  it('gives the retry the address the first attempt had, not a second read of the setting', async () => {
+    useConfig('ollama', 'openai', { ollamaNativeApi: true, ollamaUrl: 'http://one.example.test:11434' });
+    cfg.urls.ollama = 'http://one.example.test:11434/v1';
+    const native = vi.mocked(streamOllamaNativeChat);
+    native.mockReset();
+    native.mockImplementationOnce(async () => {
+      // The user edits the Ollama address while the first attempt is failing.
+      cfg.urls.ollama = 'http://two.example.test:11434/v1';
+      cfg.values.ollamaUrl = 'http://two.example.test:11434';
+      throw new Error('first attempt broke');
+    });
+    native.mockImplementationOnce(async () => ({ text: 'done', promptTokens: null, completionTokens: null }) as never);
+
+    await expect(chat('hello')).resolves.toBe('done');
+
+    expect(native.mock.calls.map(c => c[0].baseUrl)).toEqual(['http://one.example.test:11434', 'http://one.example.test:11434']);
+  });
+});
+
+describe('chat() with Ollama over node:http', () => {
+  it('records a streamed reply\'s usage under Ollama when the provider was switched while it streamed', async () => {
+    useConfig('ollama', 'openai');
+    cfg.urls.ollama = 'http://ollama.example.test:11434/v1';
+    const sent: Array<{ hostname: string; headers: Record<string, string> }> = [];
+    vi.mocked(http.request).mockImplementation(((options: { hostname: string; headers: Record<string, string> }, onResponse: (res: unknown) => void) => {
+      sent.push({ hostname: options.hostname, headers: options.headers });
+      const req = new EventEmitter() as EventEmitter & { write: () => boolean; destroy: () => void; end: () => void };
+      req.write = () => true;
+      req.destroy = () => {};
+      req.end = () => {
+        cfg.values.provider = B; // /provider, while the reply is on its way
+        const res = Readable.from([
+          `data: ${JSON.stringify({ choices: [{ delta: { content: 'hi' } }] })}\n\n`,
+          `data: ${JSON.stringify({ usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } })}\n\n`,
+          'data: [DONE]\n\n',
+        ]) as Readable & { statusCode: number };
+        res.statusCode = 200;
+        onResponse(res);
+      };
+      return req;
+    }) as never);
+
+    await expect(chat('hello', [], () => {})).resolves.toBe('hi');
+
+    expect(sent.map(s => s.hostname)).toEqual(['ollama.example.test']);
+    expect(vi.mocked(recordTokenUsage).mock.calls.map(c => c[2])).toEqual(['ollama']);
+  });
+});
+
+describe('the snapshot itself', () => {
+  it('holds the key and header of the provider it was taken for, not the active one', () => {
+    useConfig(B);
+    const target = snapshotRequestTarget(A, 'openai', 'https://a.example.test/v1');
+    expect(target).toEqual({
+      providerId: A, protocol: 'openai', baseUrl: 'https://a.example.test/v1', authHeader: 'Bearer', apiKey: KEY_A,
+    });
+    expect(Object.isFrozen(target)).toBe(true);
+  });
+
+  it('gives a provider that needs no key the stand-in value, and an unknown key as empty', () => {
+    useConfig(A);
+    expect(snapshotRequestTarget('ollama', 'openai', 'http://localhost:11434/v1').apiKey).toBe('ollama');
+    cfg.keys[A] = '';
+    expect(snapshotRequestTarget(A, 'openai', 'https://a.example.test/v1').apiKey).toBe('');
+  });
+
+  it('derives Ollama\'s native root from the snapshot', () => {
+    expect(ollamaNativeBase({ baseUrl: 'http://localhost:11434/v1' })).toBe('http://localhost:11434');
+    expect(ollamaNativeBase({ baseUrl: 'http://host:1/v1/' })).toBe('http://host:1');
+    expect(ollamaNativeBase({ baseUrl: 'http://host:1' })).toBe('http://host:1');
+  });
+});

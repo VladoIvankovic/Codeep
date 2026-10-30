@@ -84,4 +84,18 @@ describe('symlinkedCodeepNotice', () => {
     symlinkSync(outside, join(root, '.codeep'));
     expect(symlinkedCodeepNotice(root)).toMatch(/^\.codeep in this project is a symlink/);
   });
+
+  it('says the link is not read either (4.0), not only that it is not written', async () => {
+    const { symlinkedCodeepNotice } = await import('./projectPaths');
+    symlinkSync(outside, join(root, '.codeep', 'sessions'));
+    // (this notice is for the sessions directory) ...
+    expect(symlinkedCodeepNotice(root)).toMatch(/sessions/);
+    rmSync(join(root, '.codeep'), { recursive: true });
+    symlinkSync(outside, join(root, '.codeep'));
+    const notice = symlinkedCodeepNotice(root)!;
+    // ... and this one for .codeep, which now covers reading as well.
+    expect(notice).toMatch(/writes nothing into it/);
+    expect(notice).toMatch(/reads nothing from it/);
+    expect(notice).toMatch(/agents, skills, rules, MCP configuration, hooks/);
+  });
 });

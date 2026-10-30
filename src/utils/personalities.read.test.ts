@@ -43,7 +43,10 @@ describe('custom personality files', () => {
 
     const project = loadAllPersonalities(join(root, 'project')).filter((p) => p.scope === 'project');
     expect(project.map((p) => p.name)).toEqual(['terse']);
+    // A project's file is read through an open descriptor after an lstat
+    // (projectPaths.readProjectFile), never through readFileSync, so a link to
+    // a device or a FIFO is refused before anything is opened.
     const read = vi.mocked(readFileSync).mock.calls.map((c) => String(c[0]));
-    expect(read).toEqual([join(dir, 'terse.md')]);
+    expect(read).toEqual([]);
   });
 });

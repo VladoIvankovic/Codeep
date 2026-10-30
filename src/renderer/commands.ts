@@ -1095,30 +1095,32 @@ Format: use headers per category, only include categories where you found issues
       const messages = ctx.app.getMessages();
       if (messages.length === 0) { ctx.app.notify('No messages to export'); return; }
       ctx.app.showExport((format) => {
-        import('fs').then(fs => {
-          import('path').then(path => {
-            const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-            let filename: string;
-            let content: string;
-            if (format === 'json') {
-              filename = `codeep-export-${timestamp}.json`;
-              content = JSON.stringify(messages, null, 2);
-            } else if (format === 'txt') {
-              filename = `codeep-export-${timestamp}.txt`;
-              content = messages.map(m => `[${m.role.toUpperCase()}]\n${m.content}\n`).join('\n---\n\n');
-            } else {
-              filename = `codeep-export-${timestamp}.md`;
-              content = `# Codeep Chat Export\n\n${messages.map(m =>
-                `## ${m.role === 'user' ? '👤 User' : m.role === 'assistant' ? '🤖 Assistant' : '⚙️ System'}\n\n${m.content}\n`
-              ).join('\n---\n\n')}`;
-            }
-            const exportPath = path.join(ctx.projectPath, filename);
-            fs.promises.writeFile(exportPath, content).then(() => {
-              ctx.app.notify(`Exported to ${filename}`);
-            }).catch((err: Error) => {
-              ctx.app.notify(`Export failed: ${err.message}`);
-            });
-          });
+        Promise.all([import('path'), import('../utils/privateFiles')]).then(([path, { writePrivateFile }]) => {
+          const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+          let filename: string;
+          let content: string;
+          if (format === 'json') {
+            filename = `codeep-export-${timestamp}.json`;
+            content = JSON.stringify(messages, null, 2);
+          } else if (format === 'txt') {
+            filename = `codeep-export-${timestamp}.txt`;
+            content = messages.map(m => `[${m.role.toUpperCase()}]\n${m.content}\n`).join('\n---\n\n');
+          } else {
+            filename = `codeep-export-${timestamp}.md`;
+            content = `# Codeep Chat Export\n\n${messages.map(m =>
+              `## ${m.role === 'user' ? '👤 User' : m.role === 'assistant' ? '🤖 Assistant' : '⚙️ System'}\n\n${m.content}\n`
+            ).join('\n---\n\n')}`;
+          }
+          const exportPath = path.join(ctx.projectPath, filename);
+          // A whole conversation is private data: the file is 0600 whatever
+          // the umask (a wider one of the same name is tightened), and a
+          // symlink at that name is refused, not written through.
+          try {
+            writePrivateFile(exportPath, content);
+            ctx.app.notify(`Exported to ${filename}`);
+          } catch (err) {
+            ctx.app.notify(`Export failed: ${(err as Error).message}`);
+          }
         });
       });
       break;
@@ -1562,15 +1564,25 @@ Format: use headers per category, only include categories where you found issues
           ctx.app.notify('Usage: /skills create-bundle <name> — lowercase letters/digits/hyphens');
           break;
         }
-        const { mkdirSync, writeFileSync, existsSync } = await import('fs');
+        const { existsSync } = await import('fs');
         const { join } = await import('path');
+        const { UnsafeProjectPathError, isSafeProjectDir, writeProjectFile } = await import('../utils/projectPaths');
         const dir = join(ctx.projectPath, '.codeep', 'skills', name);
+        // .codeep/ comes with a cloned repo, and the repo decides what its
+        // entries are: a symlinked .codeep or .codeep/skills would have the
+        // directory and the template land wherever the link points. Checked
+        // before "already exists", so the link is what the user is told about.
+        const notCreated = `Skill ${name} not created: .codeep/skills/${name} is, or lies under, a symlink, and Codeep does not write through symlinks in a project.`;
+        if (!isSafeProjectDir(ctx.projectPath, dir)) {
+          ctx.app.notify(notCreated);
+          break;
+        }
         if (existsSync(dir)) {
           ctx.app.notify(`Skill ${name} already exists`);
           break;
         }
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, 'SKILL.md'), `---
+        try {
+          writeProjectFile(ctx.projectPath, join(dir, 'SKILL.md'), `---
 name: ${name}
 description: One-sentence summary shown in the agent's catalog.
 triggers:
@@ -1588,6 +1600,10 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
 2. Second step
 3. …
 `);
+        } catch (err) {
+          ctx.app.notify(err instanceof UnsafeProjectPathError ? notCreated : `Skill ${name} not created: ${(err as Error).message}`);
+          break;
+        }
         ctx.app.addMessage({
           role: 'system',
           content: `Created skill bundle at \`.codeep/skills/${name}/SKILL.md\`. Edit it, then \`/skills bundles\` to confirm.`,
@@ -1913,12 +1929,9 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
           for (const [name, data] of Object.entries(cloudProfiles)) {
             const existing = loadProfile(name);
             if (!existing) {
-              const { writeFileSync, mkdirSync, existsSync } = await import('fs');
               const { join } = await import('path');
-              const { homedir } = await import('os');
-              const dir = join(homedir(), '.codeep', 'profiles');
-              if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-              writeFileSync(join(dir, `${name}.json`), JSON.stringify(data, null, 2));
+              const { codeepHomeDir, writeHomePrivateFile } = await import('../utils/privateFiles');
+              writeHomePrivateFile(join(codeepHomeDir(), 'profiles', `${name}.json`), JSON.stringify(data, null, 2));
               pulled++;
             }
           }

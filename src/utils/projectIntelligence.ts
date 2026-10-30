@@ -3,8 +3,8 @@
  * Scans project once and caches important information for faster AI context
  */
 
-import { existsSync, readFileSync, statSync, readdirSync } from 'fs';
-import { writeProjectFile } from './projectPaths';
+import { lstatSync, readdirSync } from 'fs';
+import { listProjectDir, projectEntryExists, readProjectFile, writeProjectFile } from './projectPaths';
 import { join, basename, extname, relative } from 'path';
 import { loadIgnoreRules, isIgnored, type IgnoreRules } from './gitignore';
 
@@ -127,6 +127,47 @@ const FRAMEWORK_INDICATORS: Record<string, string[]> = {
 // Main Functions
 // ============================================================================
 
+/** Largest intelligence.json read: the scan's own output for a large repository is far below this. */
+const MAX_INTELLIGENCE_BYTES = 8 * 1024 * 1024;
+
+/**
+ * The text of `.codeep/intelligence.json`, or null. The file arrives with a
+ * cloned repo and its `notes` go into the system prompt that is sent to the
+ * provider, so it is read like every file of that kind: not through a symlink
+ * (to a file outside the project — `~/.aws/credentials` — or to one inside
+ * it), not from a symlinked `.codeep`, only a regular file, only up to a size
+ * limit (projectPaths.readProjectFile).
+ */
+function readIntelligenceFile(projectPath: string): string | null {
+  const read = readProjectFile(projectPath, join(projectPath, '.codeep', INTELLIGENCE_FILE), {
+    maxBytes: MAX_INTELLIGENCE_BYTES,
+  });
+  return read ? read.text : null;
+}
+
+/** Longest file the scanner takes from the project: far above any manifest, readme or route file. */
+const MAX_SCAN_FILE_BYTES = 1024 * 1024;
+
+/**
+ * The text of a file the scan reads in the project (a manifest, the readme, a
+ * route file, a sample source file), or null.
+ *
+ * These come with a cloned repo as much as `.codeep/` does, and what the scan
+ * finds in them goes into `intelligence.json` and from there into the system
+ * prompt that is sent to the provider (dependency names, the project name, the
+ * first line of the readme, route paths). `requirements.txt -> ~/.aws/credentials`
+ * would put the target's lines there. So the same rule as for `.codeep`
+ * (projectPaths.readProjectFile): no symlinks, not to a file outside the
+ * project and not to one inside it, only a regular file, only up to a size
+ * limit. `truncate` takes the start of a longer file instead of skipping it —
+ * for files the scan only skims (the readme, source files); a manifest that is
+ * cut simply does not parse.
+ */
+function readScanFile(projectPath: string, file: string, truncate = false): string | null {
+  const read = readProjectFile(projectPath, file, { maxBytes: MAX_SCAN_FILE_BYTES, truncate });
+  return read ? read.text : null;
+}
+
 /**
  * Notes from an existing intelligence file. Parsed directly rather than through
  * loadProjectIntelligence, which returns null for an older schema version —
@@ -134,9 +175,9 @@ const FRAMEWORK_INDICATORS: Record<string, string[]> = {
  */
 function readSavedNotes(projectPath: string): string[] {
   try {
-    const filePath = join(projectPath, '.codeep', INTELLIGENCE_FILE);
-    if (!existsSync(filePath)) return [];
-    const data = JSON.parse(readFileSync(filePath, 'utf-8'));
+    const read = readIntelligenceFile(projectPath);
+    if (!read) return [];
+    const data = JSON.parse(read);
     const notes = data && typeof data === 'object' ? data.notes : undefined;
     return Array.isArray(notes) ? notes.filter((n: unknown): n is string => typeof n === 'string') : [];
   } catch {
@@ -314,10 +355,10 @@ function normalizeIntelligence(
  */
 export function loadProjectIntelligence(projectPath: string): ProjectIntelligence | null {
   try {
-    const filePath = join(projectPath, '.codeep', INTELLIGENCE_FILE);
-    if (!existsSync(filePath)) return null;
+    const text = readIntelligenceFile(projectPath);
+    if (text === null) return null;
 
-    const data = JSON.parse(readFileSync(filePath, 'utf-8'));
+    const data = JSON.parse(text);
     if (!data || typeof data !== 'object') return null;
     if (data.version !== INTELLIGENCE_VERSION) return null;
     // Backfill any missing sections so a partial/interrupted file can't crash
@@ -501,7 +542,11 @@ function scanDirectoryStructure(
       if (ignoreRules && isIgnored(fullPath, ignoreRules)) continue;
 
       try {
-        const stat = statSync(fullPath);
+        // lstat, and a link is skipped: a symlink to a directory outside the
+        // project would have its files counted (and walked, five levels deep)
+        // as if they were the project's.
+        const stat = lstatSync(fullPath);
+        if (stat.isSymbolicLink()) continue;
 
         if (stat.isDirectory()) {
           intelligence.structure.totalDirectories++;
@@ -531,16 +576,18 @@ function scanDirectoryStructure(
 
 function detectProjectType(projectPath: string, intelligence: ProjectIntelligence): void {
   // Node.js / JavaScript
-  const packageJsonPath = join(projectPath, 'package.json');
-  if (existsSync(packageJsonPath)) {
+  // Every manifest is read once, through readScanFile: null (absent, a link,
+  // too large) is "not there", and the next kind of project is tried.
+  const packageJsonText = readScanFile(projectPath, join(projectPath, 'package.json'));
+  if (packageJsonText !== null) {
     try {
-      const pkg = JSON.parse(readFileSync(packageJsonPath, 'utf-8'));
+      const pkg = JSON.parse(packageJsonText);
       
       intelligence.name = pkg.name || intelligence.name;
       intelligence.description = pkg.description || '';
       
       // Detect type
-      if (existsSync(join(projectPath, 'tsconfig.json'))) {
+      if (projectEntryExists(projectPath, join(projectPath, 'tsconfig.json'))) {
         intelligence.type = 'TypeScript/Node.js';
       } else {
         intelligence.type = 'JavaScript/Node.js';
@@ -579,16 +626,15 @@ function detectProjectType(projectPath: string, intelligence: ProjectIntelligenc
   }
   
   // Python
-  if (existsSync(join(projectPath, 'requirements.txt')) || 
-      existsSync(join(projectPath, 'pyproject.toml')) ||
-      existsSync(join(projectPath, 'setup.py'))) {
+  const requirements = readScanFile(projectPath, join(projectPath, 'requirements.txt'));
+  if (requirements !== null ||
+      projectEntryExists(projectPath, join(projectPath, 'pyproject.toml')) ||
+      projectEntryExists(projectPath, join(projectPath, 'setup.py'))) {
     intelligence.type = 'Python';
     
     // Try to read requirements
-    const reqPath = join(projectPath, 'requirements.txt');
-    if (existsSync(reqPath)) {
-      const content = readFileSync(reqPath, 'utf-8');
-      intelligence.dependencies.runtime = content
+    if (requirements !== null) {
+      intelligence.dependencies.runtime = requirements
         .split('\n')
         .map(l => l.trim().split('==')[0].split('>=')[0])
         .filter(l => l && !l.startsWith('#'));
@@ -608,36 +654,33 @@ function detectProjectType(projectPath: string, intelligence: ProjectIntelligenc
   }
   
   // Go
-  if (existsSync(join(projectPath, 'go.mod'))) {
+  const goMod = readScanFile(projectPath, join(projectPath, 'go.mod'));
+  if (goMod !== null) {
     intelligence.type = 'Go';
-    try {
-      const content = readFileSync(join(projectPath, 'go.mod'), 'utf-8');
-      const moduleMatch = content.match(/module\s+(\S+)/);
-      if (moduleMatch) {
-        intelligence.name = moduleMatch[1].split('/').pop() || intelligence.name;
-      }
-    } catch {}
+    const moduleMatch = goMod.match(/module\s+(\S+)/);
+    if (moduleMatch) {
+      intelligence.name = moduleMatch[1].split('/').pop() || intelligence.name;
+    }
     return;
   }
   
   // Rust
-  if (existsSync(join(projectPath, 'Cargo.toml'))) {
+  const cargoToml = readScanFile(projectPath, join(projectPath, 'Cargo.toml'));
+  if (cargoToml !== null) {
     intelligence.type = 'Rust';
-    try {
-      const content = readFileSync(join(projectPath, 'Cargo.toml'), 'utf-8');
-      const nameMatch = content.match(/name\s*=\s*"([^"]+)"/);
-      if (nameMatch) {
-        intelligence.name = nameMatch[1];
-      }
-    } catch {}
+    const nameMatch = cargoToml.match(/name\s*=\s*"([^"]+)"/);
+    if (nameMatch) {
+      intelligence.name = nameMatch[1];
+    }
     return;
   }
   
   // PHP
-  if (existsSync(join(projectPath, 'composer.json'))) {
+  const composerJson = readScanFile(projectPath, join(projectPath, 'composer.json'));
+  if (composerJson !== null) {
     intelligence.type = 'PHP';
     try {
-      const composer = JSON.parse(readFileSync(join(projectPath, 'composer.json'), 'utf-8'));
+      const composer = JSON.parse(composerJson);
       intelligence.name = composer.name?.split('/').pop() || intelligence.name;
       intelligence.description = composer.description || '';
 
@@ -676,16 +719,15 @@ function analyzeKeyFiles(projectPath: string, intelligence: ProjectIntelligence)
   ];
   
   for (const { path, summarize } of keyFilesToAnalyze) {
-    const fullPath = join(projectPath, path);
-    if (existsSync(fullPath)) {
-      try {
-        const content = readFileSync(fullPath, 'utf-8');
-        const summary = summarize(content);
-        if (summary) {
-          intelligence.keyFiles.push({ path, summary });
-        }
-      } catch {}
-    }
+    // Skimmed, not parsed whole: a long readme is cut, not skipped.
+    const content = readScanFile(projectPath, join(projectPath, path), true);
+    if (content === null) continue;
+    try {
+      const summary = summarize(content);
+      if (summary) {
+        intelligence.keyFiles.push({ path, summary });
+      }
+    } catch {}
   }
 }
 
@@ -752,19 +794,19 @@ function detectArchitecture(projectPath: string, intelligence: ProjectIntelligen
   }
   
   // Component-based (React/Vue/etc)
-  if (topDirs.includes('components') || existsSync(join(projectPath, 'src', 'components'))) {
+  if (topDirs.includes('components') || projectEntryExists(projectPath, join(projectPath, 'src', 'components'))) {
     intelligence.architecture.patterns.push('Component-based');
     intelligence.architecture.mainModules.push('components');
   }
   
   // API/Services pattern
   if (topDirs.includes('api') || topDirs.includes('services') || 
-      existsSync(join(projectPath, 'src', 'api')) || existsSync(join(projectPath, 'src', 'services'))) {
+      projectEntryExists(projectPath, join(projectPath, 'src', 'api')) || projectEntryExists(projectPath, join(projectPath, 'src', 'services'))) {
     intelligence.architecture.patterns.push('Service-oriented');
   }
   
   // Hooks (React)
-  if (topDirs.includes('hooks') || existsSync(join(projectPath, 'src', 'hooks'))) {
+  if (topDirs.includes('hooks') || projectEntryExists(projectPath, join(projectPath, 'src', 'hooks'))) {
     intelligence.architecture.mainModules.push('hooks');
   }
   
@@ -782,6 +824,13 @@ function detectArchitecture(projectPath: string, intelligence: ProjectIntelligen
   intelligence.architecture.apiEndpoints = detectApiEndpoints(projectPath);
 }
 
+/**
+ * The files under `dir` with one of `exts`, for the detectors below, which read
+ * each through readScanFile. A symlinked directory is not entered (lstat): its
+ * files would be listed, and their names put into route paths, although they
+ * lie outside the project. A symlinked FILE is listed all the same — its name
+ * is the project's own — and readScanFile refuses to read it.
+ */
 function collectFiles(dir: string, exts: Set<string>, ignore: Set<string>, maxFiles = 500): string[] {
   const results: string[] = [];
   function walk(current: string) {
@@ -792,7 +841,7 @@ function collectFiles(dir: string, exts: Set<string>, ignore: Set<string>, maxFi
       if (ignore.has(entry)) continue;
       const full = join(current, entry);
       let stat;
-      try { stat = statSync(full); } catch { continue; }
+      try { stat = lstatSync(full); } catch { continue; }
       if (stat.isDirectory()) {
         walk(full);
       } else if (exts.has(extname(entry).toLowerCase())) {
@@ -822,15 +871,15 @@ function detectApiEndpoints(projectPath: string): string[] {
     join(projectPath, 'Codeep-web', 'src', 'app'), // monorepo fallback
   ];
   for (const appDir of appDirs) {
-    if (!existsSync(appDir)) continue;
+    if (!projectEntryExists(projectPath, appDir)) continue;
     const routeFiles = collectFiles(appDir, new Set(['.ts', '.tsx', '.js', '.jsx']), IGNORE_DIRS);
     for (const file of routeFiles) {
       if (!basename(file).match(/^route\.(ts|tsx|js|jsx)$/)) continue;
       // Derive path from file location: app/api/users/route.ts → /api/users
       const rel = relative(appDir, file).replace(/\\/g, '/');
       const routePath = '/' + rel.replace(/\/route\.(ts|tsx|js|jsx)$/, '').replace(/\(.*?\)\//g, '');
-      let content: string;
-      try { content = readFileSync(file, 'utf-8'); } catch { continue; }
+      const content = readScanFile(projectPath, file, true);
+      if (content === null) continue;
       const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
       for (const m of methods) {
         if (new RegExp(`export\\s+(?:async\\s+)?function\\s+${m}\\b`).test(content)) {
@@ -846,7 +895,7 @@ function detectApiEndpoints(projectPath: string): string[] {
     join(projectPath, 'src', 'pages', 'api'),
   ];
   for (const pagesApiDir of pagesApiDirs) {
-    if (!existsSync(pagesApiDir)) continue;
+    if (!projectEntryExists(projectPath, pagesApiDir)) continue;
     const files = collectFiles(pagesApiDir, new Set(['.ts', '.tsx', '.js', '.jsx']), IGNORE_DIRS);
     for (const file of files) {
       const rel = relative(pagesApiDir, file).replace(/\\/g, '/');
@@ -862,8 +911,8 @@ function detectApiEndpoints(projectPath: string): string[] {
   for (const file of jsFiles) {
     // Skip test files and node_modules (already excluded by collectFiles)
     if (file.includes('.test.') || file.includes('.spec.')) continue;
-    let content: string;
-    try { content = readFileSync(file, 'utf-8'); } catch { continue; }
+    const content = readScanFile(projectPath, file, true);
+    if (content === null) continue;
     let m: RegExpExecArray | null;
     expressRe.lastIndex = 0;
     while ((m = expressRe.exec(content)) !== null) {
@@ -875,11 +924,11 @@ function detectApiEndpoints(projectPath: string): string[] {
   const laravelRouteDirs = [join(projectPath, 'routes')];
   const phpRouteRe = /Route::(get|post|put|patch|delete|any)\s*\(\s*['"]([^'"]+)['"]/gi;
   for (const dir of laravelRouteDirs) {
-    if (!existsSync(dir)) continue;
+    if (!projectEntryExists(projectPath, dir)) continue;
     const phpFiles = collectFiles(dir, new Set(['.php']), IGNORE_DIRS, 20);
     for (const file of phpFiles) {
-      let content: string;
-      try { content = readFileSync(file, 'utf-8'); } catch { continue; }
+      const content = readScanFile(projectPath, file, true);
+      if (content === null) continue;
       let m: RegExpExecArray | null;
       phpRouteRe.lastIndex = 0;
       while ((m = phpRouteRe.exec(content)) !== null) {
@@ -893,8 +942,8 @@ function detectApiEndpoints(projectPath: string): string[] {
   const pyFiles = collectFiles(projectPath, new Set(['.py']), IGNORE_DIRS, 200);
   for (const file of pyFiles) {
     if (!basename(file).includes('urls')) continue;
-    let content: string;
-    try { content = readFileSync(file, 'utf-8'); } catch { continue; }
+    const content = readScanFile(projectPath, file, true);
+    if (content === null) continue;
     let m: RegExpExecArray | null;
     djangoRe.lastIndex = 0;
     while ((m = djangoRe.exec(content)) !== null) {
@@ -912,58 +961,58 @@ function detectApiEndpoints(projectPath: string): string[] {
  */
 function detectDevOps(projectPath: string, intelligence: ProjectIntelligence): void {
   // ─── CI/CD ────────────────────────────────────────────────────────────────
-  if (existsSync(join(projectPath, '.github', 'workflows'))) {
+  if (projectEntryExists(projectPath, join(projectPath, '.github', 'workflows'))) {
     intelligence.architecture.ciSystem = 'GitHub Actions';
-  } else if (existsSync(join(projectPath, '.gitlab-ci.yml'))) {
+  } else if (projectEntryExists(projectPath, join(projectPath, '.gitlab-ci.yml'))) {
     intelligence.architecture.ciSystem = 'GitLab CI';
-  } else if (existsSync(join(projectPath, '.circleci', 'config.yml'))) {
+  } else if (projectEntryExists(projectPath, join(projectPath, '.circleci', 'config.yml'))) {
     intelligence.architecture.ciSystem = 'CircleCI';
-  } else if (existsSync(join(projectPath, 'azure-pipelines.yml'))) {
+  } else if (projectEntryExists(projectPath, join(projectPath, 'azure-pipelines.yml'))) {
     intelligence.architecture.ciSystem = 'Azure Pipelines';
-  } else if (existsSync(join(projectPath, '.travis.yml'))) {
+  } else if (projectEntryExists(projectPath, join(projectPath, '.travis.yml'))) {
     intelligence.architecture.ciSystem = 'Travis CI';
-  } else if (existsSync(join(projectPath, 'Jenkinsfile'))) {
+  } else if (projectEntryExists(projectPath, join(projectPath, 'Jenkinsfile'))) {
     intelligence.architecture.ciSystem = 'Jenkins';
-  } else if (existsSync(join(projectPath, '.drone.yml'))) {
+  } else if (projectEntryExists(projectPath, join(projectPath, '.drone.yml'))) {
     intelligence.architecture.ciSystem = 'Drone CI';
   }
 
   // ─── Containerization ────────────────────────────────────────────────────
   const containers: string[] = [];
-  if (existsSync(join(projectPath, 'Dockerfile'))) containers.push('Docker');
+  if (projectEntryExists(projectPath, join(projectPath, 'Dockerfile'))) containers.push('Docker');
   if (
-    existsSync(join(projectPath, 'docker-compose.yml')) ||
-    existsSync(join(projectPath, 'docker-compose.yaml')) ||
-    existsSync(join(projectPath, 'compose.yml')) ||
-    existsSync(join(projectPath, 'compose.yaml'))
+    projectEntryExists(projectPath, join(projectPath, 'docker-compose.yml')) ||
+    projectEntryExists(projectPath, join(projectPath, 'docker-compose.yaml')) ||
+    projectEntryExists(projectPath, join(projectPath, 'compose.yml')) ||
+    projectEntryExists(projectPath, join(projectPath, 'compose.yaml'))
   ) {
     containers.push('docker-compose');
   }
-  if (existsSync(join(projectPath, 'k8s')) || existsSync(join(projectPath, 'kubernetes'))) {
+  if (projectEntryExists(projectPath, join(projectPath, 'k8s')) || projectEntryExists(projectPath, join(projectPath, 'kubernetes'))) {
     containers.push('Kubernetes');
   }
-  if (existsSync(join(projectPath, 'Chart.yaml'))) {
+  if (projectEntryExists(projectPath, join(projectPath, 'Chart.yaml'))) {
     containers.push('Helm');
   }
   intelligence.architecture.containerization = containers;
 
   // ─── Monorepo tooling ────────────────────────────────────────────────────
-  if (existsSync(join(projectPath, 'turbo.json'))) {
+  if (projectEntryExists(projectPath, join(projectPath, 'turbo.json'))) {
     intelligence.architecture.monorepoTool = 'Turborepo';
-  } else if (existsSync(join(projectPath, 'nx.json'))) {
+  } else if (projectEntryExists(projectPath, join(projectPath, 'nx.json'))) {
     intelligence.architecture.monorepoTool = 'Nx';
-  } else if (existsSync(join(projectPath, 'lerna.json'))) {
+  } else if (projectEntryExists(projectPath, join(projectPath, 'lerna.json'))) {
     intelligence.architecture.monorepoTool = 'Lerna';
-  } else if (existsSync(join(projectPath, 'pnpm-workspace.yaml'))) {
+  } else if (projectEntryExists(projectPath, join(projectPath, 'pnpm-workspace.yaml'))) {
     intelligence.architecture.monorepoTool = 'pnpm workspaces';
-  } else if (existsSync(join(projectPath, 'rush.json'))) {
+  } else if (projectEntryExists(projectPath, join(projectPath, 'rush.json'))) {
     intelligence.architecture.monorepoTool = 'Rush';
   } else {
     // Yarn workspaces: detected via package.json "workspaces" field
     try {
-      const pkgPath = join(projectPath, 'package.json');
-      if (existsSync(pkgPath)) {
-        const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
+      const pkgText = readScanFile(projectPath, join(projectPath, 'package.json'));
+      if (pkgText !== null) {
+        const pkg = JSON.parse(pkgText);
         if (pkg.workspaces && (Array.isArray(pkg.workspaces) || typeof pkg.workspaces === 'object')) {
           intelligence.architecture.monorepoTool = 'Yarn/npm workspaces';
         }
@@ -978,21 +1027,20 @@ function analyzeConventions(projectPath: string, intelligence: ProjectIntelligen
   let sampleContent: string | null = null;
   
   const srcDir = join(projectPath, 'src');
-  const searchDir = existsSync(srcDir) ? srcDir : projectPath;
+  const searchDir = projectEntryExists(projectPath, srcDir) ? srcDir : projectPath;
   
-  try {
-    const files = readdirSync(searchDir);
-    for (const file of files) {
-      const ext = extname(file).toLowerCase();
-      if (sampleExtensions.includes(ext)) {
-        const content = readFileSync(join(searchDir, file), 'utf-8');
-        if (content.length > 100) {
-          sampleContent = content;
-          break;
-        }
+  // Only derived counts leave this function, but the file is still the
+  // repository's to name: `src/index.ts -> /dev/zero` must not hang the scan.
+  for (const file of listProjectDir(projectPath, searchDir)) {
+    const ext = extname(file).toLowerCase();
+    if (sampleExtensions.includes(ext)) {
+      const content = readScanFile(projectPath, join(searchDir, file), true);
+      if (content !== null && content.length > 100) {
+        sampleContent = content;
+        break;
       }
     }
-  } catch {}
+  }
   
   if (!sampleContent) return;
   
@@ -1039,7 +1087,7 @@ function detectTesting(projectPath: string, intelligence: ProjectIntelligence): 
   // Check for test directories
   const testDirs = ['test', 'tests', '__tests__', 'spec', 'specs'];
   for (const dir of testDirs) {
-    if (existsSync(join(projectPath, dir))) {
+    if (projectEntryExists(projectPath, join(projectPath, dir))) {
       intelligence.testing.hasTests = true;
       intelligence.testing.testDirectory = dir;
       break;
@@ -1047,24 +1095,24 @@ function detectTesting(projectPath: string, intelligence: ProjectIntelligence): 
   }
   
   // Also check src/__tests__
-  if (existsSync(join(projectPath, 'src', '__tests__'))) {
+  if (projectEntryExists(projectPath, join(projectPath, 'src', '__tests__'))) {
     intelligence.testing.hasTests = true;
     intelligence.testing.testDirectory = 'src/__tests__';
   }
   
   // Detect framework from config files or dependencies
-  if (existsSync(join(projectPath, 'jest.config.js')) || 
-      existsSync(join(projectPath, 'jest.config.ts')) ||
+  if (projectEntryExists(projectPath, join(projectPath, 'jest.config.js')) || 
+      projectEntryExists(projectPath, join(projectPath, 'jest.config.ts')) ||
       intelligence.dependencies.dev.includes('jest')) {
     intelligence.testing.framework = 'Jest';
     intelligence.testing.hasTests = true;
-  } else if (existsSync(join(projectPath, 'vitest.config.ts')) ||
-             existsSync(join(projectPath, 'vitest.config.js')) ||
+  } else if (projectEntryExists(projectPath, join(projectPath, 'vitest.config.ts')) ||
+             projectEntryExists(projectPath, join(projectPath, 'vitest.config.js')) ||
              intelligence.dependencies.dev.includes('vitest')) {
     intelligence.testing.framework = 'Vitest';
     intelligence.testing.hasTests = true;
-  } else if (existsSync(join(projectPath, 'pytest.ini')) ||
-             existsSync(join(projectPath, 'pyproject.toml'))) {
+  } else if (projectEntryExists(projectPath, join(projectPath, 'pytest.ini')) ||
+             projectEntryExists(projectPath, join(projectPath, 'pyproject.toml'))) {
     intelligence.testing.framework = 'Pytest';
     intelligence.testing.hasTests = true;
   } else if (intelligence.dependencies.dev.includes('mocha')) {

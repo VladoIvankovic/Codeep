@@ -29,7 +29,7 @@
 import { readFileSync, readdirSync, existsSync, statSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
-import { leadsOutsideProject } from './projectPaths';
+import { listProjectDir, readProjectFile } from './projectPaths';
 
 export interface CustomCommand {
   /** Slash name without the leading `/` */
@@ -82,12 +82,18 @@ function parseFrontmatter(raw: string): { meta: ParsedFrontmatter; body: string 
 }
 
 function loadFromDir(dir: string, scope: 'project' | 'global', projectRoot?: string): CustomCommand[] {
-  if (!existsSync(dir)) return [];
   let entries: string[];
-  try {
-    entries = readdirSync(dir);
-  } catch {
-    return [];
+  if (projectRoot) {
+    // A project's directory comes with the repo: [] when it is, or lies under,
+    // a symlink (.codeep itself, .codeep/commands).
+    entries = listProjectDir(projectRoot, dir);
+  } else {
+    if (!existsSync(dir)) return [];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return [];
+    }
   }
 
   const commands: CustomCommand[] = [];
@@ -95,15 +101,21 @@ function loadFromDir(dir: string, scope: 'project' | 'global', projectRoot?: str
     if (!entry.endsWith('.md')) continue;
     const fullPath = join(dir, entry);
     try {
-      // A project's files come with the repo: a link out of it would put an
-      // arbitrary file of the user's (credentials, history) into the prompt.
-      if (projectRoot && leadsOutsideProject(fullPath, projectRoot)) continue;
-      const stat = statSync(fullPath);
-      if (!stat.isFile()) continue;
-      // Sanity ceiling — a slash-command template above 64KB is almost
-      // certainly someone dumping a doc in the wrong folder.
-      if (stat.size > 65_536) continue;
-      const raw = readFileSync(fullPath, 'utf-8');
+      let raw: string;
+      if (projectRoot) {
+        // A project's files come with the repo: a symlink — out of it or into
+        // another file of it — is not read. The ceiling is the one below.
+        const read = readProjectFile(projectRoot, fullPath, { maxBytes: 65_536 });
+        if (!read) continue;
+        raw = read.text;
+      } else {
+        const stat = statSync(fullPath);
+        if (!stat.isFile()) continue;
+        // Sanity ceiling — a slash-command template above 64KB is almost
+        // certainly someone dumping a doc in the wrong folder.
+        if (stat.size > 65_536) continue;
+        raw = readFileSync(fullPath, 'utf-8');
+      }
       const { meta, body } = parseFrontmatter(raw);
       const name = entry.replace(/\.md$/, '').toLowerCase();
       if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) continue; // names match `/foo-bar`

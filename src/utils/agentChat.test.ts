@@ -1,14 +1,31 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ─── Hoisted mocks ────────────────────────────────────────────────────────────
-const { mockExistsSync, mockReadFileSync } = vi.hoisted(() => ({
+const { mockExistsSync, mockReadFileSync, realReader } = vi.hoisted(() => ({
   mockExistsSync: vi.fn(),
   mockReadFileSync: vi.fn(),
+  /** On in the "on disk" block, which runs the real reader against real files. */
+  realReader: { on: false },
 }));
 
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
   return { ...actual, existsSync: mockExistsSync, readFileSync: mockReadFileSync };
+});
+
+// The rules and progress loaders read through projectPaths.readProjectFile
+// (lstat, O_NOFOLLOW, fstat). The prompt-building tests feed them with the fs
+// mocks above, so they get a reader that takes its text from those; the "on
+// disk" block turns the real one on.
+vi.mock('./projectPaths', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./projectPaths')>();
+  const { mockedFsReaders } = await import('./__fixtures__/mockedFsReaders');
+  const stand = mockedFsReaders(await import('fs'));
+  return {
+    ...actual,
+    readProjectFile: (...args: Parameters<typeof actual.readProjectFile>) =>
+      (realReader.on ? actual.readProjectFile : stand.readProjectFile)(...args),
+  };
 });
 
 vi.mock('../config/index', () => ({
@@ -171,6 +188,7 @@ describe('loadProjectRules', () => {
   describe('on disk', () => {
     let root: string;
     beforeEach(async () => {
+      realReader.on = true;
       const actual = await vi.importActual<typeof import('fs')>('fs');
       mockExistsSync.mockImplementation(actual.existsSync);
       mockReadFileSync.mockImplementation(actual.readFileSync as never);
@@ -178,6 +196,7 @@ describe('loadProjectRules', () => {
       mkdirSync(join(root, '.codeep'));
     });
     afterEach(() => {
+      realReader.on = false;
       rmSync(root, { recursive: true, force: true });
       mockExistsSync.mockReset();
       mockReadFileSync.mockReset();
@@ -212,11 +231,14 @@ describe('loadProjectRules', () => {
         symlinkSync(join(outside, 'credentials'), join(root, '.codeep', 'progress.md'));
         expect(loadProgressLog(root)).toBe('');
 
-        // A link that stays inside the project is still followed.
+        // A link that stays inside the project is not followed either (4.0:
+        // one rule, no symlinks): an inside link is how a repository points a
+        // file at another one it did not mean the agent to read as rules.
         writeFileSync(join(root, 'docs-rules.md'), 'Prefer small commits.');
         rmSync(join(root, 'CODEEP.md'));
         symlinkSync(join(root, 'docs-rules.md'), join(root, 'CODEEP.md'));
-        expect(loadProjectRules(root)).toContain('Prefer small commits.');
+        expect(loadProjectRules(root)).not.toContain('Prefer small commits.');
+        expect(loadProjectRules(root)).toContain('Use tabs.'); // AGENTS.md, a plain file, is next in line
       } finally {
         rmSync(outside, { recursive: true, force: true });
       }

@@ -14,7 +14,14 @@ vi.mock('fs', async (importOriginal) => {
   };
 });
 
-vi.mock('./projectPaths', () => ({ writeProjectFile: vi.fn() }));
+// intelligence.json is read through projectPaths.readProjectFile, which looks at
+// the disk (lstat, O_NOFOLLOW, fstat) and cannot be fed with these fs mocks: it
+// gets a reader that takes its text from them. The real one is tested in
+// projectPaths.read.test.ts and projectIntelligence.symlink.test.ts.
+vi.mock('./projectPaths', async () => {
+  const { mockedFsReaders } = await import('./__fixtures__/mockedFsReaders');
+  return { writeProjectFile: vi.fn(), ...mockedFsReaders(await import('fs')) };
+});
 
 import { existsSync, readFileSync, writeFileSync, readdirSync } from 'fs';
 import { writeProjectFile } from './projectPaths';

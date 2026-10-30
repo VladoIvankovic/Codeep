@@ -1,6 +1,6 @@
 import * as http from 'node:http';
 import * as https from 'node:https';
-import { Message, config, getApiKey, resolveBaseUrl, describeUnsendableKey } from '../config/index';
+import { Message, config, resolveBaseUrl, describeUnsendableKey } from '../config/index';
 import { withRetry, isNetworkError } from '../utils/retry';
 import { checkApiRateLimit } from '../utils/ratelimit';
 import { ProjectContext } from '../utils/project';
@@ -10,6 +10,7 @@ import { loadProjectIntelligence, generateContextFromIntelligence, ProjectIntell
 import { loadProjectRules } from '../utils/agent';
 import { recordTokenUsage, extractOpenAIUsage, extractAnthropicUsage } from '../utils/tokenTracker';
 import { anthropicText, anthropicRefusalNotice } from './anthropicContent';
+import { snapshotRequestTarget, ollamaNativeBase, type RequestTarget } from './requestTarget';
 
 /**
  * OpenRouter returns the authoritative per-call USD in `usage.cost` when
@@ -213,6 +214,10 @@ export async function chat(
     currentProjectContext = projectContext;
   }
 
+  // Everything an attempt needs to know about WHERE the request goes is read
+  // here, once, and carried in `target` (api/requestTarget.ts): a /provider
+  // switch while an attempt is failing must not move the next one to another
+  // address with this one's key.
   const protocol = config.get('protocol');
   const model = config.get('model');
   const providerId = config.get('provider');
@@ -226,19 +231,31 @@ export async function chat(
     throw new ApiError(rateCheck.message || 'API rate limit exceeded', 429);
   }
 
-  const { isNoApiKeyProvider } = await import('../config/providers.js');
-  const apiKey = getApiKey() || (isNoApiKeyProvider(providerId) ? 'ollama' : null);
+  // resolveBaseUrl applies the user's overrides (Ollama's ollamaUrl, Custom's
+  // customBaseUrl, OPENAI_BASE_URL) on the OpenAI protocol; the Anthropic
+  // protocol uses the provider table.
+  const baseUrl = protocol === 'anthropic'
+    ? getProviderBaseUrl(providerId, 'anthropic')
+    : resolveBaseUrl(providerId, 'openai');
+  const target = snapshotRequestTarget(providerId, protocol === 'anthropic' ? 'anthropic' : 'openai', baseUrl ?? '');
 
-  if (!apiKey) {
+  if (!target.apiKey) {
     throw new Error('API key not configured');
+  }
+  if (!baseUrl) {
+    throw new Error(`Provider ${providerId} does not support ${protocol === 'anthropic' ? 'Anthropic' : 'OpenAI'} protocol`);
   }
 
   // Log API request
   logApiRequest(providerId, model, history.length + 1);
 
+  // The system prompt names the provider and model: built once, from the same
+  // snapshot, not again inside every attempt.
+  const systemPrompt = getSystemPrompt({ providerId, model });
+
   const chatFn = protocol === 'anthropic' 
-    ? () => chatAnthropic(message, history, model, apiKey, onChunk, abortSignal)
-    : () => chatOpenAI(message, history, model, apiKey, onChunk, abortSignal);
+    ? () => chatAnthropic(target, message, history, model, systemPrompt, onChunk, abortSignal)
+    : () => chatOpenAI(target, message, history, model, systemPrompt, onChunk, abortSignal);
 
   try {
     const response = await withRetry(chatFn, {
@@ -288,9 +305,8 @@ export async function chat(
     
     // Translate errors to user-friendly messages
     if (isNetworkError(error)) {
-      const providerId = config.get('provider');
       if (providerId === 'ollama') {
-        const ollamaUrl = config.get('ollamaUrl') || 'http://localhost:11434';
+        const ollamaUrl = ollamaNativeBase(target);
         throw new Error(`Cannot connect to Ollama at ${ollamaUrl}. Make sure Ollama is running and OLLAMA_HOST=0.0.0.0 is set.`);
       }
       throw new Error(getErrorMessage('noInternet'));
@@ -320,9 +336,9 @@ const LANGUAGE_NAMES: Record<string, string> = {
  * others often claim to be Claude because their training data includes
  * Claude transcripts).
  */
-function buildIdentityLine(): string {
-  const model = String(config.get('model') || '');
-  const providerId = String(config.get('provider') || '');
+function buildIdentityLine(who: { providerId: string; model: string }): string {
+  const model = String(who.model || '');
+  const providerId = String(who.providerId || '');
   const known: Record<string, string> = {
     'z.ai': 'Z.AI', 'z.ai-api': 'Z.AI', 'z.ai-cn': 'Z.AI', 'z.ai-cn-api': 'Z.AI',
     openai: 'OpenAI', anthropic: 'Anthropic', deepseek: 'DeepSeek', google: 'Google',
@@ -336,14 +352,14 @@ function buildIdentityLine(): string {
   return `You are Codeep, an AI coding assistant.`;
 }
 
-function getSystemPrompt(): string {
+function getSystemPrompt(who: { providerId: string; model: string }): string {
   const language = config.get('language');
 
   // Identity line so the model doesn't hallucinate its name when asked
   // "what model are you" — without it, models guess from their training
   // data (e.g. GLM claiming to be Claude). State the truth: the product
   // is Codeep, the underlying model + provider come from config.
-  const identity = buildIdentityLine();
+  const identity = buildIdentityLine(who);
 
   let basePrompt: string;
   if (language === 'auto') {
@@ -417,15 +433,16 @@ You can analyze, explain, or suggest improvements to the code.`;
 }
 
 async function chatOpenAI(
+  target: RequestTarget,
   message: string,
   history: Message[],
   model: string,
-  apiKey: string,
+  systemPrompt: string,
   onChunk?: (chunk: string)  => void,
   abortSignal?: AbortSignal
 ): Promise<string> {
   const messages = [
-    { role: 'system' as const, content: getSystemPrompt() },
+    { role: 'system' as const, content: systemPrompt },
     ...history,
     { role: 'user' as const, content: message },
   ];
@@ -438,12 +455,11 @@ async function chatOpenAI(
   // Never below the model's floor (Opus 5.5 / Sonnet 5.5 / Haiku 5.5 on OpenRouter — see minResponseTokensFor).
   const maxTokens = Math.max(config.get('maxTokens'), minResponseTokensFor(model, config.get('reasoningEffort') as ReasoningTier));
 
-  // Get provider-specific URL and auth. resolveBaseUrl applies user
-  // overrides: Ollama (ollamaUrl), Custom (customBaseUrl), and OpenAI
-  // (OPENAI_BASE_URL env) — so self-hosted / OpenAI-compatible endpoints work.
-  const providerId = config.get('provider');
-  let baseUrl = resolveBaseUrl(providerId, 'openai');
-  const authHeader = getProviderAuthHeader(providerId, 'openai');
+  // Provider, address, header style and key all come from the snapshot taken
+  // when chat() began (resolveBaseUrl applied the user's overrides there:
+  // Ollama, Custom, OPENAI_BASE_URL) — nothing here asks the configuration
+  // which provider is active now.
+  const { providerId, baseUrl, authHeader, apiKey } = target;
   const useCompletionTokens = usesMaxCompletionTokens(providerId);
   // Two independent reasons to leave temperature out, and both must be checked
   // here: the provider-level flag (endpoints that only accept the default) and
@@ -452,10 +468,6 @@ async function chatOpenAI(
   // model through, because every model this rule covers is served over the
   // OpenAI-compatible path, not the Anthropic one.
   const omitTemperature = requiresDefaultTemperature(providerId) || modelRejectsSamplingParams(model);
-
-  if (!baseUrl) {
-    throw new Error(`Provider ${providerId} does not support OpenAI protocol`);
-  }
 
   // Create abort controller with timeout flag to distinguish from user cancel
   const controller = new AbortController();
@@ -511,7 +523,8 @@ async function chatOpenAI(
     // unchanged. Plain chat sends no tools, so the native call is simple here.
     if (providerId === 'ollama' && config.get('ollamaNativeApi') === true) {
       const { streamOllamaNativeChat, getOllamaContextLength } = await import('./ollamaNative.js');
-      const ollamaUrl = (config.get('ollamaUrl') as string) || 'http://localhost:11434';
+      // The address of the snapshot, without its /v1 — not a second read of the setting.
+      const ollamaUrl = ollamaNativeBase(target);
       const cfgCtx = Number(config.get('ollamaNumCtx')) || 0;
       const numCtx = cfgCtx > 0 ? cfgCtx : ((await getOllamaContextLength(model, ollamaUrl)) ?? undefined);
       const result = await streamOllamaNativeChat({
@@ -541,7 +554,7 @@ async function chatOpenAI(
         method: 'POST', headers, body: requestBody, timeout,
       });
       if (stream) {
-        return handleNodeStream(nodeStream, onChunk!, model);
+        return handleNodeStream(nodeStream, onChunk!, model, providerId);
       } else {
         const text = await new Promise<string>((resolve, reject) => {
           let data = '';
@@ -625,7 +638,8 @@ function httpRequest(url: string, options: { method: string; headers: Record<str
 async function handleNodeStream(
   nodeStream: NodeJS.ReadableStream,
   onChunk: (chunk: string) => void,
-  model: string
+  model: string,
+  provider: string,
 ): Promise<string> {
   const chunks: string[] = [];
   let buffer = '';
@@ -658,7 +672,6 @@ async function handleNodeStream(
           const content = parsed.choices?.[0]?.delta?.content;
           if (content) { chunks.push(content); onChunk(content); }
           if (parsed.usage) {
-            const provider = config.get('provider');
             const usage = extractOpenAIUsage(parsed, provider);
             if (usage) finalUsage = { usage, model: parsed.model || model, provider, cost: openRouterReportedCost(provider, parsed) };
           }
@@ -676,7 +689,7 @@ async function handleNodeStream(
 async function handleOpenAIStream(
   body: ReadableStream<Uint8Array>,
   onChunk: (chunk: string) => void,
-  providerId?: string,
+  providerId: string,
   modelOverride?: string,
 ): Promise<string> {
   const reader = body.getReader();
@@ -725,7 +738,7 @@ async function handleOpenAIStream(
             // Usage rides on the final chunk (stream_options: include_usage);
             // keep the latest one and record it after the stream.
             if (parsed.usage) {
-              const provider = providerId ?? config.get('provider');
+              const provider = providerId;
               const usage = extractOpenAIUsage(parsed, provider);
               const m = parsed.model || modelOverride || 'unknown';
               if (usage) finalUsage = { usage, model: m, provider, cost: openRouterReportedCost(provider, parsed) };
@@ -751,15 +764,16 @@ async function handleOpenAIStream(
 }
 
 async function chatAnthropic(
+  target: RequestTarget,
   message: string,
   history: Message[],
   model: string,
-  apiKey: string,
+  systemPrompt: string,
   onChunk?: (chunk: string) => void,
   abortSignal?: AbortSignal
 ): Promise<string> {
-  const systemPrompt = getSystemPrompt();
-  const providerId = config.get('provider');
+  // From the snapshot taken when chat() began (see chatOpenAI).
+  const { providerId, baseUrl, authHeader, apiKey } = target;
   
   // Use native system parameter for Anthropic, fake turns for other providers
   const useNativeSystem = providerId === 'anthropic';
@@ -779,12 +793,6 @@ async function chatAnthropic(
   // Never below the model's floor: Opus 5.5's, Sonnet 5.5's and Haiku 5.5's default-on
   // thinking spends the same limit as the answer (see minResponseTokensFor).
   const maxTokens = Math.max(config.get('maxTokens'), minResponseTokensFor(model, config.get('reasoningEffort') as ReasoningTier));
-  const baseUrl = getProviderBaseUrl(providerId, 'anthropic');
-  const authHeader = getProviderAuthHeader(providerId, 'anthropic');
-
-  if (!baseUrl) {
-    throw new Error(`Provider ${providerId} does not support Anthropic protocol`);
-  }
 
   // Create abort controller with timeout flag to distinguish from user cancel
   const controller = new AbortController();
@@ -839,11 +847,11 @@ async function chatAnthropic(
     }
 
     if (stream && response.body) {
-      return handleAnthropicStream(response.body, onChunk!);
+      return handleAnthropicStream(response.body, onChunk!, providerId);
     } else {
       const data = await response.json() as AnthropicResponse;
       const usage = extractAnthropicUsage(data);
-      if (usage) recordTokenUsage(usage, model, config.get('provider'));
+      if (usage) recordTokenUsage(usage, model, providerId);
       const refusal = anthropicRefusalNotice(data.stop_reason, data.stop_details);
       if (refusal) return refusal;
       // By type: `content[0]` is a thinking block on a model that thinks first.
@@ -871,7 +879,8 @@ function stripThinkTags(text: string): string {
 
 async function handleAnthropicStream(
   body: ReadableStream<Uint8Array>,
-  onChunk: (chunk: string) => void
+  onChunk: (chunk: string) => void,
+  providerId: string,
 ): Promise<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -941,7 +950,7 @@ async function handleAnthropicStream(
         cacheReadTokens: cacheReadTokens || undefined,
       },
       streamModel || 'unknown',
-      config.get('provider')
+      providerId,
     );
   }
 

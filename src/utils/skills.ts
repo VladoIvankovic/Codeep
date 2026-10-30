@@ -2,7 +2,8 @@
  * Skills System - predefined workflows and commands
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, unlinkSync } from 'fs';
+import { existsSync, readFileSync, readdirSync, unlinkSync } from 'fs';
+import { ensureHomePrivateDir, writeHomePrivateFile, writePrivateFile } from './privateFiles';
 import { dirname, join, resolve } from 'path';
 import { homedir } from 'os';
 import { ProjectContext } from './project';
@@ -96,9 +97,7 @@ const BUILT_IN_SKILLS: Skill[] = [
  * Ensure skills directory exists
  */
 function ensureSkillsDir(): void {
-  if (!existsSync(SKILLS_DIR)) {
-    mkdirSync(SKILLS_DIR, { recursive: true });
-  }
+  ensureHomePrivateDir(SKILLS_DIR);
 }
 
 /**
@@ -440,7 +439,7 @@ export function saveCustomSkill(skill: Skill): void {
   }
   ensureSkillsDir();
   skill.category = 'custom';
-  writeFileSync(filepath, JSON.stringify(skill, null, 2));
+  writePrivateFile(filepath, JSON.stringify(skill, null, 2));
 }
 
 /**
@@ -917,11 +916,7 @@ function loadSkillHistory(): SkillHistory {
  */
 function saveSkillHistory(history: SkillHistory): void {
   try {
-    const dir = join(homedir(), '.codeep');
-    if (!existsSync(dir)) {
-      mkdirSync(dir, { recursive: true });
-    }
-    writeFileSync(SKILLS_HISTORY_FILE, JSON.stringify(history, null, 2));
+    writeHomePrivateFile(SKILLS_HISTORY_FILE, JSON.stringify(history, null, 2));
   } catch {
     // Ignore errors
   }

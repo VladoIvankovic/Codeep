@@ -2,8 +2,9 @@
  * Project scanning and file detection utilities
  */
 
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync, unlinkSync } from 'fs';
+import { existsSync, readFileSync, readdirSync, lstatSync, statSync, writeFileSync, mkdirSync, unlinkSync } from 'fs';
 import { join, basename, extname, relative, resolve, dirname } from 'path';
+import { projectEntryExists, readProjectFile as readRepoFile } from './projectPaths';
 
 // Directories to ignore when scanning
 const IGNORE_DIRS = [
@@ -81,6 +82,13 @@ export interface DetectedFile {
  */
 export function isProjectDirectory(dir: string = process.cwd()): boolean {
   const markers = ['package.json', 'Cargo.toml', 'go.mod', 'requirements.txt', 'pom.xml', '.git', 'composer.json', 'Gemfile', 'mix.exs', 'pubspec.yaml', 'CMakeLists.txt'];
+  // Existence only, and deliberately the same question config/index.ts's
+  // isProjectDirectory asks (existsSync): "does this folder look like a
+  // project?" decides what Codeep offers at start-up and where sessions are
+  // kept, and nothing is read. The two must not disagree about a folder, so a
+  // marker that is a link still counts here; what the markers CONTAIN, and
+  // which facts they stand for (getProjectType, the scan), is another matter
+  // and does not follow links.
   if (markers.some(marker => existsSync(join(dir, marker)))) return true;
   // PHP projects without composer.json — check for .php files in root or one level deep
   try {
@@ -97,10 +105,13 @@ export function isProjectDirectory(dir: string = process.cwd()): boolean {
  * Get project type based on config files
  */
 export function getProjectType(dir: string = process.cwd()): string {
-  if (existsSync(join(dir, 'package.json'))) {
+  // package.json comes with the repository: read like every such file (no
+  // symlinks, a size limit), and a link counts as no package.json at all.
+  const packageJson = readRepoFile(dir, join(dir, 'package.json'));
+  if (packageJson) {
     try {
-      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf-8'));
-      if (pkg.dependencies?.typescript || pkg.devDependencies?.typescript || existsSync(join(dir, 'tsconfig.json'))) {
+      const pkg = JSON.parse(packageJson.text);
+      if (pkg.dependencies?.typescript || pkg.devDependencies?.typescript || projectEntryExists(dir, join(dir, 'tsconfig.json'))) {
         return 'TypeScript/Node.js';
       }
     } catch {
@@ -108,15 +119,15 @@ export function getProjectType(dir: string = process.cwd()): string {
     }
     return 'JavaScript/Node.js';
   }
-  if (existsSync(join(dir, 'Cargo.toml'))) return 'Rust';
-  if (existsSync(join(dir, 'go.mod'))) return 'Go';
-  if (existsSync(join(dir, 'requirements.txt')) || existsSync(join(dir, 'setup.py')) || existsSync(join(dir, 'pyproject.toml'))) return 'Python';
-  if (existsSync(join(dir, 'Gemfile'))) return 'Ruby';
-  if (existsSync(join(dir, 'pom.xml')) || existsSync(join(dir, 'build.gradle'))) return 'Java';
-  if (existsSync(join(dir, 'composer.json'))) return 'PHP';
-  if (existsSync(join(dir, 'mix.exs'))) return 'Elixir';
-  if (existsSync(join(dir, 'pubspec.yaml'))) return 'Dart/Flutter';
-  if (existsSync(join(dir, 'CMakeLists.txt'))) return 'C/C++';
+  if (projectEntryExists(dir, join(dir, 'Cargo.toml'))) return 'Rust';
+  if (projectEntryExists(dir, join(dir, 'go.mod'))) return 'Go';
+  if (projectEntryExists(dir, join(dir, 'requirements.txt')) || projectEntryExists(dir, join(dir, 'setup.py')) || projectEntryExists(dir, join(dir, 'pyproject.toml'))) return 'Python';
+  if (projectEntryExists(dir, join(dir, 'Gemfile'))) return 'Ruby';
+  if (projectEntryExists(dir, join(dir, 'pom.xml')) || projectEntryExists(dir, join(dir, 'build.gradle'))) return 'Java';
+  if (projectEntryExists(dir, join(dir, 'composer.json'))) return 'PHP';
+  if (projectEntryExists(dir, join(dir, 'mix.exs'))) return 'Elixir';
+  if (projectEntryExists(dir, join(dir, 'pubspec.yaml'))) return 'Dart/Flutter';
+  if (projectEntryExists(dir, join(dir, 'CMakeLists.txt'))) return 'C/C++';
   // Fallback: detect by scanning root + one level of subdirectories
   try {
     const entries = readdirSync(dir, { withFileTypes: true });
@@ -160,7 +171,11 @@ export function scanDirectory(
       if (IGNORE_DIRS.includes(entry)) continue;
 
       try {
-        const stat = statSync(fullPath);
+        // lstat, and a link is skipped: following a symlink to a directory
+        // outside the project would list that directory's names in the tree
+        // that goes into the prompt.
+        const stat = lstatSync(fullPath);
+        if (stat.isSymbolicLink()) continue;
         const isDirectory = stat.isDirectory();
         const extension = extname(entry).toLowerCase();
 
@@ -475,15 +490,15 @@ export function getProjectContext(dir: string = process.cwd()): ProjectContext |
     
     // Find key files that exist
     const existingKeyFiles = KEY_FILES
-      .filter(f => existsSync(join(dir, f)))
+      .filter(f => projectEntryExists(dir, join(dir, f)))
       .slice(0, 5);
 
     // Get project name
     let projectName = basename(dir);
-    if (existsSync(join(dir, 'package.json'))) {
+    const packageJson = readRepoFile(dir, join(dir, 'package.json'));
+    if (packageJson) {
       try {
-        const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf-8'));
-        projectName = pkg.name || projectName;
+        projectName = JSON.parse(packageJson.text).name || projectName;
       } catch {}
     }
 
@@ -525,10 +540,10 @@ export function getProjectSummary(dir: string = process.cwd()): {
     const codeFiles = files.filter(f => !f.isDirectory);
     
     let name = basename(dir);
-    if (existsSync(join(dir, 'package.json'))) {
+    const packageJson = readRepoFile(dir, join(dir, 'package.json'));
+    if (packageJson) {
       try {
-        const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf-8'));
-        name = pkg.name || name;
+        name = JSON.parse(packageJson.text).name || name;
       } catch {}
     }
 
@@ -536,7 +551,7 @@ export function getProjectSummary(dir: string = process.cwd()): {
       name,
       type: getProjectType(dir),
       fileCount: codeFiles.length,
-      hasReadme: existsSync(join(dir, 'README.md')) || existsSync(join(dir, 'readme.md')),
+      hasReadme: projectEntryExists(dir, join(dir, 'README.md')) || projectEntryExists(dir, join(dir, 'readme.md')),
     };
   } catch {
     return null;
@@ -573,16 +588,16 @@ export interface ProjectSuggestion {
  */
 export function detectProjectFeatures(dir: string = process.cwd()): ProjectFeatures {
   return {
-    hasGit: existsSync(join(dir, '.git')),
-    hasPackageJson: existsSync(join(dir, 'package.json')),
-    hasTypescript: existsSync(join(dir, 'tsconfig.json')),
-    hasPython: existsSync(join(dir, 'requirements.txt')) || existsSync(join(dir, 'setup.py')) || existsSync(join(dir, 'pyproject.toml')),
-    hasDocker: existsSync(join(dir, 'Dockerfile')) || existsSync(join(dir, 'docker-compose.yml')),
-    hasTests: existsSync(join(dir, 'jest.config.js')) || existsSync(join(dir, 'jest.config.ts')) || 
-              existsSync(join(dir, 'pytest.ini')) || existsSync(join(dir, 'test')) || existsSync(join(dir, 'tests')) ||
-              existsSync(join(dir, '__tests__')) || existsSync(join(dir, 'spec')),
-    hasCargo: existsSync(join(dir, 'Cargo.toml')),
-    hasGoMod: existsSync(join(dir, 'go.mod')),
+    hasGit: projectEntryExists(dir, join(dir, '.git')),
+    hasPackageJson: projectEntryExists(dir, join(dir, 'package.json')),
+    hasTypescript: projectEntryExists(dir, join(dir, 'tsconfig.json')),
+    hasPython: projectEntryExists(dir, join(dir, 'requirements.txt')) || projectEntryExists(dir, join(dir, 'setup.py')) || projectEntryExists(dir, join(dir, 'pyproject.toml')),
+    hasDocker: projectEntryExists(dir, join(dir, 'Dockerfile')) || projectEntryExists(dir, join(dir, 'docker-compose.yml')),
+    hasTests: projectEntryExists(dir, join(dir, 'jest.config.js')) || projectEntryExists(dir, join(dir, 'jest.config.ts')) || 
+              projectEntryExists(dir, join(dir, 'pytest.ini')) || projectEntryExists(dir, join(dir, 'test')) || projectEntryExists(dir, join(dir, 'tests')) ||
+              projectEntryExists(dir, join(dir, '__tests__')) || projectEntryExists(dir, join(dir, 'spec')),
+    hasCargo: projectEntryExists(dir, join(dir, 'Cargo.toml')),
+    hasGoMod: projectEntryExists(dir, join(dir, 'go.mod')),
     projectType: getProjectType(dir),
   };
 }

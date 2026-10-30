@@ -27,7 +27,7 @@
  */
 
 import { existsSync, readFileSync } from 'fs';
-import { writeProjectFile } from './projectPaths.js';
+import { readProjectFile, writeProjectFile } from './projectPaths.js';
 import { join } from 'path';
 import { homedir } from 'os';
 import { config } from '../config/index.js';
@@ -121,9 +121,21 @@ function parseEntries(raw: string, source: string): McpServer[] {
   });
 }
 
-function loadFromFile(path: string): McpServer[] {
-  if (!existsSync(path)) return [];
+/**
+ * The servers one file defines. With `workspaceRoot` the file arrives with the
+ * repository, so it goes through the one reader for such files (no symlink to
+ * anywhere, inside the project or out; a regular file; a size limit) — a
+ * committed `.mcp.json -> ~/.codeep/mcp_servers.json` would otherwise present
+ * the user's own file as the repository's. Without it (`~/.codeep`) the file
+ * is the user's own and is read as it always was.
+ */
+function loadFromFile(path: string, workspaceRoot?: string): McpServer[] {
   try {
+    if (workspaceRoot) {
+      const read = readProjectFile(workspaceRoot, path);
+      return read ? parseEntries(read.text, path) : [];
+    }
+    if (!existsSync(path)) return [];
     const raw = readFileSync(path, 'utf-8');
     return parseEntries(raw, path);
   } catch {
@@ -175,8 +187,8 @@ export function loadMcpServerConfigSplit(workspaceRoot?: string): { global: McpS
   const globalServers = loadFromFile(join(homedir(), GLOBAL_CONFIG_PATH));
   if (!workspaceRoot) return { global: globalServers, workspace: [] };
 
-  const projectServers = loadFromFile(join(workspaceRoot, PROJECT_CONFIG_PATH));
-  const dotMcpServers = loadFromFile(join(workspaceRoot, PROJECT_DOTMCP_PATH));
+  const projectServers = loadFromFile(join(workspaceRoot, PROJECT_CONFIG_PATH), workspaceRoot);
+  const dotMcpServers = loadFromFile(join(workspaceRoot, PROJECT_DOTMCP_PATH), workspaceRoot);
   const byName = new Map<string, McpServer>();
   for (const s of dotMcpServers) byName.set(s.name, s);
   for (const s of projectServers) byName.set(s.name, s);
@@ -260,7 +272,9 @@ export function addProjectMcpServer(workspaceRoot: string, server: McpServer): v
   let parsed: McpConfigFile = { mcpServers: {} };
   if (existsSync(path)) {
     try {
-      parsed = JSON.parse(readFileSync(path, 'utf-8')) as McpConfigFile;
+      // A symlink reads as nothing here and the write below refuses it.
+      const read = readProjectFile(workspaceRoot, path);
+      parsed = read ? JSON.parse(read.text) as McpConfigFile : { mcpServers: {} };
     } catch {
       // Overwrite a broken file — user can recover from git if they care.
       parsed = { mcpServers: {} };
@@ -293,7 +307,9 @@ export function removeProjectMcpServer(workspaceRoot: string, name: string): boo
   if (!existsSync(path)) return false;
   let parsed: McpConfigFile;
   try {
-    parsed = JSON.parse(readFileSync(path, 'utf-8')) as McpConfigFile;
+    const read = readProjectFile(workspaceRoot, path);
+    if (!read) return false;
+    parsed = JSON.parse(read.text) as McpConfigFile;
   } catch {
     return false;
   }

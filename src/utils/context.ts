@@ -2,7 +2,8 @@
  * Context persistence - save and load conversation context between sessions
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, unlinkSync } from 'fs';
+import { existsSync, readFileSync, readdirSync, unlinkSync } from 'fs';
+import { ensureHomePrivateDir, writePrivateFile } from './privateFiles';
 import { join, basename } from 'path';
 import { homedir } from 'os';
 import { Message } from '../config/index';
@@ -26,9 +27,7 @@ export interface ConversationContext {
  * Ensure context directory exists
  */
 function ensureContextDir(): void {
-  if (!existsSync(CONTEXT_DIR)) {
-    mkdirSync(CONTEXT_DIR, { recursive: true });
-  }
+  ensureHomePrivateDir(CONTEXT_DIR);
 }
 
 /**
@@ -70,7 +69,7 @@ export function saveContext(
       summary,
     };
     
-    writeFileSync(contextPath, JSON.stringify(context, null, 2));
+    writePrivateFile(contextPath, JSON.stringify(context, null, 2));
     return true;
   } catch (error) {
     logger.error('Failed to save context', error as Error);

@@ -41,6 +41,13 @@ export interface MentionExpansionResult {
    * attached every mentioned file twice.
    */
   strippedPrompt: string;
+  /**
+   * The block this expander built (`[Git ref]` for `@git`), when it builds one
+   * that is not derivable from `loaded`. Lets a caller assemble blocks from
+   * several expanders in an order of its own. Absent for `@file`/`@folder`,
+   * whose block is `formatFileBlock(loaded)`.
+   */
+  block?: string;
   /** Successfully loaded files: `[fullPath, relativePath, content][]`. */
   loaded: Array<{ fullPath: string; relativePath: string; content: string }>;
   /** Mentions that couldn't be resolved, with a human-readable reason. */
@@ -1015,10 +1022,11 @@ export function extractGitMentions(text: string): GitToken[] {
  * git content (diff, file-at-ref, or commit patch) and inject it as
  * a `[Git ref]` block. Sync (git is run via `execSync`).
  *
- * The block is appended *after* any `[Attached files]` block from
- * `@folder`/`@file` expansion, so the final prompt reads:
+ * `enrichedPrompt` is this expander's block in front of its input. A caller
+ * that runs several expanders (promptMentions.ts) takes `block` and
+ * `strippedPrompt` instead and assembles the final prompt itself:
  *
- *   [Attached files] … [Git ref] … <user text>
+ *   [Attached files] … [Git ref] … [Web pages] … <user text>
  */
 export async function expandGitMentions(
   prompt: string,
@@ -1058,6 +1066,7 @@ export async function expandGitMentions(
   return {
     enrichedPrompt: gitBlock ? gitBlock + stripped.trimStart() : stripped,
     strippedPrompt: stripped,
+    block: gitBlock,
     loaded: [],
     failures,
   };

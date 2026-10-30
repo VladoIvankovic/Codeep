@@ -38,12 +38,13 @@
  * nothing is written, and switching it off takes this process's file away at
  * once.
  */
-import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'fs';
+import { lstatSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 import { randomBytes } from 'crypto';
 import { homedir } from 'os';
 import { basename, dirname, isAbsolute, join } from 'path';
 import whenExit from 'when-exit';
 import { logger } from '../utils/logger';
+import { ensurePrivateDir } from '../utils/privateFiles';
 import { noticeLabel, plainText } from '../utils/desktopNotify';
 import { isOmarchy } from './omarchyTheme';
 
@@ -76,7 +77,6 @@ const CLOCK_TICKS_PER_SECOND = 100;
 const START_SLACK_MS = 2000;
 
 const OWN_MODE = 0o600;
-const DIR_MODE = 0o700;
 
 function pidIsAlive(pid: number): boolean {
   try {
@@ -303,11 +303,11 @@ export function startOmarchyLiveStatus(options: LiveStatusOptions): LiveStatusHa
           cmdlineOf: options.cmdlineOf ?? processCmdline,
         });
       }
-      // The directory the way the ledger's is made: what is above it as
-      // anything else makes it, and only this one owner-only. A recursive
-      // mkdir with a mode would make a missing ~/.local/state 0700 too.
-      mkdirSync(dirname(dir), { recursive: true });
-      mkdirSync(dir, { recursive: true, mode: DIR_MODE });
+      // `$XDG_STATE_HOME/codeep` and `sessions` below it are Codeep's: both
+      // owner-only, and tightened if an older Codeep left them wider. What is
+      // above them (`~/.local/state`) is the user's and is made the ordinary
+      // way — a recursive mkdir with a mode would make that 0700 too.
+      ensurePrivateDir(dir, dirname(dir));
       const tmp = join(dir, `.${pid}.${randomBytes(6).toString('hex')}.tmp`);
       try {
         // 0600 whatever the umask; the rename keeps it.

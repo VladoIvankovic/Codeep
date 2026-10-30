@@ -51,7 +51,8 @@
  * (never blocking). See `resolveShellMode` and the README "Windows notes".
  */
 
-import { existsSync, readdirSync, statSync, accessSync, constants } from 'fs';
+import { existsSync, statSync, accessSync, constants } from 'fs';
+import { isPlainProjectFile, listProjectDir } from './projectPaths';
 import { join } from 'path';
 import { spawnSync } from 'child_process';
 import { config } from '../config/index.js';
@@ -181,8 +182,9 @@ function findHookScript(workspaceRoot: string, event: HookEvent): string | null 
     const full = join(dir, name);
     if (!existsSync(full)) continue;
     try {
-      const stat = statSync(full);
-      if (!stat.isFile()) continue;
+      // The hooks directory arrives with the repo: a hook that is a symlink
+      // (or sits under one: .codeep, .codeep/hooks), to anywhere, is not one.
+      if (!isPlainProjectFile(workspaceRoot, full)) continue;
       // Must be executable by the current user — otherwise we'd surprise
       // them with a hook that silently does nothing.
       accessSync(full, constants.X_OK);
@@ -280,13 +282,8 @@ export function runHook(ctx: HookContext, opts: { timeoutMs?: number } = {}): Ho
  */
 export function listInstalledHooks(workspaceRoot: string): { event: HookEvent; scriptPath: string }[] {
   const dir = getHooksDir(workspaceRoot);
-  if (!existsSync(dir)) return [];
-  let entries: string[];
-  try {
-    entries = readdirSync(dir);
-  } catch {
-    return [];
-  }
+  // [] for a missing directory and for one that is, or lies under, a symlink.
+  const entries = listProjectDir(workspaceRoot, dir);
   // Build a set of which events have a script — try both `<event>.sh` and
   // bare-name forms, mirroring findHookScript.
   const seen = new Set<HookEvent>();
@@ -296,7 +293,7 @@ export function listInstalledHooks(workspaceRoot: string): { event: HookEvent; s
       if (!entries.includes(candidate)) continue;
       const full = join(dir, candidate);
       try {
-        if (!statSync(full).isFile()) continue;
+        if (!isPlainProjectFile(workspaceRoot, full)) continue;
         accessSync(full, constants.X_OK);
         if (seen.has(event)) break;
         seen.add(event);

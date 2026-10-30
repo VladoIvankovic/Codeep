@@ -1,13 +1,20 @@
-import { existsSync, mkdirSync, appendFileSync } from 'fs';
+import { existsSync } from 'fs';
 import { appendProjectFile } from './projectPaths';
+import { appendPrivateFile, ensurePrivateDir } from './privateFiles';
 import { join } from 'path';
 import { homedir } from 'os';
 
-const GLOBAL_LOG_DIR = join(homedir(), '.codeep', 'logs');
+const CODEEP_HOME = join(homedir(), '.codeep');
+const GLOBAL_LOG_DIR = join(CODEEP_HOME, 'logs');
 
-// Ensure global log directory exists
-if (!existsSync(GLOBAL_LOG_DIR)) {
-  mkdirSync(GLOBAL_LOG_DIR, { recursive: true });
+// Ensure the global log directory exists — and, being ~/.codeep, is owner-only
+// (this runs when the config module loads, so it is also where ~/.codeep is
+// made and an older, wider one is tightened). A log holds prompts' worth of
+// detail; other accounts on the machine have no business reading it.
+try {
+  ensurePrivateDir(GLOBAL_LOG_DIR, CODEEP_HOME);
+} catch {
+  /* an unwritable home: writeLog fails silently below, as it always has */
 }
 
 // Current project path for local logging
@@ -89,13 +96,13 @@ function writeLog(level: LogLevel, message: string, data?: any, localOnly: boole
     
     // Always write to global log unless localOnly
     if (!localOnly) {
-      appendFileSync(paths.global, logLine, 'utf-8');
+      appendPrivateFile(paths.global, logLine);
     }
     
     // Write to local log if available
     // .codeep/ can come with a cloned repo: never append through a symlink.
     if (paths.local && paths.project) {
-      appendProjectFile(paths.project, paths.local, logLine);
+      appendProjectFile(paths.project, paths.local, logLine, 'private');
     }
   } catch {
     // Silent fail - don't crash app if logging fails

@@ -1,5 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { vi } from 'vitest';
 import {
+  saveExport,
   exportToMarkdown,
   exportToJson,
   exportToText,
@@ -136,5 +141,55 @@ describe('exportMessages', () => {
     expect(() => exportMessages([], { format: 'md' })).not.toThrow();
     expect(() => exportMessages([], { format: 'json' })).not.toThrow();
     expect(() => exportMessages([], { format: 'txt' })).not.toThrow();
+  });
+});
+
+
+describe.skipIf(process.platform === 'win32')('saveExport: a conversation is private data', () => {
+  const dirs: string[] = [];
+  const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'codeep-saveexport-')); dirs.push(d); return d; };
+  afterEach(() => {
+    vi.useRealTimers();
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+  const mode = (path: string) => statSync(path).mode & 0o777;
+
+  it('writes the file 0600 under umask 022', () => {
+    const dir = tmp();
+    const before = process.umask(0o022);
+    try {
+      const r = saveExport('{"x":1}', 'json', dir, 'sess');
+      expect(r.success).toBe(true);
+      expect(mode(r.filePath)).toBe(0o600);
+      expect(readFileSync(r.filePath, 'utf8')).toBe('{"x":1}');
+    } finally {
+      process.umask(before);
+    }
+  });
+
+  it('tightens an older, wider file of the same name', () => {
+    const dir = tmp();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-28T10:00:00.000Z'));
+    const name = join(dir, 'sess-2026-10-28T10-00-00.md');
+    writeFileSync(name, 'old');
+    chmodSync(name, 0o666);
+    const r = saveExport('new text', 'md', dir, 'sess');
+    expect(r).toEqual({ success: true, filePath: name });
+    expect(mode(name)).toBe(0o600);
+    expect(readFileSync(name, 'utf8')).toBe('new text');
+  });
+
+  it('refuses a symlink at that name and leaves its target alone', () => {
+    const dir = tmp();
+    const other = tmp();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-28T10:00:00.000Z'));
+    writeFileSync(join(other, 'victim'), 'KEEP');
+    symlinkSync(join(other, 'victim'), join(dir, 'sess-2026-10-28T10-00-00.txt'));
+    const r = saveExport('conversation', 'txt', dir, 'sess');
+    expect(r.success).toBe(false);
+    expect(readFileSync(join(other, 'victim'), 'utf8')).toBe('KEEP');
+    expect(readdirSync(other)).toEqual(['victim']);
   });
 });

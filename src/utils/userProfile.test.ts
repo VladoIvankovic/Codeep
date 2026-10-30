@@ -28,11 +28,23 @@ vi.mock('../config/index.js', () => {
 vi.mock('../api/index.js', () => ({ chat: vi.fn() }));
 
 // The project-file guards touch the real disk; these paths are imaginary.
-vi.mock('./projectPaths.js', () => ({
-  writeProjectFile: vi.fn(),
-  isSafeProjectWriteTarget: vi.fn(() => true),
-  leadsOutsideProject: vi.fn(() => false),
-}));
+vi.mock('./projectPaths.js', async () => {
+  const { mockedFsReaders } = await import('./__fixtures__/mockedFsReaders');
+  return {
+    writeProjectFile: vi.fn(),
+    isSafeProjectWriteTarget: vi.fn(() => true),
+    // A project profile is read through projectPaths.readProjectFile (lstat,
+    // O_NOFOLLOW, fstat): here a reader that takes its text from the mocked fs.
+    // The real one is tested in userProfile.symlink.test.ts.
+    ...mockedFsReaders(await import('fs')),
+  };
+});
+// The global profile and the learned facts are written through privateFiles
+// (owner-only): here writers that make the same calls on the mocked fs.
+vi.mock('./privateFiles.js', async () => {
+  const { mockedFsWriters } = await import('./__fixtures__/mockedFsReaders');
+  return mockedFsWriters(await import('fs') as never);
+});
 
 import { existsSync, readFileSync, writeFileSync, rmSync } from 'fs';
 import {
@@ -119,9 +131,10 @@ describe('userProfile', () => {
   it('scaffoldProfile creates a template when missing', () => {
     mockExists.mockReturnValue(false);
     expect(scaffoldProfile('project', ROOT)).toEqual({ path: projectProfilePath(ROOT), created: true });
-    expect(vi.mocked(writeProjectFile)).toHaveBeenCalledWith(ROOT, projectProfilePath(ROOT), expect.any(String));
+    // A profile is about the person: written owner-only (4.0).
+    expect(vi.mocked(writeProjectFile)).toHaveBeenCalledWith(ROOT, projectProfilePath(ROOT), expect.any(String), 'private');
     expect(scaffoldProfile('global')).toEqual({ path: globalProfilePath(), created: true });
-    expect(mockWrite).toHaveBeenCalledWith(globalProfilePath(), expect.any(String), 'utf-8');
+    expect(mockWrite).toHaveBeenCalledWith(globalProfilePath(), expect.any(String));
   });
 
   it('scaffoldProfile returns null for a project scope with no workspace root', () => {

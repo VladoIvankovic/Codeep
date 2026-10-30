@@ -1,12 +1,14 @@
-import Conf from 'conf';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, unlinkSync, statSync, renameSync } from 'fs';
-import { join, dirname, resolve, sep, isAbsolute } from 'path';
+import type Conf from 'conf';
+import { existsSync, readdirSync, readFileSync, unlinkSync, statSync, renameSync } from 'fs';
+import { join, dirname, relative, resolve, sep, isAbsolute } from 'path';
 import { randomUUID } from 'crypto';
 
 import { PROVIDERS, getProvider, getProviderBaseUrl, replacementModelFor, openAIWireApi, openAIWireSetting, type OpenAIWire } from './providers';
 import { logSession } from '../utils/logger';
 import { createSecureStorage, type SecureStorage } from '../utils/keychain';
-import { isSafeProjectDir, leadsOutsideProject, writeFileNoFollow, writeProjectFile } from '../utils/projectPaths';
+import { isSafeProjectDir, readProjectFile, writeFileNoFollow, writeProjectFile } from '../utils/projectPaths';
+import { ensurePrivateDir, writePrivateFile } from '../utils/privateFiles';
+import { openConfigStore } from './configStore';
 
 interface Session {
   name: string;
@@ -252,9 +254,8 @@ export function getSessionsDir(projectPath?: string): string {
     // .codeep/ can come with a cloned repo; a symlinked sessions directory
     // would have every save written wherever it points.
     if (isSafeProjectDir(projectPath, localDir)) {
-      if (!existsSync(localDir)) {
-        mkdirSync(localDir, { recursive: true });
-      }
+      // Conversations: owner-only directory (an older, wider one is tightened).
+      ensurePrivateDir(localDir);
       return localDir;
     }
   }
@@ -334,36 +335,6 @@ export function initializeAsProject(path: string): boolean {
  */
 export function isManuallyInitializedProject(path: string): boolean {
   return existsSync(join(path, '.codeep', 'project.json'));
-}
-
-/**
- * Get fallback config directory if standard location is not writable
- * Falls back to .codeep in current working directory
- */
-function getFallbackConfigDir(): string | undefined {
-  const cwdConfig = join(process.cwd(), '.codeep');
-  try {
-    if (!existsSync(cwdConfig)) {
-      mkdirSync(cwdConfig, { recursive: true });
-    }
-    return cwdConfig;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Check if a directory is writable
- */
-function isWritable(dir: string): boolean {
-  try {
-    const testFile = join(dir, '.write-test');
-    writeFileSync(testFile, 'test');
-    unlinkSync(testFile);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -448,54 +419,10 @@ function createConfig(): Conf<ConfigSchema> {
     deviceId: '',
   };
 
-  // Test/CI isolation: when CODEEP_CONFIG_DIR is set, keep config in that
-  // directory (one per test worker) so parallel workers don't race on a shared
-  // on-disk config file (e.g. clobbering trustedHookProjects). Never set in
-  // normal use, so the production resolution below is unchanged.
-  const overrideDir = process.env.CODEEP_CONFIG_DIR;
-  if (overrideDir) {
-    try {
-      return new Conf<ConfigSchema>({ projectName: 'codeep', cwd: overrideDir, defaults });
-    } catch {
-      // fall through to standard resolution
-    }
-  }
-
-  // First try standard location
-  try {
-    const standardConfig = new Conf<ConfigSchema>({
-      projectName: 'codeep',
-      defaults,
-    });
-    
-    // Test if we can write to the config directory
-    const configDir = dirname(standardConfig.path);
-    if (isWritable(configDir)) {
-      return standardConfig;
-    }
-  } catch {
-    // Standard location failed, try fallback
-  }
-  
-  // Fallback: use .codeep in current working directory
-  const fallbackDir = getFallbackConfigDir();
-  if (fallbackDir) {
-    try {
-      return new Conf<ConfigSchema>({
-        projectName: 'codeep',
-        cwd: fallbackDir,
-        defaults,
-      });
-    } catch {
-      // Even fallback failed
-    }
-  }
-  
-  // Last resort: use standard config anyway (may fail on write)
-  return new Conf<ConfigSchema>({
-    projectName: 'codeep',
-    defaults,
-  });
+  // Resolution (CODEEP_CONFIG_DIR, then the standard location, then
+  // .codeep in the working directory) and the owner-only protection of the
+  // directory and the file live in configStore.ts.
+  return openConfigStore<ConfigSchema>(defaults, { overrideDir: process.env.CODEEP_CONFIG_DIR });
 }
 
 export const config = createConfig();
@@ -565,10 +492,8 @@ if (currentMigrationVersion < MIGRATION_VERSION) {
 const GLOBAL_BASE_DIR = dirname(config.path);
 const GLOBAL_SESSIONS_DIR = join(GLOBAL_BASE_DIR, 'sessions');
 
-// Ensure global sessions directory exists
-if (!existsSync(GLOBAL_SESSIONS_DIR)) {
-  mkdirSync(GLOBAL_SESSIONS_DIR, { recursive: true });
-}
+// Ensure global sessions directory exists (owner-only: these are conversations)
+ensurePrivateDir(GLOBAL_SESSIONS_DIR);
 
 // In-memory cache for API keys (populated on first access)
 const apiKeyCache = new Map<string, string>();
@@ -1226,6 +1151,46 @@ function sessionFile(name: string, projectPath?: string): string | null {
   return dirname(resolve(filePath)) === resolve(sessionsDir) ? filePath : null;
 }
 
+/** A session is a conversation; none is anywhere near this large. */
+const MAX_SESSION_BYTES = 64 * 1024 * 1024;
+
+/**
+ * A session file, parsed. Sessions kept in a project (`.codeep/sessions`) can
+ * arrive with a cloned repo and their messages are sent to the provider as
+ * history, so a symlink — outside the project or inside it — is not followed.
+ * Every session is read this way, the global ones too: there is no special case
+ * for the global sessions directory, because it is not always the user's alone.
+ * When the configuration directory falls back to `<cwd>/.codeep` (the standard
+ * one cannot be used), or CODEEP_CONFIG_DIR points into a project, the global
+ * sessions directory IS the project's, and a committed `sessions/x.json ->
+ * ~/.aws/credentials` would be followed by a plain read.
+ *
+ * The reader needs a root to walk down from: the project when the file lies in
+ * its `.codeep` (every directory from the project down must be a real one), the
+ * global sessions folder otherwise (the root may itself be a link, as with a
+ * dotfiles setup; the session files in it may not). Throws when the file cannot be
+ * read, like the readFileSync + JSON.parse it replaces.
+ */
+function readSession(filePath: string, projectPath?: string): Session {
+  const target = resolve(filePath);
+  const project = projectPath ? resolve(projectPath) : undefined;
+  // The global sessions FOLDER may be a link (a dotfiles setup); the file in it may not.
+  // The project is the root only for files below its own `.codeep`: started from a
+  // directory ABOVE the configuration directory (a terminal opened in ~), the global
+  // sessions lie below the project path too, and walking down from there would
+  // refuse the dotfiles link that the sentence above allows.
+  const root = project !== undefined && isBelow(join(project, '.codeep'), target) ? project : GLOBAL_SESSIONS_DIR;
+  const read = readProjectFile(root, filePath, { maxBytes: MAX_SESSION_BYTES });
+  if (!read) throw new Error('not a regular session file');
+  return JSON.parse(read.text) as Session;
+}
+
+/** True when `target` lies strictly below `root` by name. */
+function isBelow(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
 export function saveSession(name: string, history: Message[], projectPath?: string): boolean {
   try {
     // Derive a human-readable title from the first user message
@@ -1242,7 +1207,7 @@ export function saveSession(name: string, history: Message[], projectPath?: stri
     let existingAiTitle: string | undefined;
     if (existsSync(filePath)) {
       try {
-        const prev = JSON.parse(readFileSync(filePath, 'utf-8')) as Session;
+        const prev = readSession(filePath, projectPath);
         existingAiTitle = prev.aiTitle;
       } catch { /* ignore corrupt prior file */ }
     }
@@ -1253,7 +1218,7 @@ export function saveSession(name: string, history: Message[], projectPath?: stri
       history,
       createdAt: new Date().toISOString(),
     };
-    writeFileNoFollow(filePath, JSON.stringify(session, null, 2));
+    writeFileNoFollow(filePath, JSON.stringify(session, null, 2), 'private');
     logSession('save', name, true);
 
     // Fire-and-forget: generate an AI title once the session has enough
@@ -1300,7 +1265,7 @@ export async function maybeGenerateSessionTitle(name: string, projectPath?: stri
 
   let data: Session;
   try {
-    data = JSON.parse(readFileSync(filePath, 'utf-8')) as Session;
+    data = readSession(filePath, projectPath);
   } catch {
     return;
   }
@@ -1314,9 +1279,9 @@ export async function maybeGenerateSessionTitle(name: string, projectPath?: stri
       // Re-read in case the session was re-saved while we were generating,
       // so we don't clobber newer history with our stale copy.
       try {
-        const fresh = JSON.parse(readFileSync(filePath, 'utf-8')) as Session;
+        const fresh = readSession(filePath, projectPath);
         fresh.aiTitle = aiTitle;
-        writeFileNoFollow(filePath, JSON.stringify(fresh, null, 2));
+        writeFileNoFollow(filePath, JSON.stringify(fresh, null, 2), 'private');
       } catch { /* ignore */ }
     }
   } finally {
@@ -1328,7 +1293,7 @@ export function loadSession(name: string, projectPath?: string): Message[] | nul
   try {
     const filePath = sessionFile(name, projectPath);
     if (filePath && existsSync(filePath)) {
-      const data = JSON.parse(readFileSync(filePath, 'utf-8')) as Session;
+      const data = readSession(filePath, projectPath);
       logSession('load', name, true);
       return data.history;
     }
@@ -1409,7 +1374,7 @@ export function renameSession(oldName: string, newName: string, projectPath?: st
     }
 
     // Read existing session
-    const data = JSON.parse(readFileSync(oldPath, 'utf-8')) as Session;
+    const data = readSession(oldPath, projectPath);
     data.name = newName;
 
     // Write the renamed copy aside, move the session, then put the copy in
@@ -1419,7 +1384,7 @@ export function renameSession(oldName: string, newName: string, projectPath?: st
     // and unlinking the old one would delete the session when a case-only
     // rename makes both one file.
     const staged = join(sessionsDir, `.${randomUUID()}.rename.tmp`);
-    writeFileSync(staged, JSON.stringify(data, null, 2));
+    writePrivateFile(staged, JSON.stringify(data, null, 2));
     try {
       renameSync(oldPath, newPath);
       renameSync(staged, newPath);
@@ -1450,7 +1415,7 @@ export function getSessionInfo(name: string, projectPath?: string): { name: stri
   try {
     const filePath = sessionFile(name, projectPath);
     if (filePath && existsSync(filePath)) {
-      const data = JSON.parse(readFileSync(filePath, 'utf-8')) as Session;
+      const data = readSession(filePath, projectPath);
       return {
         name: data.name,
         createdAt: data.createdAt,
@@ -1485,7 +1450,7 @@ export function listSessionsWithInfo(projectPath?: string): SessionInfo[] {
       const filePath = join(sessionsDir, file);
       try {
         const stat = statSync(filePath);
-        const data = JSON.parse(readFileSync(filePath, 'utf-8')) as Session;
+        const data = readSession(filePath, projectPath);
         const sessionName = data.name || file.replace('.json', '');
         // Title priority: AI-generated one-liner > stored title > first
         // user message > session name. aiTitle reads far better in
@@ -1577,9 +1542,11 @@ export function removeProjectPermission(projectPath: string): boolean {
   }
 
   const configPath = localConfigFile(projectPath);
-  if (configPath && existsSync(configPath) && !leadsOutsideProject(configPath, projectPath)) {
+  if (configPath && existsSync(configPath)) {
     try {
-      const data = JSON.parse(readFileSync(configPath, 'utf-8')) as LocalProjectConfig;
+      // A file that came with the repo: not through a symlink of any kind.
+      const read = readProjectFile(projectPath, configPath);
+      const data = read ? JSON.parse(read.text) as LocalProjectConfig : null;
       if (data && typeof data === 'object' && grantMatches(data.permission, projectPath)) {
         delete data.permission;
         writeProjectFile(projectPath, configPath, JSON.stringify(data, null, 2));
@@ -1631,7 +1598,7 @@ export function getDeviceId(): string {
 
 function getProfilesDir(): string {
   const dir = join(GLOBAL_BASE_DIR, 'profiles');
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  ensurePrivateDir(dir);
   return dir;
 }
 
@@ -1664,7 +1631,7 @@ export function saveProfile(name: string): boolean {
       agentConfirmation: config.get('agentConfirmation'),
       agentAutoCommit: config.get('agentAutoCommit'),
     };
-    writeFileSync(join(getProfilesDir(), `${name}.json`), JSON.stringify(profile, null, 2));
+    writePrivateFile(join(getProfilesDir(), `${name}.json`), JSON.stringify(profile, null, 2));
     return true;
   } catch {
     return false;

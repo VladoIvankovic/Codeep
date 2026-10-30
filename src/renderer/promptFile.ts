@@ -32,6 +32,11 @@
  * somebody's: it is left where it is. A file that was refused before it was
  * read is not removed either. Failing to remove it is not an error.
  *
+ * The text that arrives is treated as TYPED text: @file, @git and @web in it
+ * are expanded like in a prompt the user typed (main.ts), so a launcher must
+ * write only the user's own words into this file and never text it built from
+ * attachments, fetched pages or command output.
+ *
  * No message holds the prompt, and none holds the path either: the path is
  * whatever the launcher put after the flag, and a launcher with a bug can put
  * the prompt there.

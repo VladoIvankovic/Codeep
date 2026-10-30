@@ -55,7 +55,7 @@ vi.mock('../utils/agent', async (importOriginal) => ({
   undoLastAction: vi.fn(() => ({ success: false, message: 'No actions to undo' })),
 }));
 
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, symlinkSync } from 'fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, symlinkSync, statSync, chmodSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { join } from 'path';
 import { handleCommand, type AppCommandContext } from './commands';
@@ -310,11 +310,13 @@ describe('/memory and /scan when the intelligence file cannot be written', () =>
 
       const { ctx, notices, messages } = makeCtx(projectDir);
       await handleCommand('memory', ['keep', 'this'], ctx);
-      await vi.waitFor(() => expect(notices.some(n => n.startsWith('Not saved'))).toBe(true));
+      // A symlinked intelligence.json is not read at all (4.0), so there is no
+      // intelligence to add a note to — and nothing is claimed saved.
+      await vi.waitFor(() => expect(notices).toContain('No project intelligence found. Run /scan first.'));
       expect(notices.some(n => n.startsWith('Memory saved'))).toBe(false);
 
       await handleCommand('scan', [], ctx);
-      await vi.waitFor(() => expect(notices.filter(n => n.startsWith('Not saved'))).toHaveLength(2));
+      await vi.waitFor(() => expect(notices.filter(n => n.startsWith('Not saved'))).toHaveLength(1));
       expect(messages.some(m => m.content.startsWith('# Project Scan Complete'))).toBe(false);
       expect(JSON.parse(readFileSync(join(outside, 'intel.json'), 'utf-8')).notes).toEqual(['old']);
     } finally {
@@ -1222,5 +1224,146 @@ describe('a profile loaded during a --yolo run', () => {
     await handleCommand('model', ['careful'], ctx);
     expect(config.get('agentConfirmation')).toBe('always');
     expect(agentConfirmationMode()).toBe('always');
+  });
+});
+
+
+// ─── /export: a conversation is private data (4.0 security round, second pass, F4) ────
+
+describe.skipIf(process.platform === 'win32')('/export', () => {
+  let savedUmask: number;
+  beforeEach(() => { savedUmask = process.umask(0o022); });
+  afterEach(() => { process.umask(savedUmask); vi.useRealTimers(); });
+
+  function exportCtx(format: 'json' | 'md' | 'txt') {
+    const made = makeCtx(projectDir);
+    (made.ctx.app as unknown as { showExport: (cb: (f: string) => void) => void }).showExport = (cb) => cb(format);
+    return made;
+  }
+  const exported = () => readdirSync(projectDir).filter((f) => f.startsWith('codeep-export-'));
+  /** Not vi.waitFor: with the clock frozen it advances it, and the file name is made from the clock. */
+  async function until(done: () => boolean): Promise<void> {
+    for (let i = 0; i < 300 && !done(); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(done()).toBe(true);
+  }
+  const mode = (f: string) => statSync(join(projectDir, f)).mode & 0o777;
+
+  it('writes the file 0600 under umask 022, in every format', async () => {
+    for (const format of ['json', 'md', 'txt'] as const) {
+      const { ctx, notices } = exportCtx(format);
+      await handleCommand('export', [], ctx);
+      await vi.waitFor(() => expect(notices.some((n) => n.startsWith('Exported to '))).toBe(true));
+    }
+    const files = exported();
+    expect(files).toHaveLength(3);
+    for (const f of files) {
+      expect(mode(f)).toBe(0o600);
+      expect(readFileSync(join(projectDir, f), 'utf8')).toContain('hello');
+    }
+  });
+
+  it('tightens an older file of the same name and replaces its content', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-28T10:00:00.000Z'));
+    const name = 'codeep-export-2026-10-28T10-00-00-000Z.json';
+    writeFileSync(join(projectDir, name), 'old export');
+    chmodSync(join(projectDir, name), 0o666);
+
+    const { ctx, notices } = exportCtx('json');
+    await handleCommand('export', [], ctx);
+    await until(() => notices.includes(`Exported to ${name}`));
+    expect(mode(name)).toBe(0o600);
+    expect(readFileSync(join(projectDir, name), 'utf8')).toContain('hello');
+  });
+
+  it('does not write through a symlink at that name', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-28T10:00:00.000Z'));
+    const name = 'codeep-export-2026-10-28T10-00-00-000Z.md';
+    const outside = mkdtempSync(join(tmpdir(), 'codeep-export-outside-'));
+    try {
+      writeFileSync(join(outside, 'victim'), 'KEEP');
+      symlinkSync(join(outside, 'victim'), join(projectDir, name));
+
+      const { ctx, notices } = exportCtx('md');
+      await handleCommand('export', [], ctx);
+      await until(() => notices.some((n) => n.startsWith('Export failed')));
+      expect(readFileSync(join(outside, 'victim'), 'utf8')).toBe('KEEP');
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+});
+
+// ─── /skills create-bundle goes through the checked writers (F5) ─────────────────────────
+
+describe('/skills create-bundle', () => {
+  let outside: string;
+  beforeEach(() => { outside = mkdtempSync(join(tmpdir(), 'codeep-bundle-outside-')); });
+  afterEach(() => rmSync(outside, { recursive: true, force: true }));
+
+  const skillFiles = (root: string): string[] => {
+    const found: string[] = [];
+    const walk = (d: string) => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        if (e.isDirectory()) walk(join(d, e.name));
+        else found.push(join(d, e.name));
+      }
+    };
+    walk(root);
+    return found;
+  };
+
+  it('creates .codeep/skills/<name>/SKILL.md in an ordinary project', async () => {
+    const { ctx, messages } = makeCtx(projectDir);
+    await handleCommand('skills', ['create-bundle', 'my-skill'], ctx);
+    const text = readFileSync(join(projectDir, '.codeep', 'skills', 'my-skill', 'SKILL.md'), 'utf8');
+    expect(text).toContain('name: my-skill');
+    expect(messages.some((m) => m.content.includes('Created skill bundle at `.codeep/skills/my-skill/SKILL.md`'))).toBe(true);
+  });
+
+  it('says a bundle already exists instead of overwriting it', async () => {
+    mkdirSync(join(projectDir, '.codeep', 'skills', 'my-skill'), { recursive: true });
+    writeFileSync(join(projectDir, '.codeep', 'skills', 'my-skill', 'SKILL.md'), 'MINE');
+    const { ctx, notices } = makeCtx(projectDir);
+    await handleCommand('skills', ['create-bundle', 'my-skill'], ctx);
+    expect(notices).toContain('Skill my-skill already exists');
+    expect(readFileSync(join(projectDir, '.codeep', 'skills', 'my-skill', 'SKILL.md'), 'utf8')).toBe('MINE');
+  });
+
+  it('refuses a symlinked .codeep with a message about the symlink, and writes nothing behind it', async () => {
+    symlinkSync(outside, join(projectDir, '.codeep'));
+    const { ctx, notices, messages } = makeCtx(projectDir);
+    await handleCommand('skills', ['create-bundle', 'my-skill'], ctx);
+    expect(notices.some((n) => n.includes('symlink'))).toBe(true);
+    expect(messages).toEqual([]);
+    expect(skillFiles(outside)).toEqual([]);
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  it('refuses a symlinked .codeep/skills', async () => {
+    mkdirSync(join(projectDir, '.codeep'));
+    symlinkSync(outside, join(projectDir, '.codeep', 'skills'));
+    const { ctx, notices } = makeCtx(projectDir);
+    await handleCommand('skills', ['create-bundle', 'my-skill'], ctx);
+    expect(notices.some((n) => n.includes('symlink'))).toBe(true);
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  it('refuses a bundle directory that is itself a symlink to a directory that exists: the link, not "already exists"', async () => {
+    mkdirSync(join(projectDir, '.codeep', 'skills'), { recursive: true });
+    symlinkSync(outside, join(projectDir, '.codeep', 'skills', 'my-skill'));
+    const { ctx, notices } = makeCtx(projectDir);
+    await handleCommand('skills', ['create-bundle', 'my-skill'], ctx);
+    expect(notices.some((n) => n.includes('symlink'))).toBe(true);
+    expect(notices).not.toContain('Skill my-skill already exists');
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  it('keeps its usage line for a bad name', async () => {
+    const { ctx, notices } = makeCtx(projectDir);
+    await handleCommand('skills', ['create-bundle', '../evil'], ctx);
+    expect(notices.some((n) => n.startsWith('Usage: /skills create-bundle'))).toBe(true);
+    expect(existsSync(join(projectDir, '.codeep'))).toBe(false);
   });
 });

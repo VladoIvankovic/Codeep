@@ -11,8 +11,8 @@
  * for /api/tasks and friends.
  */
 
-import { existsSync, readFileSync, rmSync } from 'fs';
-import { isSafeProjectDir, writeProjectFile } from './projectPaths.js';
+import { existsSync, rmSync } from 'fs';
+import { isSafeProjectDir, readProjectFile, writeProjectFile } from './projectPaths.js';
 import { join } from 'path';
 import { homedir } from 'os';
 import { getSyncToken } from '../config/index.js';
@@ -204,8 +204,9 @@ function isBundleSlug(slug: unknown): slug is string {
 export function readRawSkillMd(workspaceRoot: string, slug: string): string | null {
   if (!isBundleSlug(slug)) return null;
   const file = join(workspaceRoot, '.codeep', 'skills', slug, 'SKILL.md');
-  if (!existsSync(file)) return null;
-  try { return readFileSync(file, 'utf-8'); } catch { return null; }
+  // A project file that came with the repo: not through a symlink of any kind.
+  const read = readProjectFile(workspaceRoot, file, { maxBytes: 1024 * 1024 });
+  return read ? read.text : null;
 }
 
 /** Delete the local copy of an installed skill bundle (for /skills uninstall). */

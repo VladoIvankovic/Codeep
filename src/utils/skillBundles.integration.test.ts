@@ -96,8 +96,11 @@ describe('loadSkillBundles', () => {
     vi.mocked(readFileSync).mockClear();
 
     expect(loadSkillBundles(workspaceRoot).map((b) => b.name)).toEqual(['deploy']);
+    // A project's SKILL.md is read through an open descriptor after an lstat
+    // (projectPaths.readProjectFile), never through readFileSync, so a link to a
+    // device or a FIFO is refused before anything is opened.
     const read = vi.mocked(readFileSync).mock.calls.map((c) => String(c[0]));
-    expect(read).toEqual([join(workspaceRoot, '.codeep', 'skills', 'deploy', 'SKILL.md')]);
+    expect(read).toEqual([]);
   });
 
   it('skips bundles with no description (catalog noise guard)', () => {

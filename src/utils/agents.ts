@@ -30,7 +30,7 @@
 import { readFileSync, readdirSync, existsSync, statSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
-import { leadsOutsideProject } from './projectPaths';
+import { listProjectDir, readProjectFile } from './projectPaths';
 
 export type AgentScope = 'builtin' | 'project' | 'global';
 
@@ -173,24 +173,39 @@ const str = (v: string | string[] | undefined): string | undefined => (typeof v 
 
 /** Load custom agents from a `.codeep/agents/` directory. */
 function loadFromDir(dir: string, scope: AgentScope, projectRoot?: string): AgentDef[] {
-  if (!existsSync(dir)) return [];
   const out: AgentDef[] = [];
   let entries: string[];
-  try { entries = readdirSync(dir); } catch { return []; }
+  if (projectRoot) {
+    // A project's directory comes with the repo: [] when it is, or lies under,
+    // a symlink (.codeep itself, .codeep/agents).
+    entries = listProjectDir(projectRoot, dir);
+  } else {
+    if (!existsSync(dir)) return [];
+    try { entries = readdirSync(dir); } catch { return []; }
+  }
   for (const entry of entries) {
     if (!entry.endsWith('.md')) continue;
     const slug = entry.slice(0, -3).toLowerCase();
     if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) continue;
     try {
       const file = join(dir, entry);
-      // A project's files come with the repo: a link out of it would put an
-      // arbitrary file of the user's (credentials, history) into the prompt.
-      if (projectRoot && leadsOutsideProject(file, projectRoot)) continue;
-      // statSync follows symlinks: a committed link to /dev/zero or a FIFO
-      // never comes back from readFileSync, so check kind and size first.
-      const stat = statSync(file);
-      if (!stat.isFile() || stat.size > MAX_AGENT_FILE_BYTES) continue;
-      const parsed = parseAgentFile(readFileSync(file, 'utf8'));
+      let raw: string;
+      if (projectRoot) {
+        // A project's files come with the repo: a symlink — out of it or into
+        // another file of it — would put a file the author never wrote as an
+        // agent into the prompt. The one reader refuses links, special files
+        // and anything over the size limit.
+        const read = readProjectFile(projectRoot, file, { maxBytes: MAX_AGENT_FILE_BYTES });
+        if (!read) continue;
+        raw = read.text;
+      } else {
+        // statSync follows symlinks: a link to /dev/zero or a FIFO never comes
+        // back from readFileSync, so check kind and size first.
+        const stat = statSync(file);
+        if (!stat.isFile() || stat.size > MAX_AGENT_FILE_BYTES) continue;
+        raw = readFileSync(file, 'utf8');
+      }
+      const parsed = parseAgentFile(raw);
       if (!parsed) continue;
       const { meta, body } = parsed;
       const displayName = str(meta.name) || slug;

@@ -21,7 +21,8 @@
  *     "exclude": ["vendor/**", "dist/**"]
  *   }
  */
-import { existsSync, readFileSync } from 'fs';
+import { existsSync } from 'fs';
+import { readProjectFile } from './projectPaths';
 import { join } from 'path';
 import yaml from 'js-yaml';
 import type { RuleDef, ReviewCategory, ReviewIssue } from './codeReview';
@@ -75,7 +76,10 @@ export function loadReviewConfig(projectRoot: string): ReviewConfig | null {
     const fp = join(projectRoot, candidate);
     if (existsSync(fp)) {
       chosen = candidate;
-      try { text = readFileSync(fp, 'utf-8'); } catch { return null; }
+      // Rules arrive with the repo: a symlink (out of it or into it) is not read.
+      const read = readProjectFile(projectRoot, fp);
+      if (!read) return null;
+      text = read.text;
       break;
     }
   }

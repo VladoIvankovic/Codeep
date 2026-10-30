@@ -2,8 +2,9 @@
  * Task Planning - breaks down complex tasks into subtasks
  */
 
-import { config, getApiKey, Message, resolveBaseUrl } from '../config/index';
-import { getProviderAuthHeader, isNoApiKeyProvider, requiresDefaultTemperature, modelRejectsSamplingParams, minResponseTokensFor } from '../config/providers';
+import { config, Message, resolveBaseUrl } from '../config/index';
+import { snapshotRequestTarget, type RequestTarget } from '../api/requestTarget';
+import { requiresDefaultTemperature, modelRejectsSamplingParams, minResponseTokensFor } from '../config/providers';
 import { anthropicText } from '../api/anthropicContent';
 
 export interface SubTask {
@@ -24,6 +25,8 @@ export interface TaskPlannerRuntime {
   providerId?: string;
   model?: string;
   protocol?: 'openai' | 'anthropic';
+  /** The run's request target, resolved once when the run began (api/requestTarget.ts). */
+  target?: RequestTarget;
 }
 
 /**
@@ -64,19 +67,22 @@ User Request: ${userPrompt}
 Break this down into subtasks. Each task = one file or one logical unit. Respond with JSON only.`;
 
   try {
-    const protocol = runtime.protocol ?? config.get('protocol') as 'openai' | 'anthropic';
-    const provider = runtime.providerId ?? config.get('provider');
+    // One snapshot for the request: the run's, or one taken here and now.
+    const protocol = runtime.target?.protocol ?? runtime.protocol ?? config.get('protocol') as 'openai' | 'anthropic';
+    const provider = runtime.target?.providerId ?? runtime.providerId ?? config.get('provider');
     const model = runtime.model ?? config.get('model');
-    const apiKey = getApiKey(provider) || (isNoApiKeyProvider(provider) ? 'ollama' : '');
+    let target = runtime.target;
+    if (!target) {
+      const resolved = resolveBaseUrl(provider, protocol);
+      if (!resolved) {
+        throw new Error(`No API base URL configured for ${provider}`);
+      }
+      target = snapshotRequestTarget(provider, protocol, resolved);
+    }
+    const { apiKey, baseUrl, authHeader: authHeaderType } = target;
     if (!apiKey) {
       throw new Error('No API key configured');
     }
-
-    const baseUrl = resolveBaseUrl(provider, protocol);
-    if (!baseUrl) {
-      throw new Error(`No API base URL configured for ${provider}`);
-    }
-    const authHeaderType = getProviderAuthHeader(provider, protocol);
 
     const messages: Message[] = [
       { role: 'user', content: systemPrompt }

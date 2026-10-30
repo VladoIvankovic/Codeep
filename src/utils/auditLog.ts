@@ -17,15 +17,18 @@
  * PRIVACY: entries carry command lines, file paths and MCP tool arguments, not
  * file contents. A command or an argument can still contain a secret someone
  * typed into it, exactly as shell history can — treat the directory like shell
- * history, not like source.
+ * history, not like source. The prompt the user typed is NOT recorded (since
+ * 4.0): a prompt is free text, it is where passwords and customer data get
+ * pasted, and the audit directory is the one most likely to be copied,
+ * backed up or committed. The directory is 0700 and the files 0600, so other
+ * accounts on the machine cannot read it either.
  *
  * It sits under `.codeep/`, which most projects already ignore, but Codeep does
  * not edit anyone's `.gitignore` and this module must not claim otherwise. If a
  * project tracks `.codeep/`, the audit log will be committed with it.
  */
 
-import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
-import { appendProjectFile } from './projectPaths.js';
+import { appendProjectFile, listProjectDir, readProjectFile } from './projectPaths.js';
 import { join } from 'path';
 import { randomBytes } from 'crypto';
 import { config } from '../config/index.js';
@@ -49,6 +52,12 @@ export interface AuditEvent {
   /** Run markers only: the active custom bot and what it was granted. */
   agent?: string;
   capabilities?: string[];
+  /**
+   * LEGACY, read-only. Before 4.0 a run marker carried the first 400
+   * characters of the prompt. Nothing writes it any more (recordAuditEvent
+   * drops it whatever the caller passes), but old lines that have it still
+   * read back and print as they did.
+   */
   prompt?: string;
 }
 
@@ -155,7 +164,6 @@ export function describeAuditTarget(call: { tool: string; parameters: Record<str
 
 const MAX_TARGET = 300;
 const MAX_DETAIL = 200;
-const MAX_PROMPT = 400;
 
 function auditDir(projectRoot: string): string {
   return join(projectRoot, '.codeep', 'audit');
@@ -188,18 +196,21 @@ export function isAuditEnabled(): boolean {
 export function recordAuditEvent(projectRoot: string, event: AuditEvent): void {
   if (!isAuditEnabled()) return;
   try {
+    // The prompt is never written, whatever the caller put on the event
+    // (the spread would otherwise carry it straight to disk).
+    const { prompt: _neverWritten, ...rest } = event;
     const line: AuditEvent = {
-      ...event,
+      ...rest,
       target: clip(event.target, MAX_TARGET),
       detail: clip(event.detail, MAX_DETAIL),
-      prompt: clip(event.prompt, MAX_PROMPT),
     };
     // Drop undefined keys so a line stays small and diffs stay readable.
     const compact = Object.fromEntries(
       Object.entries(line).filter(([, v]) => v !== undefined),
     );
     // .codeep/ can come with a cloned repo: never append through a symlink.
-    appendProjectFile(projectRoot, auditFile(projectRoot), JSON.stringify(compact) + '\n');
+    // Private: the file is 0600 and .codeep/audit 0700.
+    appendProjectFile(projectRoot, auditFile(projectRoot), JSON.stringify(compact) + '\n', 'private');
   } catch {
     /* an unwritable (or symlinked) audit log must never fail the run */
   }
@@ -207,17 +218,17 @@ export function recordAuditEvent(projectRoot: string, event: AuditEvent): void {
 
 /** Open a run and return its id. Records the agent and the capabilities it was
  *  granted, so a later reader can tell what the boundary *was* at the time —
- *  a bot edited afterwards must not rewrite the history of what it could do. */
+ *  a bot edited afterwards must not rewrite the history of what it could do.
+ *  Not the prompt: see PRIVACY above. */
 export function beginAuditRun(
   projectRoot: string,
-  opts: { prompt: string; agent?: string; capabilities?: string[] },
+  opts: { agent?: string; capabilities?: string[] } = {},
 ): string {
   const run = randomBytes(6).toString('hex');
   recordAuditEvent(projectRoot, {
     ts: Date.now(),
     run,
     action: 'run-start',
-    prompt: opts.prompt,
     agent: opts.agent,
     capabilities: opts.capabilities,
   });
@@ -238,6 +249,7 @@ export interface AuditRun {
   run: string;
   startedAt: number;
   endedAt?: number;
+  /** Only on runs recorded before 4.0, which wrote it; see AuditEvent.prompt. */
   prompt?: string;
   agent?: string;
   capabilities?: string[];
@@ -255,11 +267,14 @@ export interface AuditRun {
  */
 export function readAuditRuns(projectRoot: string, limit = 20): AuditRun[] {
   const dir = auditDir(projectRoot);
-  if (!existsSync(dir)) return [];
 
+  // The record sits under .codeep/, which can come with a cloned repo: read it
+  // like any such file (projectPaths.readProjectFile) — a symlinked audit
+  // directory or log file is not followed, so `/audit` cannot be made to show
+  // lines of a file the project merely points at.
   let files: string[];
   try {
-    files = readdirSync(dir)
+    files = listProjectDir(projectRoot, dir)
       .filter(f => f.endsWith('.jsonl'))
       .sort()
       .reverse();
@@ -271,9 +286,10 @@ export function readAuditRuns(projectRoot: string, limit = 20): AuditRun[] {
   for (const file of files) {
     let raw: string;
     try {
-      const path = join(dir, file);
-      if (statSync(path).size > 8 * 1024 * 1024) continue; // skip an absurd file
-      raw = readFileSync(path, 'utf8');
+      // Skips a symlink, a special file, and an absurd one (over 8 MB) alike.
+      const read = readProjectFile(projectRoot, join(dir, file), { maxBytes: 8 * 1024 * 1024 });
+      if (!read) continue;
+      raw = read.text;
     } catch { continue; }
 
     for (const line of raw.split('\n')) {

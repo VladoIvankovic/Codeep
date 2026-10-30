@@ -698,3 +698,59 @@ describe('gatherSmartContext', () => {
     });
   });
 });
+
+// ===========================================================================
+// The fixed-name files that are links (4.0 security round, second pass, F1)
+// ===========================================================================
+describe('gatherSmartContext and the fixed-name files that come with the repository', () => {
+  // tsconfig.json, package.json, the type-definition files ... are picked up on
+  // every run, whatever the prompt says, and go into the system prompt unseen.
+  // A link among them is not "there" — not to a file outside the project (the
+  // readContextFile check already refused that) and not to a file inside it
+  // either: `tsconfig.json -> config/local.settings.json` is a file the user
+  // kept out of git, and its name is not one the secrets check knows.
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'codeep-smartctx-links-'));
+    clearImportResolutionCache();
+    mkdirSync(join(root, 'config'));
+    writeFileSync(join(root, 'config', 'local.settings.json'), '{"note":"LOCAL_SETTINGS_TEXT"}');
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  const hello = () => gatherSmartContext(null, { root } as ProjectContext, 'hello there');
+  const names = (res: SmartContextResult) => res.files.map((f) => f.relativePath);
+
+  const CONFIG_FILES = ['tsconfig.json', 'package.json', '.env.example', 'composer.json', 'Cargo.toml', 'go.mod', 'requirements.txt', 'pyproject.toml'];
+  for (const name of CONFIG_FILES) {
+    it(`${name}: a regular file is inlined, a link to a file inside the project is not`, () => {
+      writeFileSync(join(root, name), 'REGULAR_CONFIG_TEXT');
+      let res = hello();
+      expect(names(res)).toContain(name);
+      expect(formatSmartContext(res)).toContain('REGULAR_CONFIG_TEXT');
+
+      rmSync(join(root, name));
+      symlinkSync(join('config', 'local.settings.json'), join(root, name));
+      res = hello();
+      expect(names(res)).not.toContain(name);
+      expect(formatSmartContext(res)).not.toContain('LOCAL_SETTINGS_TEXT');
+    });
+  }
+
+  const TYPE_FILES = ['src/types/index.ts', 'src/types.ts', 'types/index.ts', 'types.ts', 'src/@types/index.d.ts', 'src/interfaces/index.ts'];
+  for (const name of TYPE_FILES) {
+    it(`${name}: a regular file is inlined, a link to a file inside the project is not`, () => {
+      mkdirSync(join(root, name, '..'), { recursive: true });
+      writeFileSync(join(root, name), 'export type REGULAR_TYPE = 1;');
+      let res = hello();
+      expect(names(res)).toContain(name);
+      expect(formatSmartContext(res)).toContain('REGULAR_TYPE');
+
+      rmSync(join(root, name));
+      symlinkSync(join(root, 'config', 'local.settings.json'), join(root, name));
+      res = hello();
+      expect(names(res)).not.toContain(name);
+      expect(formatSmartContext(res)).not.toContain('LOCAL_SETTINGS_TEXT');
+    });
+  }
+});

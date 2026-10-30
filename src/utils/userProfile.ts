@@ -23,10 +23,11 @@
  * concept, different storage, different command (`/me` vs the saved provider profiles).
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, statSync, openSync, readSync, closeSync } from 'fs';
-import { join, dirname } from 'path';
+import { readFileSync, existsSync, rmSync, statSync, openSync, readSync, closeSync } from 'fs';
+import { join } from 'path';
 import { StringDecoder } from 'string_decoder';
-import { isSafeProjectWriteTarget, leadsOutsideProject, writeProjectFile } from './projectPaths.js';
+import { isSafeProjectWriteTarget, readProjectFile, writeProjectFile } from './projectPaths.js';
+import { writeHomePrivateFile } from './privateFiles.js';
 import { homedir } from 'os';
 import { config } from '../config/index.js';
 
@@ -66,14 +67,19 @@ export type LearnScope = 'global' | 'project';
 /**
  * Read + trim a profile file, capped. Returns '' when missing/empty/broken.
  * A project's profile files can come with a cloned repo, so for those
- * (`projectRoot` given) a link out of the project is not followed — the
- * profile rides every system prompt — and only a regular file is read, so a
- * link to /dev/zero cannot hang the run.
+ * (`projectRoot` given) they go through the one reader for repo-controlled
+ * files (projectPaths.readProjectFile): a symlink — to somewhere outside the
+ * project or inside it — is not followed, a link to /dev/zero cannot hang the
+ * run, and the profile rides every system prompt only as a regular file. The
+ * global profile is the user's own and is read as it always was.
  */
 function readProfile(path: string, projectRoot?: string): string {
   try {
+    if (projectRoot) {
+      const file = readProjectFile(projectRoot, path, { maxBytes: MAX_PROFILE_BYTES, truncate: true });
+      return file ? file.text.trim() : '';
+    }
     if (!existsSync(path)) return '';
-    if (projectRoot && leadsOutsideProject(path, projectRoot)) return '';
     const stat = statSync(path, { throwIfNoEntry: false });
     if (stat && !stat.isFile()) return '';
     if (!stat || stat.size <= MAX_PROFILE_BYTES) {
@@ -212,10 +218,10 @@ export function scaffoldProfile(
   if (existsSync(path)) return { path, created: false };
   try {
     if (scope === 'project' && workspaceRoot) {
-      writeProjectFile(workspaceRoot, path, PROJECT_TEMPLATE);
+      // A profile is about the person: owner-only, even inside a project.
+      writeProjectFile(workspaceRoot, path, PROJECT_TEMPLATE, 'private');
     } else {
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, GLOBAL_TEMPLATE, 'utf-8');
+      writeHomePrivateFile(path, GLOBAL_TEMPLATE);
     }
     return { path, created: true };
   } catch {
@@ -353,10 +359,9 @@ export async function updateLearnedProfile(
     const content = `# ${heading}\n\n<!-- Auto-observed from your Codeep sessions. Edit freely, clear with \`/me forget\`, or turn off with \`/me learn off\`. -->\n\n${facts}\n`;
     if (projectRoot) {
       // Never through a symlinked .codeep/ that came with the repo.
-      writeProjectFile(projectRoot, targetPath, content);
+      writeProjectFile(projectRoot, targetPath, content, 'private');
     } else {
-      mkdirSync(dirname(targetPath), { recursive: true });
-      writeFileSync(targetPath, content, 'utf-8');
+      writeHomePrivateFile(targetPath, content);
     }
     return { updated: true, facts };
   } catch {

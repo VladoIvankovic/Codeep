@@ -38,9 +38,9 @@
  */
 
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'fs';
-import { dirname, isAbsolute, join, relative, sep } from 'path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { homedir } from 'os';
-import { leadsOutsideProject } from './projectPaths';
+import { listProjectDir, readProjectFile } from './projectPaths';
 
 export interface SkillBundleMeta {
   /** Slug — defaults to the directory name if frontmatter `name` is missing. */
@@ -212,36 +212,48 @@ function readBlockScalar(
 const MAX_SKILL_FILE_BYTES = 256 * 1024;
 
 function loadFromDir(dir: string, scope: 'project' | 'global', projectRoot?: string): SkillBundle[] {
-  if (!existsSync(dir)) return [];
   let entries: string[];
-  // Sorted, so which of two directories claiming the same `name:` wins does
-  // not depend on the order the filesystem lists them in. Node sorts on
-  // Linux and macOS already; on Windows the listing is the filesystem's own.
-  try { entries = readdirSync(dir).sort(); } catch { return []; }
+  if (projectRoot) {
+    // A project's directory comes with the repo: [] when it is, or lies under,
+    // a symlink (.codeep itself, .codeep/skills). Sorted below as for global.
+    entries = listProjectDir(projectRoot, dir).sort();
+  } else {
+    if (!existsSync(dir)) return [];
+    // Sorted, so which of two directories claiming the same `name:` wins does
+    // not depend on the order the filesystem lists them in. Node sorts on
+    // Linux and macOS already; on Windows the listing is the filesystem's own.
+    try { entries = readdirSync(dir).sort(); } catch { return []; }
+  }
 
   const bundles: SkillBundle[] = [];
   for (const entry of entries) {
     const bundleDir = join(dir, entry);
-    let stat;
-    try { stat = statSync(bundleDir); } catch { continue; }
-    if (!stat.isDirectory()) continue;
     const skillFile = join(bundleDir, 'SKILL.md');
-    if (!existsSync(skillFile)) continue;
-    // A project's bundles come with the repo: a link out of it (the bundle
-    // directory or its SKILL.md) would put a user file into the prompt.
-    if (projectRoot && leadsOutsideProject(skillFile, projectRoot)) continue;
-
-    // Cap at 256 KB — any bigger and the user is shipping something
-    // that doesn't belong in a SKILL.md. Skip silently to avoid OOM
-    // surprises when an agent run loads dozens of bundles. Check before
-    // reading: statSync follows symlinks, and a committed `SKILL.md ->
-    // /dev/zero` (or a FIFO) never comes back from readFileSync.
     let raw: string;
-    try {
-      const fileStat = statSync(skillFile);
-      if (!fileStat.isFile() || fileStat.size > MAX_SKILL_FILE_BYTES) continue;
-      raw = readFileSync(skillFile, 'utf-8');
-    } catch { continue; }
+    if (projectRoot) {
+      // A project's bundles come with the repo: a symlink — a bundle
+      // directory or its SKILL.md, to somewhere outside the project or inside
+      // it — is not read. Not a directory, not a regular file, or over the
+      // cap: skipped silently, like every other broken bundle.
+      const read = readProjectFile(projectRoot, skillFile, { maxBytes: MAX_SKILL_FILE_BYTES });
+      if (!read) continue;
+      raw = read.text;
+    } else {
+      let stat;
+      try { stat = statSync(bundleDir); } catch { continue; }
+      if (!stat.isDirectory()) continue;
+      if (!existsSync(skillFile)) continue;
+      // Cap at 256 KB — any bigger and the user is shipping something
+      // that doesn't belong in a SKILL.md. Skip silently to avoid OOM
+      // surprises when an agent run loads dozens of bundles. Check before
+      // reading: statSync follows symlinks, and a `SKILL.md -> /dev/zero`
+      // (or a FIFO) never comes back from readFileSync.
+      try {
+        const fileStat = statSync(skillFile);
+        if (!fileStat.isFile() || fileStat.size > MAX_SKILL_FILE_BYTES) continue;
+        raw = readFileSync(skillFile, 'utf-8');
+      } catch { continue; }
+    }
 
     const { meta, body } = parseFrontmatter(raw);
     const name = oneLine(meta.name) || entry;
@@ -327,6 +339,16 @@ export function readSkillFile(bundle: SkillBundle, file: string): { content: str
   const segments = file.split(/[\\/]+/).filter(Boolean);
   if (segments.length === 0 || isAbsolute(file) || segments.includes('..')) {
     return { error: `"${file}" is not a path inside the skill's directory. Give it relative to that directory, e.g. "guide.md".` };
+  }
+  if (bundle.scope === 'project') {
+    // A project bundle's files come with the repo: no symlinks, inside the
+    // bundle or out. `<root>/.codeep/skills/<name>` is where loadFromDir finds
+    // every project bundle, so the project root is three levels up.
+    const root = resolve(bundle.source, '..', '..', '..');
+    const full = join(bundle.source, ...segments);
+    const read = readProjectFile(root, full, { maxBytes: MAX_SKILL_FILE_BYTES });
+    if (read) return { content: read.text };
+    return { error: `"${file}" was not found in the skill's directory (${bundle.source}), is not a plain file (a symlink is not read), or is larger than ${MAX_SKILL_FILE_BYTES / 1024} KB.` };
   }
   let target: string;
   try {

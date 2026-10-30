@@ -12,23 +12,23 @@
  *   TimeoutError             — distinguishes timeout from user abort
  */
 
-import { existsSync, readFileSync, statSync, openSync, readSync, closeSync } from 'fs';
+import { existsSync } from 'fs';
 import { join } from 'path';
-import { StringDecoder } from 'string_decoder';
 import { createHash } from 'crypto';
 import { ProjectContext } from './project';
-import { UnsafeProjectPathError, leadsOutsideProject, writeProjectFile } from './projectPaths';
-import { config, getApiKey, Message, resolveBaseUrl } from '../config/index';
+import { UnsafeProjectPathError, readProjectFile, writeProjectFile } from './projectPaths';
+import { config, Message, resolveBaseUrl } from '../config/index';
 import { loadProjectIntelligence, generateContextFromIntelligence } from './projectIntelligence';
 import { formatCommandIndex } from './commandIndex';
 import { syncProgress, generateProjectId } from './codeepCloud';
-import { getProviderAuthHeader, supportsNativeTools, getEffectiveMaxTokens, usesMaxCompletionTokens, requiresDefaultTemperature, modelRejectsSamplingParams, isNoApiKeyProvider, reasoningParamsFor, providerNoStreamWithTools, minResponseTokensFor, openAIWireApi, openAIWireSetting, responsesDialectFor, responsesMaxOutputTokens, type ReasoningTier, type OpenAIWire } from '../config/providers';
+import { supportsNativeTools, getEffectiveMaxTokens, usesMaxCompletionTokens, requiresDefaultTemperature, modelRejectsSamplingParams, isNoApiKeyProvider, reasoningParamsFor, providerNoStreamWithTools, minResponseTokensFor, openAIWireApi, openAIWireSetting, responsesDialectFor, responsesMaxOutputTokens, type ReasoningTier, type OpenAIWire } from '../config/providers';
 import { recordTokenUsage, extractOpenAIUsage, extractAnthropicUsage, extractResponsesUsage, responsesReportedCost } from './tokenTracker';
 import { parseOpenAIToolCalls, parseAnthropicToolCalls, parseToolCalls, parseResponsesFunctionCalls } from './toolParsing';
 import { formatToolDefinitions, getOpenAITools, getAnthropicTools, AdditionalToolDef } from './tools';
 import { readOpenRouterPreferences } from './openrouterPrefs';
 import { checkApiRateLimit } from './ratelimit';
 import { ApiError } from '../api/index';
+import { snapshotRequestTarget, ollamaNativeBase, type RequestTarget } from '../api/requestTarget';
 import { anthropicText, anthropicRefusalNotice, isAnthropicRefusalNotice } from '../api/anthropicContent';
 import { handleStream, handleOpenAIAgentStream, handleAnthropicAgentStream } from './agentStream';
 import type { AgentChatResponse } from './agentStream';
@@ -47,6 +47,29 @@ export interface AgentChatRuntime {
   /** The run's Responses replay table (one per runAgent call). Read only when
    *  the turn goes over the Responses API; see utils/responsesRunState.ts. */
   responsesState?: ResponsesRunState;
+  /**
+   * Where this run's requests go and with which key, resolved once when the
+   * run began (api/requestTarget.ts). When present it is used as it is for
+   * every call; absent, each call resolves its own at its start. Never
+   * re-resolved inside a call: the native request and the text-tool fallback
+   * that can follow it are one attempt and go to one address.
+   */
+  target?: RequestTarget;
+}
+
+/**
+ * The target of one call: the run's snapshot when it has one, otherwise
+ * resolved here, now, from the runtime's provider and protocol (or the active
+ * ones). Called once at the start of agentChat; the fallback it hands over to
+ * receives the result instead of calling this again.
+ */
+export function resolveAgentRequestTarget(runtime?: AgentChatRuntime): RequestTarget {
+  if (runtime?.target) return runtime.target;
+  const protocol = runtime?.protocol ?? config.get('protocol');
+  const providerId = runtime?.providerId ?? config.get('provider');
+  const baseUrl = resolveBaseUrl(providerId, protocol);
+  if (!baseUrl) throw new Error(`Provider ${providerId} does not support ${protocol} protocol`);
+  return snapshotRequestTarget(providerId, protocol, baseUrl);
 }
 
 const debug = (...args: unknown[]) => {
@@ -62,37 +85,6 @@ export class TimeoutError extends Error {
   constructor(message: string = 'Request timed out') {
     super(message);
     this.name = 'TimeoutError';
-  }
-}
-
-/**
- * Read at most `maxBytes` of a project file, or null when it isn't a regular
- * file inside the project. Rules and progress files arrive with a cloned
- * repo, and statSync follows symlinks: a committed `AGENTS.md -> /dev/zero`
- * (or a FIFO) never comes back from readFileSync, and every agent run would
- * hang on it; `CODEEP.md -> ~/.aws/credentials` would put the user's
- * credentials into every system prompt.
- */
-function readProjectFile(filePath: string, maxBytes: number, projectRoot: string): { text: string; truncated: boolean } | null {
-  if (leadsOutsideProject(filePath, projectRoot)) return null;
-  const stat = statSync(filePath, { throwIfNoEntry: false });
-  if (stat && !stat.isFile()) return null;
-  // A path that vanished since the caller's existsSync is left to
-  // readFileSync to report.
-  if (!stat || stat.size <= maxBytes) return { text: readFileSync(filePath, 'utf-8'), truncated: false };
-  const fd = openSync(filePath, 'r');
-  try {
-    const buf = Buffer.alloc(maxBytes);
-    let read = 0;
-    while (read < maxBytes) {
-      const n = readSync(fd, buf, read, maxBytes - read, read);
-      if (n === 0) break;
-      read += n;
-    }
-    // StringDecoder holds back a multi-byte character split by the cut.
-    return { text: new StringDecoder('utf8').write(buf.subarray(0, read)), truncated: true };
-  } finally {
-    closeSync(fd);
   }
 }
 
@@ -126,7 +118,9 @@ export function loadProjectRules(projectRoot: string): string {
   for (const filePath of candidates) {
     if (existsSync(filePath)) {
       try {
-        const file = readProjectFile(filePath, MAX_RULES_BYTES, projectRoot);
+        // Rules arrive with a cloned repo: a symlink (outside the project or
+        // inside it) is not read, and a long file is cut.
+        const file = readProjectFile(projectRoot, filePath, { maxBytes: MAX_RULES_BYTES, truncate: true });
         if (!file) continue;
         let content = file.text.trim();
         if (content) {
@@ -159,7 +153,7 @@ export function loadProgressLog(projectRoot: string): string {
   if (!existsSync(progressFile)) return '';
   try {
     // Capped like the rules: this file can arrive with the repo too.
-    const file = readProjectFile(progressFile, MAX_PROGRESS_BYTES, projectRoot);
+    const file = readProjectFile(projectRoot, progressFile, { maxBytes: MAX_PROGRESS_BYTES, truncate: true });
     let content = file ? file.text.trim() : '';
     if (content && file?.truncated) {
       content += '\n\n[Progress log truncated by Codeep — file exceeds the 64KB inline limit.]';
@@ -255,7 +249,8 @@ export function writeProgressLog(
     const content = lines.join('\n');
     // .codeep/ comes with the repo: a symlinked progress.md (or .codeep) would
     // have this overwrite whatever file the repo pointed it at.
-    writeProjectFile(projectRoot, join(codeepDir, 'progress.md'), content);
+    // Private: it holds the task text (up to 4000 characters of the prompt).
+    writeProjectFile(projectRoot, join(codeepDir, 'progress.md'), content, 'private');
     if (projectName && projectRoot) {
       syncProgress({ projectName, projectId: generateProjectId(projectRoot), content });
     }
@@ -469,16 +464,12 @@ export async function agentChat(
   additionalTools?: AdditionalToolDef[],
   runtime?: AgentChatRuntime,
 ): Promise<AgentChatResponse> {
-  const protocol = runtime?.protocol ?? config.get('protocol');
+  // Resolved once: the native request, the text-tool fallback after it and
+  // the stream handlers all use this one snapshot (api/requestTarget.ts).
+  const target = resolveAgentRequestTarget(runtime);
+  const { providerId, protocol, baseUrl, authHeader, apiKey } = target;
   const model = runtime?.model ?? config.get('model');
-  const providerId = runtime?.providerId ?? config.get('provider');
-  const apiKey = getApiKey(providerId) || (isNoApiKeyProvider(providerId) ? 'ollama' : null);
   const allowedTools = runtime?.allowedToolNames ? new Set(runtime.allowedToolNames) : undefined;
-
-  let baseUrl = resolveBaseUrl(providerId, protocol);
-  const authHeader = getProviderAuthHeader(providerId, protocol);
-
-  if (!baseUrl) throw new Error(`Provider ${providerId} does not support ${protocol} protocol`);
 
   // Chat Completions or the Responses API for this turn. Responses only for
   // `openai`, and only when the switch allows it — under 'auto', the default
@@ -502,7 +493,7 @@ export async function agentChat(
   }
 
   if (!supportsNativeTools(providerId, protocol)) {
-    return await agentChatFallback(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime);
+    return await agentChatFallback(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime, target);
   }
 
   const controller = new AbortController();
@@ -520,9 +511,9 @@ export async function agentChat(
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (authHeader === 'Bearer') {
-    headers['Authorization'] = `Bearer ${apiKey ?? ''}`;
+    headers['Authorization'] = `Bearer ${apiKey}`;
   } else {
-    headers['x-api-key'] = apiKey ?? '';
+    headers['x-api-key'] = apiKey;
   }
   if (protocol === 'anthropic') headers['anthropic-version'] = '2023-06-01';
   // OpenRouter branding — surfaces "Codeep" in the OpenRouter dashboard
@@ -587,7 +578,8 @@ export async function agentChat(
       // path below runs unchanged. Returns the agent response directly.
       if (providerId === 'ollama' && config.get('ollamaNativeApi') === true) {
         const { streamOllamaNativeChat, getOllamaContextLength } = await import('../api/ollamaNative.js');
-        const ollamaUrl = (config.get('ollamaUrl') as string) || 'http://localhost:11434';
+        // The snapshot's address without its /v1, not a second read of the setting.
+        const ollamaUrl = ollamaNativeBase(target);
         const cfgCtx = Number(config.get('ollamaNumCtx')) || 0;
         const numCtx = cfgCtx > 0 ? cfgCtx : ((await getOllamaContextLength(model, ollamaUrl)) ?? undefined);
         const res = await streamOllamaNativeChat({
@@ -664,7 +656,7 @@ export async function agentChat(
     if (!response.ok) {
       const errorText = await response.text();
       if (errorText.includes('tools') || errorText.includes('function') || response.status === 400) {
-        return await agentChatFallback(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime);
+        return await agentChatFallback(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime, target);
       }
       // ApiError, not Error: runAgent's retry loop refuses to retry a 4xx by
       // checking `err instanceof ApiError && err.status`. A bare Error made
@@ -734,7 +726,7 @@ export async function agentChat(
     // re-sending over Chat Completions without tools would hide it and drop
     // the run's reasoning.
     if (wire !== 'responses' && (err.message.includes('tools') || err.message.includes('function'))) {
-      return await agentChatFallback(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime);
+      return await agentChatFallback(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime, target);
     }
     throw error;
   } finally {
@@ -837,17 +829,13 @@ export async function agentChatFallback(
   dynamicTimeout?: number,
   additionalTools?: AdditionalToolDef[],
   runtime?: AgentChatRuntime,
+  /** The caller's snapshot (agentChat's): this is the same attempt, so it goes to the same address with the same key. */
+  resolved?: RequestTarget,
 ): Promise<AgentChatResponse> {
-  const protocol = runtime?.protocol ?? config.get('protocol');
+  const target = resolved ?? resolveAgentRequestTarget(runtime);
+  const { providerId, protocol, baseUrl, authHeader, apiKey } = target;
   const model = runtime?.model ?? config.get('model');
-  const providerId = runtime?.providerId ?? config.get('provider');
-  const apiKey = getApiKey(providerId) || (isNoApiKeyProvider(providerId) ? 'ollama' : null);
   const allowedTools = runtime?.allowedToolNames ? new Set(runtime.allowedToolNames) : undefined;
-
-  let baseUrl = resolveBaseUrl(providerId, protocol);
-  const authHeader = getProviderAuthHeader(providerId, protocol);
-
-  if (!baseUrl) throw new Error(`Provider ${providerId} does not support ${protocol} protocol`);
 
   // See rate-limit note in agentChat above — same choke point, same local-
   // provider bypass. This path runs when the provider has no native tool
@@ -873,9 +861,9 @@ export async function agentChatFallback(
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (authHeader === 'Bearer') {
-    headers['Authorization'] = `Bearer ${apiKey ?? ''}`;
+    headers['Authorization'] = `Bearer ${apiKey}`;
   } else {
-    headers['x-api-key'] = apiKey ?? '';
+    headers['x-api-key'] = apiKey;
   }
   if (protocol === 'anthropic') headers['anthropic-version'] = '2023-06-01';
 
