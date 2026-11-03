@@ -16,6 +16,25 @@
  *     the file when its content changes, and an old 0644 file whose content
  *     is current would otherwise stay as it is for ever.
  *
+ * What this does NOT promise: the 0600 is requested, not checked. `protect()`
+ * below ignores what `tightenPrivate` returns, and that returns false — and says
+ * nothing — for a directory or file that is not ours, on a filesystem without
+ * modes, and on Windows (it is also false for an entry that is already private,
+ * so the result alone could not tell the two apart); the failure is SILENT. A
+ * plaintext key fallback file can therefore be left at whatever mode it already
+ * has. Step 3.4 (API keys in this file when there is no keychain) must not
+ * assume 0600: check the mode, or tell the user.
+ *
+ * Where the file lies matters for steps 3.3 and 3.4. In the `<cwd>/.codeep`
+ * fallback (the third branch of `openConfigStore`) the configuration file lies
+ * INSIDE a project, and a clone can contain a regular `.codeep/config.json`
+ * that is then the live configuration. So 3.3 and 3.4 must not honour ANY
+ * value from a configuration file that lies inside a project: providers,
+ * protocol, base URLs, the wire switch, keys, the key index, and the origin
+ * approvals of SCHEMA 16.3 (snapshots/v4/phase3/SCHEMA.md). Those approvals must
+ * live where a clone cannot write, i.e. the standard directory only. The
+ * cleanest fix is to delete that fallback.
+ *
  * Opening is separated from the `config` singleton in config/index.ts so each
  * of the four branches below can be exercised with a directory of its own.
  */
@@ -99,7 +118,8 @@ export function fallbackConfigDir(cwd?: string, uid: number | null = typeof proc
 /**
  * Open the store: the override directory, else the standard one, else
  * `<cwd>/.codeep`, else the standard one again whether or not it is writable.
- * The directory is private and the file is 0600 on all four.
+ * The directory is asked to be private and the file 0600 on all four; whether
+ * that took is not checked (see the note at the top of this file).
  */
 export function openConfigStore<T extends Record<string, any>>(defaults: T, locations: ConfigLocations = {}): Conf<T> {
   const open = (dir: string | undefined): Conf<T> => {

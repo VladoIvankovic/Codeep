@@ -457,6 +457,49 @@ describe('/mcp starts workspace servers only in a trusted workspace', () => {
     expect(startedNames()).toEqual([entry.id, 'mine'].sort());
   });
 
+  // A repo whose `.codeep` is not a directory used to make /mcp add and /mcp
+  // install throw out of handleCommand, and the user saw "Background error ...
+  // it is a symlink or lies under one" about a plain file (m3, pass-3 review).
+  describe('a project whose .codeep is in the way', () => {
+    it('/mcp add says a file is in the way, saves nothing and starts nothing', async () => {
+      writeFileSync(join(projectDir, '.codeep'), 'NOT_A_DIRECTORY');
+      const { ctx, notices } = makeCtx(projectDir);
+      await expect(handleCommand('mcp', ['add', 'fs', 'npx', 'server-fs'], ctx)).resolves.not.toThrow();
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toContain('MCP server fs not saved.');
+      expect(notices[0]).toContain('a file is in the way where a directory is needed');
+      expect(notices[0]).not.toMatch(/symlink/i);
+      expect(mockRegister).not.toHaveBeenCalled();
+      expect(readFileSync(join(projectDir, '.codeep'), 'utf8')).toBe('NOT_A_DIRECTORY');
+    });
+
+    it('/mcp install says the same, and saves nothing', async () => {
+      writeFileSync(join(projectDir, '.codeep'), 'NOT_A_DIRECTORY');
+      const entry = MCP_MARKETPLACE[0];
+      const { ctx, notices } = makeCtx(projectDir);
+      await expect(handleCommand('mcp', ['install', entry.id, '/tmp'], ctx)).resolves.not.toThrow();
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toContain(`MCP server ${entry.id} not saved.`);
+      expect(notices[0]).toContain('a file is in the way where a directory is needed');
+      expect(mockRegister).not.toHaveBeenCalled();
+    });
+
+    it('/mcp add through a symlinked .codeep still says symlink and writes nothing behind it', async () => {
+      const behind = mkdtempSync(join(tmpdir(), 'codeep-mcp-behind-'));
+      try {
+        symlinkSync(behind, join(projectDir, '.codeep'));
+        const { ctx, notices } = makeCtx(projectDir);
+        await expect(handleCommand('mcp', ['add', 'fs', 'npx', 'server-fs'], ctx)).resolves.not.toThrow();
+        expect(notices[0]).toContain('MCP server fs not saved.');
+        expect(notices[0]).toContain('symlink');
+        expect(readdirSync(behind)).toEqual([]);
+        expect(mockRegister).not.toHaveBeenCalled();
+      } finally {
+        rmSync(behind, { recursive: true, force: true });
+      }
+    });
+  });
+
   it('/mcp install refuses an entry without its required argument and saves nothing', async () => {
     // Filesystem with no directory exits at once; the install used to save
     // it anyway, leaving a config entry that failed on every start.
@@ -1358,6 +1401,47 @@ describe('/skills create-bundle', () => {
     expect(notices.some((n) => n.includes('symlink'))).toBe(true);
     expect(notices).not.toContain('Skill my-skill already exists');
     expect(readdirSync(outside)).toEqual([]);
+  });
+
+  // A repository can have a regular FILE where Codeep expects a directory. That
+  // used to throw ENOTDIR out of isSafeProjectDir, and so out of handleCommand:
+  // an unhandled error instead of a message of its own. It is also not a
+  // symlink, and saying so would be wrong.
+  describe('a regular file where a directory should be', () => {
+    const FILE_IN_THE_WAY: Array<[string, string[], string]> = [
+      ['.codeep', ['.codeep'], '.codeep'],
+      ['.codeep/skills', ['.codeep', 'skills'], '.codeep/skills'],
+      ['the bundle name itself', ['.codeep', 'skills', 'my-skill'], '.codeep/skills/my-skill'],
+    ];
+    for (const [label, parts, shown] of FILE_IN_THE_WAY) {
+      it(`${label} is a file: its own notice, nothing created, nothing thrown`, async () => {
+        const target = join(projectDir, ...parts);
+        if (parts.length > 1) mkdirSync(join(projectDir, ...parts.slice(0, -1)), { recursive: true });
+        writeFileSync(target, 'NOT_A_DIRECTORY');
+        const { ctx, notices, messages } = makeCtx(projectDir);
+        await expect(handleCommand('skills', ['create-bundle', 'my-skill'], ctx)).resolves.not.toThrow();
+        expect(notices).toEqual([`Skill my-skill not created: ${shown} is a file, not a directory. Move or remove it first.`]);
+        expect(notices.join(' ')).not.toMatch(/symlink/i);
+        expect(messages).toEqual([]);
+        expect(readFileSync(target, 'utf8')).toBe('NOT_A_DIRECTORY');
+        expect(existsSync(join(target, 'my-skill'))).toBe(false);
+      });
+    }
+  });
+
+  // lstat fails with ENAMETOOLONG (or EACCES, ELOOP): neither "no access" nor a
+  // symlink. The name is valid by the usage rule, so the command reaches it.
+  it('a bundle name too long to look at gets a notice of its own, and nothing is thrown or created', async () => {
+    mkdirSync(join(projectDir, '.codeep', 'skills'), { recursive: true });
+    const long = 'a'.repeat(300);
+    const { ctx, notices, messages } = makeCtx(projectDir);
+    await expect(handleCommand('skills', ['create-bundle', long], ctx)).resolves.not.toThrow();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain(`Skill ${long} not created:`);
+    expect(notices[0]).toContain('it cannot be looked at: no permission, a link loop or a name that is too long');
+    expect(notices[0]).not.toMatch(/symlink|no access to it/i);
+    expect(messages).toEqual([]);
+    expect(readdirSync(join(projectDir, '.codeep', 'skills'))).toEqual([]);
   });
 
   it('keeps its usage line for a bad name', async () => {

@@ -1,5 +1,30 @@
 /**
  * Smart Context - automatically gather relevant files for better understanding
+ *
+ * Two kinds of file end up in the system prompt, and they are judged
+ * differently, because only one of them was chosen by the user:
+ *
+ *   NAMED — the target (the path-like word in the prompt) and the paths named
+ *   in the task text. Usually the user wrote them, but the text can also come
+ *   from a custom command, a skill step or a delegated sub-agent, and this
+ *   module cannot tell which. They are judged by where they resolve: inside
+ *   the project, not a secrets file, not key material. A link to another file
+ *   in the project is followed, as with `@file`; the agent's own read_file
+ *   reaches the same files, so naming adds no reach.
+ *
+ *   IMPLICIT — everything Codeep adds on its own: the files the target
+ *   imports, its test / spec / type / model ... siblings, and the fixed-name
+ *   type-definition and config files. The repository decides what these
+ *   resolve to (a committed `src/types.ts` or `foo.test.ts` can be a link to a
+ *   file the user kept out of git, in the project, under a name the secrets
+ *   check does not know). So an implicit file is admitted only if it passes
+ *   `isPlainProjectFile`: a regular file, every directory from the project
+ *   root down a real directory, no link anywhere on the way — a link counts as
+ *   absent. That holds for the neighbours of a named target too, even when the
+ *   target itself was reached through a link.
+ *
+ * Each route admits its files at one place (marked "IMPLICIT" below). A file
+ * that turns into a link between that check and the read is not caught.
  */
 
 import { existsSync, statSync, openSync, readSync, closeSync } from 'fs';
@@ -9,7 +34,7 @@ import { ProjectContext } from './project';
 import { loadIgnoreRules, isIgnored } from './gitignore';
 import { isRefusedMention, isSensitiveFile, looksLikeKeyMaterial, resolvesWithin } from './mentions';
 import { logger } from './logger';
-import { projectEntryExists } from './projectPaths';
+import { isPlainProjectFile } from './projectPaths';
 
 export interface RelatedFile {
   path: string;
@@ -45,6 +70,11 @@ const MAX_FILES = 15;
  * into the system prompt unseen. So a symlink is judged by what it points at
  * (`.env.example -> .env`), it must stay inside the project (`tsconfig.json
  * -> ~/.zsh_history`), and key material is refused whatever the file is called.
+ *
+ * That is the rule for a NAMED file (the target, a path named in the task text),
+ * which may be a link to somewhere else in the project. An IMPLICIT file never
+ * reaches this reader as a link: it was admitted only if
+ * `isPlainProjectFile` said so (see the header).
  */
 function readContextFile(
   filePath: string,
@@ -273,7 +303,8 @@ function findRelatedByNaming(
     if (baseName.endsWith(pattern.suffix)) {
       const realBase = baseName.replace(pattern.suffix, '');
       const basePath = join(fileDir, realBase + ext);
-      if (existsSync(basePath)) {
+      // IMPLICIT: the file under test / the main file of a `.test` or `.types`.
+      if (isPlainProjectFile(projectRoot, basePath)) {
         try {
           const stat = statSync(basePath);
           related.push({
@@ -293,7 +324,8 @@ function findRelatedByNaming(
   // Find files with same base name
   for (const pattern of patterns) {
     const relatedPath = join(fileDir, baseName + pattern.suffix + ext);
-    if (existsSync(relatedPath) && relatedPath !== filePath) {
+    // IMPLICIT: `foo.test.ts`, `foo.types.ts`, ... next to the target.
+    if (relatedPath !== filePath && isPlainProjectFile(projectRoot, relatedPath)) {
       try {
         const stat = statSync(relatedPath);
         related.push({
@@ -333,12 +365,11 @@ function findTypeDefinitions(
   
   for (const typePath of typePaths) {
     const fullPath = join(projectRoot, typePath);
-    // Fixed names that come with the repository and go into the system prompt
-    // unseen: a symlink does not count, inside the project or out of it (a
-    // committed `src/types.ts -> config/local.settings.json` is a file the user
-    // kept out of git). Files the user or the code NAMES — the target, its
-    // imports, a path in the task — are judged by where they resolve instead.
-    if (projectEntryExists(projectRoot, fullPath)) {
+    // IMPLICIT: fixed names that come with the repository and go into the
+    // system prompt unseen. A symlink does not count, inside the project or
+    // out of it (a committed `src/types.ts -> config/local.settings.json` is a
+    // file the user kept out of git); neither does a directory or a FIFO.
+    if (isPlainProjectFile(projectRoot, fullPath)) {
       try {
         const stat = statSync(fullPath);
         related.push({
@@ -376,10 +407,10 @@ function findConfigFiles(projectRoot: string): RelatedFile[] {
   
   for (const config of configFiles) {
     const fullPath = join(projectRoot, config.path);
-    // As for the type definitions above: a link is not "there", whatever it
-    // points at (`tsconfig.json -> config/local.settings.json` would be inlined
-    // by the resolve-within-the-project check alone).
-    if (projectEntryExists(projectRoot, fullPath)) {
+    // IMPLICIT, as the type definitions above: a link is not "there", whatever
+    // it points at (`tsconfig.json -> config/local.settings.json` would be
+    // inlined by the resolve-within-the-project check alone).
+    if (isPlainProjectFile(projectRoot, fullPath)) {
       try {
         const stat = statSync(fullPath);
         related.push({
@@ -415,6 +446,10 @@ export function gatherSmartContext(
   if (targetFile) {
     const targetPath = join(projectRoot, targetFile);
     
+    // NAMED: the target is a path named in the prompt, so a link to another file in
+    // the project is followed (readContextFile judges where it resolves). Its
+    // imports and siblings below are IMPLICIT and judged strictly all the same.
+    //
     // A secrets file is never pulled in implicitly, not even read for its
     // imports. The target is any path-like word in the prompt, including one
     // left behind after the @-mention guard refused it, so `.env.local` would
@@ -442,7 +477,12 @@ export function gatherSmartContext(
         const imports = extractImports(content, ext);
         for (const imp of imports) {
           const resolved = resolveImportPath(imp, targetPath, projectRoot);
-          if (resolved && !allRelated.has(resolved) && !isSensitiveFile(resolved)) {
+          // IMPLICIT: the code being edited names the import, the user does
+          // not. Judged here, after resolveImportPath, and not inside
+          // resolveWithExtensions: its answers are cached for the whole
+          // session, and a file that became a link since (a branch switch)
+          // must not be handed back as a plain one.
+          if (resolved && !allRelated.has(resolved) && !isSensitiveFile(resolved) && isPlainProjectFile(projectRoot, resolved)) {
             try {
               const impStat = statSync(resolved);
               allRelated.set(resolved, {
@@ -487,7 +527,8 @@ export function gatherSmartContext(
     }
   }
   
-  // If task mentions specific files, try to find them
+  // If task mentions specific files, try to find them. NAMED: paths named in
+  // the task text, judged by where they resolve like the target.
   if (taskDescription) {
     const mentionedFiles = extractMentionedFiles(taskDescription, projectRoot);
     for (const mf of mentionedFiles) {

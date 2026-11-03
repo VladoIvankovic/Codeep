@@ -2,8 +2,8 @@
  * Project scanning and file detection utilities
  */
 
-import { existsSync, readFileSync, readdirSync, lstatSync, statSync, writeFileSync, mkdirSync, unlinkSync } from 'fs';
-import { join, basename, extname, relative, resolve, dirname } from 'path';
+import { existsSync, readdirSync, lstatSync } from 'fs';
+import { join, basename, extname, relative } from 'path';
 import { projectEntryExists, readProjectFile as readRepoFile } from './projectPaths';
 
 // Directories to ignore when scanning
@@ -69,12 +69,6 @@ export interface ProjectContext {
   fileCount: number;
   summary: string;
   hasWriteAccess?: boolean;
-}
-
-export interface DetectedFile {
-  path: string;
-  content: string;
-  truncated: boolean;
 }
 
 /**
@@ -263,82 +257,6 @@ export function generateTreeStructure(files: ProjectFile[], maxLines: number = 3
 }
 
 /**
- * Read a project file with size limit
- */
-export function readProjectFile(filePath: string, maxSize: number = 50000): DetectedFile | null {
-  try {
-    const absolutePath = resolve(filePath);
-    
-    if (!existsSync(absolutePath)) return null;
-    
-    const stat = statSync(absolutePath);
-    if (stat.isDirectory()) return null;
-    if (stat.size > maxSize * 2) return null; // Skip very large files
-
-    let content = readFileSync(absolutePath, 'utf-8');
-    let truncated = false;
-
-    if (content.length > maxSize) {
-      content = content.slice(0, maxSize) + '\n\n... (file truncated)';
-      truncated = true;
-    }
-
-    return {
-      path: absolutePath,
-      content,
-      truncated,
-    };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Write content to a project file
- */
-export function deleteProjectFile(filePath: string): { success: boolean; error?: string } {
-  try {
-    const absolutePath = resolve(filePath);
-    
-    // Check if file exists
-    if (!existsSync(absolutePath)) {
-      return { success: false, error: 'File does not exist' };
-    }
-    
-    // Delete file
-    unlinkSync(absolutePath);
-    
-    return { success: true };
-  } catch (error) {
-    const err = error as Error;
-    return { success: false, error: err.message };
-  }
-}
-
-export function writeProjectFile(filePath: string, content: string): { success: boolean; error?: string } {
-  try {
-    const absolutePath = resolve(filePath);
-    
-    // Ensure directory exists
-    const dir = dirname(absolutePath);
-    if (!existsSync(dir)) {
-      mkdirSync(dir, { recursive: true });
-    }
-
-    // Write file
-    writeFileSync(absolutePath, content, 'utf-8');
-    
-    return { success: true };
-  } catch (error) {
-    const err = error as Error;
-    return {
-      success: false,
-      error: err.message || 'Failed to write file',
-    };
-  }
-}
-
-/**
  * Parse file changes from AI response
  * Supports multiple formats:
  * 1. ```filepath:path/to/file.ts\ncode\n```
@@ -418,43 +336,6 @@ export function parseFileChanges(response: string): Array<{ path: string; conten
   }
   
   return changes;
-}
-
-/**
- * Detect file paths mentioned in text
- */
-export function detectFilePaths(text: string, projectRoot: string = process.cwd()): string[] {
-  const detectedPaths: string[] = [];
-  
-  // Patterns to match file paths
-  const patterns = [
-    // Explicit paths: ./src/app.tsx, ../utils/helper.ts
-    /(?:^|\s)(\.{1,2}\/[\w\-./]+\.\w+)/g,
-    // Relative paths without ./: src/app.tsx, components/Button.tsx
-    /(?:^|\s)((?:src|lib|app|components|pages|utils|hooks|services|api|config|test|tests|spec)\/[\w\-./]+\.\w+)/gi,
-    // Single files in current dir or common names: package.json, tsconfig.json
-    /(?:^|\s)((?:package|tsconfig|webpack|babel|jest|vite|rollup|eslint|prettier)\.(?:json|config\.\w+|js|ts|cjs|mjs))/gi,
-    // README, Dockerfile, Makefile
-    /(?:^|\s)((?:README|Dockerfile|Makefile|Cargo\.toml|go\.mod|requirements\.txt)(?:\.\w+)?)/gi,
-  ];
-
-  for (const pattern of patterns) {
-    let match;
-    while ((match = pattern.exec(text)) !== null) {
-      const potentialPath = match[1].trim();
-      const absolutePath = resolve(projectRoot, potentialPath);
-      
-      // Check if file exists
-      if (existsSync(absolutePath)) {
-        const stat = statSync(absolutePath);
-        if (!stat.isDirectory() && !detectedPaths.includes(potentialPath)) {
-          detectedPaths.push(potentialPath);
-        }
-      }
-    }
-  }
-
-  return detectedPaths;
 }
 
 /**
@@ -574,16 +455,6 @@ export interface ProjectFeatures {
 }
 
 /**
- * Suggested command based on project features
- */
-export interface ProjectSuggestion {
-  command: string;
-  description: string;
-  reason: string;
-  priority: number; // Lower = higher priority
-}
-
-/**
  * Detect project features
  */
 export function detectProjectFeatures(dir: string = process.cwd()): ProjectFeatures {
@@ -600,138 +471,4 @@ export function detectProjectFeatures(dir: string = process.cwd()): ProjectFeatu
     hasGoMod: projectEntryExists(dir, join(dir, 'go.mod')),
     projectType: getProjectType(dir),
   };
-}
-
-/**
- * Get smart suggestions based on project type
- */
-export function getProjectSuggestions(dir: string = process.cwd()): ProjectSuggestion[] {
-  const features = detectProjectFeatures(dir);
-  const suggestions: ProjectSuggestion[] = [];
-
-  // Git suggestions
-  if (features.hasGit) {
-    suggestions.push({
-      command: '/diff',
-      description: 'Review uncommitted changes',
-      reason: 'Git repository detected',
-      priority: 1,
-    });
-    suggestions.push({
-      command: '/commit',
-      description: 'Generate commit message',
-      reason: 'Git repository detected',
-      priority: 2,
-    });
-  }
-
-  // Node.js/TypeScript suggestions
-  if (features.hasPackageJson) {
-    suggestions.push({
-      command: '/agent npm run build',
-      description: 'Build the project',
-      reason: 'Node.js project detected',
-      priority: 3,
-    });
-    if (features.hasTests) {
-      suggestions.push({
-        command: '/agent npm test',
-        description: 'Run tests',
-        reason: 'Test configuration found',
-        priority: 4,
-      });
-    }
-  }
-
-  // Python suggestions
-  if (features.hasPython) {
-    suggestions.push({
-      command: '/agent pip install -r requirements.txt',
-      description: 'Install dependencies',
-      reason: 'Python project detected',
-      priority: 3,
-    });
-    if (features.hasTests) {
-      suggestions.push({
-        command: '/agent pytest',
-        description: 'Run tests',
-        reason: 'Python tests detected',
-        priority: 4,
-      });
-    }
-  }
-
-  // Rust suggestions
-  if (features.hasCargo) {
-    suggestions.push({
-      command: '/agent cargo build',
-      description: 'Build the project',
-      reason: 'Rust project detected',
-      priority: 3,
-    });
-    suggestions.push({
-      command: '/agent cargo test',
-      description: 'Run tests',
-      reason: 'Rust project detected',
-      priority: 4,
-    });
-  }
-
-  // Go suggestions
-  if (features.hasGoMod) {
-    suggestions.push({
-      command: '/agent go build',
-      description: 'Build the project',
-      reason: 'Go project detected',
-      priority: 3,
-    });
-    suggestions.push({
-      command: '/agent go test ./...',
-      description: 'Run tests',
-      reason: 'Go project detected',
-      priority: 4,
-    });
-  }
-
-  // Docker suggestions
-  if (features.hasDocker) {
-    suggestions.push({
-      command: '/agent docker build',
-      description: 'Build Docker image',
-      reason: 'Dockerfile detected',
-      priority: 5,
-    });
-  }
-
-  // Always suggest agent for code tasks
-  suggestions.push({
-    command: '/agent',
-    description: 'Run autonomous agent for any task',
-    reason: 'Project access granted',
-    priority: 10,
-  });
-
-  // Sort by priority
-  return suggestions.sort((a, b) => a.priority - b.priority);
-}
-
-/**
- * Get a brief tip message for the project type
- */
-export function getProjectTip(dir: string = process.cwd()): string | null {
-  const features = detectProjectFeatures(dir);
-  const tips: string[] = [];
-
-  if (features.hasGit) {
-    tips.push('/diff, /commit');
-  }
-
-  if (features.hasPackageJson || features.hasCargo || features.hasGoMod || features.hasPython) {
-    tips.push('/agent for tasks');
-  }
-
-  if (tips.length === 0) return null;
-
-  const projectName = features.projectType !== 'Unknown' ? features.projectType : 'project';
-  return `${projectName} • Try: ${tips.join(' • ')}`;
 }

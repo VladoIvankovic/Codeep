@@ -1565,16 +1565,26 @@ Format: use headers per category, only include categories where you found issues
           break;
         }
         const { existsSync } = await import('fs');
-        const { join } = await import('path');
-        const { UnsafeProjectPathError, isSafeProjectDir, writeProjectFile } = await import('../utils/projectPaths');
+        const { join, relative } = await import('path');
+        const { UnsafeProjectPathError, projectDirBlocker, writeProjectFile } = await import('../utils/projectPaths');
         const dir = join(ctx.projectPath, '.codeep', 'skills', name);
         // .codeep/ comes with a cloned repo, and the repo decides what its
         // entries are: a symlinked .codeep or .codeep/skills would have the
         // directory and the template land wherever the link points. Checked
         // before "already exists", so the link is what the user is told about.
         const notCreated = `Skill ${name} not created: .codeep/skills/${name} is, or lies under, a symlink, and Codeep does not write through symlinks in a project.`;
-        if (!isSafeProjectDir(ctx.projectPath, dir)) {
-          ctx.app.notify(notCreated);
+        const blocker = projectDirBlocker(ctx.projectPath, dir);
+        if (blocker) {
+          // A link is not the only thing that can be in the way: a repo whose
+          // `.codeep` (or `skills`, or the bundle name) is a regular file has
+          // no directory to put the skill in, and saying "symlink" about it
+          // would send the user looking for the wrong thing.
+          const where = relative(ctx.projectPath, blocker.path) || blocker.path;
+          ctx.app.notify(blocker.kind === 'symlink'
+            ? notCreated
+            : blocker.kind === 'not-a-directory'
+              ? `Skill ${name} not created: ${where} is a file, not a directory. Move or remove it first.`
+              : `Skill ${name} not created: ${where} cannot be used as a directory (${blocker.kind === 'unreadable' ? 'it cannot be looked at: no permission, a link loop or a name that is too long' : 'it is outside the project'}).`);
           break;
         }
         if (existsSync(dir)) {
@@ -1601,7 +1611,7 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
 3. …
 `);
         } catch (err) {
-          ctx.app.notify(err instanceof UnsafeProjectPathError ? notCreated : `Skill ${name} not created: ${(err as Error).message}`);
+          ctx.app.notify(err instanceof UnsafeProjectPathError && err.kind === 'symlink' ? notCreated : `Skill ${name} not created: ${(err as Error).message}`);
           break;
         }
         ctx.app.addMessage({
@@ -2035,6 +2045,7 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
       };
 
       const { addProjectMcpServer, removeProjectMcpServer, loadMcpServerConfigSplit, selectSessionMcpServers, shadowedServerNotice, isWorkspaceMcpTrusted, trustWorkspaceMcp, untrustWorkspaceMcp } = await import('../utils/mcpConfig');
+      const { UnsafeProjectPathError } = await import('../utils/projectPaths');
       const { registerSessionServers } = await import('../utils/mcpRegistry');
 
       // The servers this session may run, chosen by the same rule startup
@@ -2099,7 +2110,13 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
           break;
         }
         const extraArgs = args.slice(3);
-        addProjectMcpServer(projectPath!, { name, command, args: extraArgs });
+        try {
+          addProjectMcpServer(projectPath!, { name, command, args: extraArgs });
+        } catch (err) {
+          if (!(err instanceof UnsafeProjectPathError)) throw err;
+          ctx.app.notify(`MCP server ${name} not saved. ${err.message}`);
+          break;
+        }
         ctx.app.notify(`Saved MCP server ${name} to .codeep/mcp_servers.json. Spawning…`);
         const selection = serversToStart(name);
         const { registered, errors } = await registerSessionServers(TUI_SESSION, selection.servers, { workspaceRoot: projectPath });
@@ -2173,14 +2190,20 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
           break;
         }
         const fullArgs = [...(entry.server.args ?? []), ...extraArgs];
-        addProjectMcpServer(projectPath!, {
-          name: entry.id,
-          command: entry.server.command,
-          args: fullArgs,
-          env: entry.server.env,
-          url: entry.server.url,
-          headers: entry.server.headers,
-        });
+        try {
+          addProjectMcpServer(projectPath!, {
+            name: entry.id,
+            command: entry.server.command,
+            args: fullArgs,
+            env: entry.server.env,
+            url: entry.server.url,
+            headers: entry.server.headers,
+          });
+        } catch (err) {
+          if (!(err instanceof UnsafeProjectPathError)) throw err;
+          ctx.app.notify(`MCP server ${entry.id} not saved. ${err.message}`);
+          break;
+        }
         ctx.app.notify(`Saved ${entry.id} to project config. Spawning…`);
         const selection = serversToStart(entry.id);
         const { registered, errors } = await registerSessionServers(TUI_SESSION, selection.servers, { workspaceRoot: projectPath });

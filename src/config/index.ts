@@ -254,9 +254,14 @@ export function getSessionsDir(projectPath?: string): string {
     // .codeep/ can come with a cloned repo; a symlinked sessions directory
     // would have every save written wherever it points.
     if (isSafeProjectDir(projectPath, localDir)) {
-      // Conversations: owner-only directory (an older, wider one is tightened).
-      ensurePrivateDir(localDir);
-      return localDir;
+      try {
+        // Conversations: owner-only directory (an older, wider one is tightened).
+        ensurePrivateDir(localDir);
+        return localDir;
+      } catch {
+        // A `.codeep` we cannot write to (a read-only checkout): the global
+        // directory works, where throwing here would lose every session silently.
+      }
     }
   }
   return GLOBAL_SESSIONS_DIR;

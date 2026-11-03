@@ -12,7 +12,7 @@
  * module is loaded with exactly that layout. Real files, made-up contents.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -155,5 +155,60 @@ describe('a project path ABOVE the global sessions directory (Codeep started fro
     expect(cfg.loadSession('g', base)).toBeNull();
     expect(cfg.getSessionInfo('g', base)).toBeNull();
     expect(cfg.listSessionsWithInfo(base)).toEqual([]);
+  });
+});
+
+describe('a project whose .codeep is a regular file (4.0 security round, third pass, N5)', () => {
+  // A repository can hold a plain file where Codeep expects `.codeep/`. lstat of
+  // `.codeep/sessions` then fails with ENOTDIR, which used to come out of
+  // getSessionsDir; the project is still a project (package.json), so sessions
+  // go to the global directory instead, quietly.
+  it('getSessionsDir answers with the global directory, and sessions save, load and list there', async () => {
+    const cfg = await loadConfigAt(join(base, 'config'));
+    writeFileSync(join(project, '.codeep'), 'NOT_A_DIRECTORY');
+    expect(cfg.isProjectDirectory(project)).toBe(true); // the project branch of getSessionsDir is the one taken
+    expect(() => cfg.getSessionsDir(project)).not.toThrow();
+    expect(cfg.getSessionsDir(project)).toBe(cfg.getSessionsDir());
+
+    expect(cfg.saveSession('s', [{ role: 'user', content: 'SAVED_IN_THE_GLOBAL_DIRECTORY' }], project)).toBe(true);
+    expect(cfg.loadSession('s', project)?.[0].content).toBe('SAVED_IN_THE_GLOBAL_DIRECTORY');
+    expect(cfg.getSessionInfo('s', project)?.messageCount).toBe(1);
+    expect(cfg.listSessionsWithInfo(project).map((x) => x.name)).toEqual(['s']);
+    expect(cfg.listSessions(project)).toEqual(['s']);
+    expect(readFileSync(join(project, '.codeep'), 'utf8')).toBe('NOT_A_DIRECTORY');
+  });
+
+  it('the same when it is .codeep/sessions that is the regular file', async () => {
+    const cfg = await loadConfigAt(join(base, 'config'));
+    mkdirSync(join(project, '.codeep'));
+    writeFileSync(join(project, '.codeep', 'sessions'), 'NOT_A_DIRECTORY');
+    expect(cfg.isProjectDirectory(project)).toBe(true);
+    expect(cfg.getSessionsDir(project)).toBe(cfg.getSessionsDir());
+    expect(cfg.saveSession('s', [{ role: 'user', content: 'SAVED_IN_THE_GLOBAL_DIRECTORY' }], project)).toBe(true);
+    expect(cfg.loadSession('s', project)?.[0].content).toBe('SAVED_IN_THE_GLOBAL_DIRECTORY');
+  });
+});
+
+// A checkout we may not write to: `.codeep` exists, has no `sessions` yet, and
+// ensurePrivateDir cannot make one. getSessionsDir used to throw EACCES, so the
+// callers swallowed it and no session was ever saved or listed (m4 of the
+// pass-3 review). The global directory works.
+describe('a project whose .codeep cannot be written to', () => {
+  const asRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+
+  it.skipIf(process.platform === 'win32' || asRoot)('falls back to the global sessions directory instead of throwing', async () => {
+    const cfg = await loadConfigAt(join(base, 'config'));
+    mkdirSync(join(project, '.codeep'));
+    chmodSync(join(project, '.codeep'), 0o555);
+    try {
+      expect(() => cfg.getSessionsDir(project)).not.toThrow();
+      expect(cfg.getSessionsDir(project)).toBe(join(base, 'config', 'sessions'));
+      // ... and a session still saves and lists, in the global directory.
+      expect(cfg.saveSession('g', [{ role: 'user', content: 'SAVED_GLOBALLY' }], project)).toBe(true);
+      expect(cfg.loadSession('g', project)?.[0].content).toBe('SAVED_GLOBALLY');
+      expect(cfg.listSessionsWithInfo(project).map((s) => s.name)).toEqual(['g']);
+    } finally {
+      chmodSync(join(project, '.codeep'), 0o755);
+    }
   });
 });

@@ -7,9 +7,6 @@ import {
   getProjectType,
   scanDirectory,
   generateTreeStructure,
-  readProjectFile,
-  deleteProjectFile,
-  writeProjectFile,
 } from './project';
 
 const TEST_DIR = join(tmpdir(), 'codeep-project-test-' + Date.now());
@@ -174,109 +171,6 @@ describe('project utilities', () => {
       
       // The function uses "(+N more)" format for truncation
       expect(tree).toContain('more');
-    });
-  });
-
-  describe('readProjectFile', () => {
-    it('should read file content', () => {
-      const content = 'export const hello = "world";';
-      writeFileSync(join(TEST_DIR, 'test.ts'), content);
-      
-      const result = readProjectFile(join(TEST_DIR, 'test.ts'));
-      
-      expect(result).not.toBeNull();
-      expect(result!.content).toBe(content);
-      expect(result!.truncated).toBe(false);
-    });
-
-    it('should return null for non-existent file', () => {
-      const result = readProjectFile(join(TEST_DIR, 'nonexistent.ts'));
-      expect(result).toBeNull();
-    });
-
-    it('should return null for directories', () => {
-      mkdirSync(join(TEST_DIR, 'subdir'), { recursive: true });
-      const result = readProjectFile(join(TEST_DIR, 'subdir'));
-      expect(result).toBeNull();
-    });
-
-    it('should truncate large files', () => {
-      // File size is 60000 bytes, maxSize is 50000
-      // Function skips files > maxSize * 2 (100000), so 60000 should be read and truncated
-      const largeContent = 'x'.repeat(60000);
-      writeFileSync(join(TEST_DIR, 'large.ts'), largeContent);
-      
-      const result = readProjectFile(join(TEST_DIR, 'large.ts'), 50000);
-      
-      expect(result).not.toBeNull();
-      expect(result!.truncated).toBe(true);
-      expect(result!.content.length).toBeLessThan(largeContent.length);
-      expect(result!.content).toContain('truncated');
-    });
-
-    it('should skip very large files', () => {
-      const hugeContent = 'x'.repeat(200000);
-      writeFileSync(join(TEST_DIR, 'huge.ts'), hugeContent);
-      
-      const result = readProjectFile(join(TEST_DIR, 'huge.ts'), 50000);
-      expect(result).toBeNull();
-    });
-  });
-
-  describe('writeProjectFile', () => {
-    it('should write file content', () => {
-      const filePath = join(TEST_DIR, 'output.ts');
-      const content = 'export const test = true;';
-      
-      const result = writeProjectFile(filePath, content);
-      
-      expect(result.success).toBe(true);
-      
-      const written = readProjectFile(filePath);
-      expect(written!.content).toBe(content);
-    });
-
-    it('should create parent directories', () => {
-      const filePath = join(TEST_DIR, 'new', 'nested', 'dir', 'file.ts');
-      const content = '// nested file';
-      
-      const result = writeProjectFile(filePath, content);
-      
-      expect(result.success).toBe(true);
-      
-      const written = readProjectFile(filePath);
-      expect(written!.content).toBe(content);
-    });
-
-    it('should overwrite existing file', () => {
-      const filePath = join(TEST_DIR, 'existing.ts');
-      writeFileSync(filePath, 'old content');
-      
-      const result = writeProjectFile(filePath, 'new content');
-      
-      expect(result.success).toBe(true);
-      
-      const written = readProjectFile(filePath);
-      expect(written!.content).toBe('new content');
-    });
-  });
-
-  describe('deleteProjectFile', () => {
-    it('should delete existing file', () => {
-      const filePath = join(TEST_DIR, 'to-delete.ts');
-      writeFileSync(filePath, 'delete me');
-      
-      const result = deleteProjectFile(filePath);
-      
-      expect(result.success).toBe(true);
-      expect(readProjectFile(filePath)).toBeNull();
-    });
-
-    it('should return error for non-existent file', () => {
-      const result = deleteProjectFile(join(TEST_DIR, 'nonexistent.ts'));
-      
-      expect(result.success).toBe(false);
-      expect(result.error).toContain('does not exist');
     });
   });
 });

@@ -15,9 +15,24 @@ import { StringDecoder } from 'string_decoder';
 import { dirname, join, relative, resolve, isAbsolute, sep } from 'path';
 import { PRIVATE_FILE_MODE, ensurePrivateDir, writeThroughDescriptor } from './privateFiles';
 
+/**
+ * Why a project path was refused: the kinds of `ProjectDirBlocker`, plus
+ * 'not-a-file' for a write target that exists and is a directory, a FIFO or a
+ * device. 'symlink' is the default and the original reason.
+ */
+export type UnsafePathKind = ProjectDirBlocker['kind'] | 'not-a-file';
+
+const UNSAFE_REASON: Record<UnsafePathKind, string> = {
+  symlink: 'it is a symlink or lies under one',
+  'not-a-directory': 'a file is in the way where a directory is needed',
+  'not-a-file': 'it is not a regular file (a directory, FIFO or device)',
+  unreadable: 'it cannot be looked at (no permission, a link loop or a name that is too long)',
+  outside: 'it is outside the project',
+};
+
 export class UnsafeProjectPathError extends Error {
-  constructor(readonly path: string) {
-    super(`Refusing to write ${path}: it is a symlink or lies under one`);
+  constructor(readonly path: string, readonly kind: UnsafePathKind = 'symlink') {
+    super(`Refusing to write ${path}: ${UNSAFE_REASON[kind]}`);
     this.name = 'UnsafeProjectPathError';
   }
 }
@@ -28,25 +43,60 @@ function insideByName(root: string, target: string): boolean {
   return !!rel && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
+/** What stands in the way of using a directory path inside a project. */
+export interface ProjectDirBlocker {
+  /** The first entry, from the root down, that is not a real directory. */
+  path: string;
+  /**
+   * 'symlink' (a link, wherever it points), 'not-a-directory' (a regular file
+   * or something else in the way: a repo whose `.codeep` is a file),
+   * 'unreadable' (lstat itself failed: no permission, a loop, a name too long),
+   * 'outside' (the path does not lie inside the root).
+   */
+  kind: 'symlink' | 'not-a-directory' | 'unreadable' | 'outside';
+}
+
+/**
+ * Why `dirPath` is not a real directory tree under `projectRoot`, or null when
+ * it is (or when what is missing of it can simply be created). Walks from the
+ * root down, so the first thing in the way is the one reported, and an lstat
+ * can only fail on an entry whose parents have all been seen to be
+ * directories. Never throws: a failing lstat is a blocker, not an exception.
+ *
+ * The root itself may be a symlink; the user chose to open it.
+ */
+export function projectDirBlocker(projectRoot: string, dirPath: string): ProjectDirBlocker | null {
+  const root = resolve(projectRoot);
+  const dir = resolve(dirPath);
+  if (!insideByName(root, dir)) return { path: dir, kind: 'outside' };
+  let current = root;
+  for (const part of relative(root, dir).split(sep)) {
+    current = join(current, part);
+    let st: Stats | undefined;
+    try {
+      st = lstatSync(current, { throwIfNoEntry: false });
+    } catch {
+      // ENOTDIR (the root itself is a file), EACCES, ELOOP, ENAMETOOLONG ...
+      return { path: current, kind: 'unreadable' };
+    }
+    if (!st) return null; // nothing below a missing entry exists; mkdirSync makes real directories
+    if (st.isSymbolicLink()) return { path: current, kind: 'symlink' };
+    if (!st.isDirectory()) return { path: current, kind: 'not-a-directory' };
+  }
+  return null;
+}
+
 /**
  * True when `dirPath` is a real directory tree under `projectRoot`: it lies
  * inside the root by name, and every part of it that exists — itself
- * included — is a directory, not a symlink to one. Missing parts are fine:
- * mkdirSync creates real directories.
+ * included — is a directory, not a symlink to one and not a file. Missing
+ * parts are fine: mkdirSync creates real directories. Never throws; a path
+ * lstat cannot look at is not safe (`projectDirBlocker` says why).
  *
  * The root itself may be a symlink; the user chose to open it.
  */
 export function isSafeProjectDir(projectRoot: string, dirPath: string): boolean {
-  const root = resolve(projectRoot);
-  const dir = resolve(dirPath);
-  if (!insideByName(root, dir)) return false;
-  // Stops at the filesystem root too, so a caller that skips the check above
-  // can never spin on dirname('/') === '/'.
-  for (let d = dir; d !== root && d !== dirname(d); d = dirname(d)) {
-    const st = lstatSync(d, { throwIfNoEntry: false });
-    if (st && !st.isDirectory()) return false; // a symlinked directory is not a directory to lstat
-  }
-  return true;
+  return projectDirBlocker(projectRoot, dirPath) === null;
 }
 
 /**
@@ -59,15 +109,42 @@ export function isSafeProjectWriteTarget(projectRoot: string, filePath: string):
   const root = resolve(projectRoot);
   const target = resolve(filePath);
   if (!insideByName(root, target)) return false;
-  const final = lstatSync(target, { throwIfNoEntry: false });
+  let final: Stats | undefined;
+  try {
+    final = lstatSync(target, { throwIfNoEntry: false });
+  } catch {
+    return false; // ENOTDIR: a directory above the target is a regular file
+  }
   if (final && !final.isFile()) return false; // symlinks, directories, devices, FIFOs
   const dir = dirname(target);
   return dir === root || isSafeProjectDir(root, dir);
 }
 
+/** The refusal for a directory path that `isSafeProjectDir` rejected, worded by what is really in the way. */
+function unsafeDirError(projectRoot: string, dirPath: string): UnsafeProjectPathError {
+  const blocker = projectDirBlocker(projectRoot, dirPath);
+  return blocker ? new UnsafeProjectPathError(blocker.path, blocker.kind) : new UnsafeProjectPathError(dirPath);
+}
+
+/** The refusal for a file path that `isSafeProjectWriteTarget` rejected, worded by what is really in the way. */
+function unsafeTargetError(projectRoot: string, filePath: string): UnsafeProjectPathError {
+  const root = resolve(projectRoot);
+  const target = resolve(filePath);
+  if (!insideByName(root, target)) return new UnsafeProjectPathError(filePath, 'outside');
+  let st: Stats | undefined;
+  try {
+    st = lstatSync(target, { throwIfNoEntry: false });
+  } catch {
+    return new UnsafeProjectPathError(filePath, 'unreadable');
+  }
+  if (st?.isSymbolicLink()) return new UnsafeProjectPathError(filePath, 'symlink');
+  if (st && !st.isFile()) return new UnsafeProjectPathError(filePath, 'not-a-file');
+  return unsafeDirError(root, dirname(target)); // the file itself is fine: it was a directory above it
+}
+
 /** Create `dirPath` under `projectRoot`, refusing a path through a symlink. */
 export function ensureProjectDir(projectRoot: string, dirPath: string): void {
-  if (!isSafeProjectDir(projectRoot, dirPath)) throw new UnsafeProjectPathError(dirPath);
+  if (!isSafeProjectDir(projectRoot, dirPath)) throw unsafeDirError(projectRoot, dirPath);
   mkdirSync(dirPath, { recursive: true });
 }
 
@@ -103,13 +180,13 @@ function checkedTarget(projectRoot: string, filePath: string, access: FileAccess
   if (access === 'private' && isPrivateContainer(root, dir)) {
     // The leaf is made (or tightened) below, with the private mode; only what
     // lies above it is made the ordinary way.
-    if (!isSafeProjectDir(root, dir)) throw new UnsafeProjectPathError(dir);
+    if (!isSafeProjectDir(root, dir)) throw unsafeDirError(root, dir);
     if (dirname(dir) !== root) ensureProjectDir(root, dirname(dir));
     ensurePrivateDir(dir);
   } else if (dir !== root) {
     ensureProjectDir(root, dir);
   }
-  if (!isSafeProjectWriteTarget(root, filePath)) throw new UnsafeProjectPathError(filePath);
+  if (!isSafeProjectWriteTarget(root, filePath)) throw unsafeTargetError(root, filePath);
 }
 
 function writeThroughFd(filePath: string, data: string, flags: number, access: FileAccess): void {
@@ -139,7 +216,7 @@ export function appendProjectFile(projectRoot: string, filePath: string, data: s
  */
 export function writeFileNoFollow(filePath: string, data: string, access: FileAccess = 'shared'): void {
   const st = lstatSync(filePath, { throwIfNoEntry: false });
-  if (st && !st.isFile()) throw new UnsafeProjectPathError(filePath);
+  if (st && !st.isFile()) throw new UnsafeProjectPathError(filePath, st.isSymbolicLink() ? 'symlink' : 'not-a-file');
   writeThroughFd(filePath, data, WRITE_FLAGS, access);
 }
 
@@ -179,8 +256,10 @@ function plainFileInside(root: string, target: string): Stats | null {
 
 /**
  * Whether `filePath` is a regular file in the project reached without a
- * symlink (the same rule as `readProjectFile`, without reading anything). For
- * things that are run rather than read, like a hook script. Never throws.
+ * symlink (the same rule as `readProjectFile`, without reading anything). Use
+ * it to decide whether a file the repository supplies may be run (a hook
+ * script) or READ into the system prompt (smart context's implicit files).
+ * Never throws; any error counts as "not a plain file".
  */
 export function isPlainProjectFile(projectRoot: string, filePath: string): boolean {
   try {
@@ -293,11 +372,17 @@ export function listProjectDir(projectRoot: string, dirPath: string): string[] {
  * user would find their sessions, notes and logs silently not saved there.
  */
 export function symlinkedCodeepNotice(projectRoot: string): string | null {
-  const codeep = lstatSync(join(projectRoot, '.codeep'), { throwIfNoEntry: false });
+  // Called at start-up. A repository whose `.codeep` is a regular file makes
+  // the lstat of `.codeep/sessions` fail with ENOTDIR; that is not a symlink
+  // and not worth a crash, so a failed lookup is "no notice".
+  const look = (path: string): Stats | undefined => {
+    try { return lstatSync(path, { throwIfNoEntry: false }); } catch { return undefined; }
+  };
+  const codeep = look(join(projectRoot, '.codeep'));
   if (codeep?.isSymbolicLink()) {
     return '.codeep in this project is a symlink, so Codeep does not use it: it writes nothing into it (sessions are saved in ~/.codeep/sessions, and project notes, the progress log and the audit log are not written) and reads nothing from it (its agents, skills, rules, MCP configuration, hooks and checkpoints are ignored).';
   }
-  const sessions = lstatSync(join(projectRoot, '.codeep', 'sessions'), { throwIfNoEntry: false });
+  const sessions = look(join(projectRoot, '.codeep', 'sessions'));
   if (sessions?.isSymbolicLink()) {
     return '.codeep/sessions in this project is a symlink, so sessions are saved in ~/.codeep/sessions instead.';
   }
