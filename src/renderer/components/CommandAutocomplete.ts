@@ -11,6 +11,7 @@
 import type { Screen } from '../Screen';
 import { fg, style } from '../ansi';
 import { PRIMARY_COLOR } from './uiConstants';
+import { palette } from '../palette';
 
 export interface CommandAutocompleteState {
   open: boolean;
@@ -136,7 +137,7 @@ export function renderCommandAutocomplete(
       screen.write(prefix.length + cmdText.length, y, desc, fg.white);
     } else {
       screen.write(0, y, prefix, '');
-      screen.write(prefix.length, y, cmdText, fg.green);
+      screen.write(prefix.length, y, cmdText, palette.success);
       screen.write(prefix.length + cmdText.length, y, desc, fg.gray);
     }
     y++;

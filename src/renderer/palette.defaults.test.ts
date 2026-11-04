@@ -1,6 +1,8 @@
 /**
- * Without an Omarchy theme, every colour Codeep paints is the one it painted
- * before the palette existed — byte for byte.
+ * Every call site still reads the role it always read: with the 3.x value of
+ * each role that moved in 4.0 set (LEGACY_3X_ROLES), every colour Codeep paints
+ * is the one it painted before the palette existed — byte for byte. (The 4.0
+ * defaults themselves are pinned role by role in palette.test.ts.)
  *
  * The palette moved ~150 colour reads behind roles, and most of them are a
  * call site choosing which role to read. A wrong choice there is invisible to
@@ -15,7 +17,7 @@
  * running this same corpus against it. A failure names the entry and shows
  * where its colours went different.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterAll } from 'vitest';
 import type { Screen } from './Screen';
 import { formatWelcomeMessage } from './components/WelcomeFormatter';
 import { formatMessage } from './components/MessageFormatter';
@@ -24,6 +26,7 @@ import { renderModal, renderHelpModal, renderConfirmModal, renderListModal } fro
 import { renderSelectScreen } from './components/SelectScreen';
 import { renderProviderSelect } from './components/Login';
 import { PRIMARY_COLOR } from './components/uiConstants';
+import { LEGACY_3X_ROLES, resetPalette, setPalette } from './palette';
 
 /** A Screen that remembers what it was asked to draw, in order. */
 function recordingScreen(calls: unknown[]): Screen {
@@ -180,18 +183,21 @@ const COLOURS_BEFORE_PALETTE: Record<string, string[]> = {
   confirmYes: ['33', '37', '38;2;255;80;85', '90'],
   confirmNo: ['33', '37', '90', '38;2;255;80;85', '90'],
   listModal: ['38;2;255;80;85', '38;2;240;42;48', '37', '38;2;255;80;85', '37', '90'],
-  select: ['38;2;240;42;48', '38;2;255;80;85', '90', '32', '37', '90'],
+  // The current row was ANSI green ('32') before 4.0; it reads the `success` role now, so it is that role's 3.x value.
+  select: ['38;2;240;42;48', '38;2;255;80;85', '90', '38;2;100;200;120', '37', '90'],
   providers: ['38;2;240;42;48', '37', '38;2;240;42;48', '38;2;255;80;85', '37', '90'],
 };
 
-describe('the default palette', () => {
+describe('every call site reads its own role', () => {
+  setPalette(LEGACY_3X_ROLES);
+  afterAll(() => { resetPalette(); });
   const corpus = renderCorpus();
 
   it('renders the same entries the table was taken from', () => {
     expect(Object.keys(corpus)).toEqual(Object.keys(COLOURS_BEFORE_PALETTE));
   });
 
-  it.each(Object.keys(COLOURS_BEFORE_PALETTE))('paints %s in exactly the colours Codeep painted before the palette existed', name => {
+  it.each(Object.keys(COLOURS_BEFORE_PALETTE))('paints %s in exactly the colours Codeep painted before the palette existed (3.x roles set)', name => {
     expect(coloursOf(corpus[name])).toEqual(COLOURS_BEFORE_PALETTE[name]);
   });
 });

@@ -182,6 +182,8 @@ export function greyContrast(reference: Rgb, floor: number, bodyContrast: number
  *                      → keyword, string, number, function, type, operator,
  *                        removed line, comment
  *   cyan / green / yellow → the welcome path / access level / warning
+ *   yellow / cyan      → the amber and teal tiles of the mascot, the tile
+ *                        strip and the spinner (fills: no contrast floor)
  *   yellow             → warning toasts, the confirm modal, the picker
  *                        prompts, and the YOLO badge (Claude's `warning` and
  *                        `autoAccept`)
@@ -263,6 +265,11 @@ export function paletteFromOmarchy(values: Record<string, string>): PaletteOverr
   greyAt('secondaryText', 4.5);
   greyAt('providerName', 3);
   grey('syntaxPunctuation', DEFAULT_PALETTE.hint, 3);
+
+  // The logo's amber and teal tiles take the theme's yellow and cyan as they
+  // are, like the YOLO badge: they are fills, not text.
+  if (yellow) out.tileAmber = yellow;
+  if (cyan) out.tileTeal = cyan;
 
   set('path', cyan);
   set('success', green);

@@ -32,6 +32,8 @@ import { config } from '../config/index';
 import { App } from './App';
 import type { ProjectContext } from '../utils/project';
 import type { ToolCall, ToolResult } from '../utils/tools';
+import { palette } from './palette';
+import { SPINNER_FRAMES } from './components/uiConstants';
 
 let root: string;
 let clock: { offset: number };
@@ -348,5 +350,40 @@ describe('the stages of a second request', () => {
     // The verification notice went to the chat as a system line; the task on
     // screen is still the one the user typed.
     expect(line(seen.fix, 'Task:')).toContain('fix the login');
+  });
+});
+
+describe('the spinner is a tile', () => {
+  /** The colour a terminal ends up painting a cell in: the last foreground escape of its style. */
+  const lastForeground = (style: string): string | undefined => [...style.matchAll(/\x1b\[38;[0-9;]*m/g)].pop()?.[0];
+  type Cells = Array<Array<{ char: string; style: string }>>;
+  const bufferOf = (app: App): Cells => (app as unknown as { screen: { buffer: Cells } }).screen.buffer;
+
+  it('paints the glyph of the agent panel title in the tile of its frame, and the rest of the title in the brand red', () => {
+    const app = makeApp();
+    for (const [frame, tile] of [[0, palette.primary], [2, palette.tileAmber], [4, palette.tileTeal], [6, palette.tileAmber]] as const) {
+      (app as unknown as { spinnerFrame: number }).spinnerFrame = frame;
+      inlinePanel(app);
+      const title = bufferOf(app)[0];
+      expect(title[3].char, `frame ${frame}`).toBe(SPINNER_FRAMES[frame]);
+      expect(lastForeground(title[3].style), `frame ${frame}`).toBe(tile);
+      // 'A' of AGENT, and the text after it: back in primary, bold
+      expect(title[5].char).toBe('A');
+      expect(lastForeground(title[5].style)).toBe(palette.primary);
+      expect(title[5].style).toContain('\x1b[1m');
+    }
+  });
+
+  it('paints the glyph of the Thinking line in the tile of its frame, and the message in the brand red', () => {
+    const app = makeApp();
+    Object.assign(app as unknown as Record<string, unknown>, { isLoading: true, spinnerFrame: 4 });
+    const screen = (app as unknown as { screen: { width: number; height: number } }).screen;
+    screen.width = 80;
+    (app as unknown as { renderInput: (y: number, w: number) => void }).renderInput(0, 80);
+    const row = bufferOf(app)[0];
+    expect(row[0].char).toBe(SPINNER_FRAMES[4]);
+    expect(lastForeground(row[0].style)).toBe(palette.tileTeal);
+    expect(row.slice(2, 10).map(c => c.char).join('')).toBe('Thinking');
+    expect(lastForeground(row[2].style)).toBe(palette.primary);
   });
 });

@@ -7,9 +7,9 @@ import { Screen } from './Screen';
 import { Input, LineEditor, KeyEvent } from './Input';
 import { fg, style } from './ansi';
 import { getActionColor, formatActionTarget, getActionLabel } from './components/ActionFormatting';
-import { PRIMARY_COLOR, SPINNER_FRAMES, LOGO_LINES } from './components/uiConstants';
+import { PRIMARY_COLOR, SPINNER_FRAMES, LOGO_LINES, spinnerTileStyle } from './components/uiConstants';
 import { onPaletteChange, palette } from './palette';
-import { MASCOT_FRAMES, layoutLogoWithMascot, introMascotFrame } from './components/mascot';
+import { MASCOT_FRAMES, layoutLogoWithMascot, introMascotFrame, drawMascot, drawTileStrip } from './components/mascot';
 import { bottomPanelHeight, chatLayout, scrollWindow, formatTokenCount, statusBarRightHint, activePanel, computeInputDisplay, agentProgressBar, truncateNotification, shouldShowPasteDialog, buildPasteInfo, type LayoutSnapshot } from './layout';
 import {
   buildAgentTimelineModel,
@@ -1972,7 +1972,7 @@ export class App {
               if (y > workspaceBottom) break;
               const isError = entry.startsWith('✗') || entry.startsWith('!');
               const isActive = entry.startsWith('◆');
-              const entryStyle = isError ? fg.red : isActive ? PRIMARY_COLOR : fg.green;
+              const entryStyle = isError ? fg.red : isActive ? PRIMARY_COLOR : palette.success;
               this.screen.write(13, y, entry.slice(0, 1), entryStyle + style.bold);
               this.screen.write(
                 15,
@@ -2048,7 +2048,7 @@ export class App {
         for (const check of timeline.checks.slice(-3)) {
           if (y > bottom - 3) break;
           const symbol = check.result === 'success' ? '✓' : '!';
-          const color = check.result === 'success' ? fg.green : fg.red;
+          const color = check.result === 'success' ? palette.success : fg.red;
           this.screen.write(x, y, symbol, color + style.bold);
           this.screen.write(x + 2, y++, formatActionTarget(check.target, contentWidth - 2), fg.white);
         }
@@ -2082,7 +2082,7 @@ export class App {
   }
 
   private timelineStatusStyle(status: TimelineStageStatus): string {
-    if (status === 'done') return fg.green;
+    if (status === 'done') return palette.success;
     if (status === 'active') return PRIMARY_COLOR;
     return fg.gray;
   }
@@ -2278,7 +2278,7 @@ export class App {
       } else {
         const spinner = SPINNER_FRAMES[this.spinnerFrame];
         const message = this.isStreaming ? 'Writing...' : 'Thinking...';
-        this.screen.write(0, y, PRIMARY_COLOR + `${spinner} ${message} (type to interrupt)` + style.reset);
+        this.screen.write(0, y, PRIMARY_COLOR + spinnerTileStyle(this.spinnerFrame) + spinner + PRIMARY_COLOR + ` ${message} (type to interrupt)` + style.reset);
         this.screen.showCursor(false);
       }
       return;
@@ -2347,7 +2347,7 @@ export class App {
       const matchInfo = items.length === 0
         ? ' (no matches)'
         : ` (${items.length}/${this.menuItemsAll.length})`;
-      this.screen.writeLine(y++, `Filter: ${this.menuFilter}█${matchInfo}`, fg.cyan);
+      this.screen.writeLine(y++, `Filter: ${this.menuFilter}█${matchInfo}`, palette.path);
     }
 
     if (items.length === 0) {
@@ -2368,7 +2368,7 @@ export class App {
       if (isSelected) {
         itemStyle = PRIMARY_COLOR + style.bold;
       } else if (isCurrent) {
-        itemStyle = fg.green;
+        itemStyle = palette.success;
       }
 
       this.screen.writeLine(y++, prefix + item.label + suffix, itemStyle);
@@ -2418,7 +2418,7 @@ export class App {
       }
       
       const labelStyle = isSelected ? PRIMARY_COLOR + style.bold : fg.white;
-      const valueStyle = this.settingsState.editing && isSelected ? fg.cyan : fg.green;
+      const valueStyle = this.settingsState.editing && isSelected ? palette.path : palette.success;
       
       this.screen.write(2, y, prefix, isSelected ? PRIMARY_COLOR : '');
       this.screen.write(4, y, setting.label + ': ', labelStyle);
@@ -2456,9 +2456,9 @@ export class App {
       { label: 'Version', value: 'v' + status.version, color: fg.white },
       { label: 'Provider', value: status.provider, color: fg.white },
       { label: 'Model', value: status.model, color: fg.white },
-      { label: 'Agent Mode', value: status.agentMode.toUpperCase(), color: status.agentMode === 'on' ? fg.green : status.agentMode === 'manual' ? fg.yellow : fg.gray },
+      { label: 'Agent Mode', value: status.agentMode.toUpperCase(), color: status.agentMode === 'on' ? palette.success : status.agentMode === 'manual' ? fg.yellow : fg.gray },
       { label: 'Project', value: status.projectPath, color: fg.white },
-      { label: 'Write Access', value: status.hasWriteAccess ? 'Yes' : 'No', color: status.hasWriteAccess ? fg.green : fg.red },
+      { label: 'Write Access', value: status.hasWriteAccess ? 'Yes' : 'No', color: status.hasWriteAccess ? palette.success : fg.red },
       { label: 'Session', value: status.sessionId || 'New', color: fg.white },
       { label: 'Messages', value: status.messageCount.toString(), color: fg.white },
       { label: 'Platform', value: process.platform, color: fg.white },
@@ -2515,7 +2515,7 @@ export class App {
         if (match) {
           const [, indent, cmd, space, desc] = match;
           this.screen.write(0, y, indent, '');
-          this.screen.write(indent.length, y, cmd, fg.green);
+          this.screen.write(indent.length, y, cmd, palette.success);
           this.screen.write(indent.length + cmd.length, y, space + desc, fg.white);
         } else {
           this.screen.writeLine(y, item.text, fg.white);
@@ -2527,7 +2527,7 @@ export class App {
     // Footer
     const scrollInfo = allItems.length > maxVisible ? ` (${this.helpScrollIndex + 1}-${Math.min(this.helpScrollIndex + maxVisible, allItems.length)}/${allItems.length})` : '';
     this.screen.writeLine(y++, `↑↓ scroll • PgUp/PgDn fast scroll • Esc close${scrollInfo}`, fg.gray);
-    this.screen.writeLine(y, 'Full guides → codeep.dev/docs    ·    /docs <command>  (e.g. /docs personality)', fg.cyan);
+    this.screen.writeLine(y, 'Full guides → codeep.dev/docs    ·    /docs <command>  (e.g. /docs personality)', palette.path);
   }
   
   /**
@@ -2570,7 +2570,7 @@ export class App {
     const displayPath = this.permissionPath.length > width - 12 
       ? '...' + this.permissionPath.slice(-(width - 15))
       : this.permissionPath;
-    this.screen.writeLine(y++, `Project: ${displayPath}`, fg.cyan);
+    this.screen.writeLine(y++, `Project: ${displayPath}`, palette.path);
     
     // Description
     const desc = this.permissionIsProject ? 'This looks like a project folder.' : 'Grant access to enable AI assistance.';
@@ -2644,7 +2644,7 @@ export class App {
         }
         
         this.screen.write(2, y, prefix + name, nameStyle);
-        this.screen.write(32, y, meta, fg.cyan);
+        this.screen.write(32, y, meta, palette.path);
         y++;
       }
       
@@ -2714,7 +2714,9 @@ export class App {
       : ` ${spinner} AGENT `;
     const titlePadLeft = 2;
     const lineLeft = PRIMARY_COLOR + '─'.repeat(titlePadLeft) + style.reset;
-    const titleColored = PRIMARY_COLOR + style.bold + titleInner + style.reset;
+    // The glyph (column 1 of the title) in its tile; `titleInner` stays plain so the padding below is measured on it.
+    const titleColored = PRIMARY_COLOR + style.bold + titleInner.slice(0, 1) + spinnerTileStyle(this.spinnerFrame)
+      + titleInner.slice(1, 2) + PRIMARY_COLOR + style.bold + titleInner.slice(2) + style.reset;
     const lineRight = PRIMARY_COLOR + '─'.repeat(Math.max(0, width - titlePadLeft - titleInner.length - 1)) + style.reset;
     this.screen.write(0, y, lineLeft + titleColored + lineRight);
     y++;
@@ -2755,7 +2757,7 @@ export class App {
     // File changes
     if (stats.writes > 0) {
       const txt = `+${stats.writes}`;
-      this.screen.write(x, y, txt, fg.green);
+      this.screen.write(x, y, txt, palette.success);
       x += txt.length + 1;
     }
     if (stats.edits > 0) {
@@ -2780,7 +2782,7 @@ export class App {
     }
     if (stats.searches > 0) {
       const txt = `${stats.searches}S`;
-      this.screen.write(x, y, txt, fg.cyan);
+      this.screen.write(x, y, txt, palette.path);
       x += txt.length + 1;
     }
 
@@ -3012,11 +3014,11 @@ export class App {
     let y = startY;
     
     // Separator line
-    this.screen.horizontalLine(y++, '─', fg.cyan);
+    this.screen.horizontalLine(y++, '─', palette.path);
     
     if (this.loginStep === 'provider') {
       // Provider selection
-      this.screen.writeLine(y++, 'Select Provider', fg.cyan + style.bold);
+      this.screen.writeLine(y++, 'Select Provider', palette.path + style.bold);
       y++;
 
       // Name column width — pad so descriptions align in a column.
@@ -3032,8 +3034,8 @@ export class App {
         const isSelected = i === this.loginProviderIndex;
         const prefix = isSelected ? '→ ' : '  ';
 
-        this.screen.write(0, y, prefix, isSelected ? fg.green : '');
-        this.screen.write(2, y, provider.name.padEnd(longestName + 2), isSelected ? fg.green + style.bold : fg.white);
+        this.screen.write(0, y, prefix, isSelected ? palette.success : '');
+        this.screen.write(2, y, provider.name.padEnd(longestName + 2), isSelected ? palette.success + style.bold : fg.white);
         if (provider.description && descBudget > 0) {
           const desc = provider.description.length > descBudget
             ? provider.description.slice(0, Math.max(1, descBudget - 1)) + '…'
@@ -3049,7 +3051,7 @@ export class App {
       // API key entry
       const selectedProvider = this.loginProviders[this.loginProviderIndex];
       const heading = this.secretPrompt || `Enter API Key for ${selectedProvider.name}`;
-      this.screen.writeLine(y++, heading, fg.cyan + style.bold);
+      this.screen.writeLine(y++, heading, palette.path + style.bold);
       y++;
       
       // API key input (masked)
@@ -3057,7 +3059,7 @@ export class App {
         ? '*'.repeat(Math.min(this.loginApiKey.length, 40)) + (this.loginApiKey.length > 40 ? '...' : '')
         : '(type your API key)';
       this.screen.write(0, y, 'Key: ', fg.white);
-      this.screen.write(5, y, maskedKey, this.loginApiKey.length > 0 ? fg.green : fg.gray);
+      this.screen.write(5, y, maskedKey, this.loginApiKey.length > 0 ? palette.success : fg.gray);
       y++;
       
       // Error message
@@ -3098,20 +3100,19 @@ export class App {
       const mascot = this.introPhase === 'decrypt'
         ? introMascotFrame(this.introProgress * App.INTRO_DECRYPT_MS, App.INTRO_DECRYPT_MS)
         : MASCOT_FRAMES.idle;
-      for (let i = 0; i < mascot.length; i++) {
-        this.screen.write(layout.mascotX, startY + i, mascot[i], PRIMARY_COLOR + style.bold);
-      }
+      drawMascot(this.screen, layout.mascotX, startY, mascot);
     }
     
     for (let i = 0; i < logoLines.length; i++) {
       this.screen.write(layout.logoX, startY + layout.logoDy + i, logoLines[i], PRIMARY_COLOR + style.bold);
     }
     
-    // Tagline (only show when done)
+    // Tagline and the tile strip under the wordmark (only show when done)
     if (this.introPhase === 'done') {
       const tagline = 'Deep into Code.';
       const taglineX = Math.floor((width - tagline.length) / 2);
       this.screen.write(taglineX, startY + layout.height + 1, tagline, PRIMARY_COLOR);
+      drawTileStrip(this.screen, layout.logoX, startY + layout.logoDy + LOGO_LINES.length, LOGO_LINES[0].length);
     }
     
     this.screen.fullRender();

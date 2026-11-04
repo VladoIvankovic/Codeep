@@ -5,6 +5,7 @@
 import { Screen } from '../Screen';
 import { fg, style } from '../ansi';
 import { KeyEvent } from '../Input';
+import { palette } from '../palette';
 
 // Primary color: #f02a30 (Codeep red)
 
@@ -34,10 +35,10 @@ export function renderExportPanel(
   let y = startY;
 
   // Separator line
-  screen.horizontalLine(y++, '─', fg.green);
+  screen.horizontalLine(y++, '─', palette.success);
 
   // Title
-  screen.writeLine(y++, 'Export Chat', fg.green + style.bold);
+  screen.writeLine(y++, 'Export Chat', palette.success + style.bold);
   y++;
 
   screen.writeLine(y++, 'Select export format:', fg.white);
@@ -48,8 +49,8 @@ export function renderExportPanel(
     const isSelected = i === state.exportIndex;
     const prefix = isSelected ? '› ' : '  ';
 
-    screen.write(0, y, prefix, isSelected ? fg.green : '');
-    screen.write(2, y, format.name.padEnd(12), isSelected ? fg.green + style.bold : fg.white);
+    screen.write(0, y, prefix, isSelected ? palette.success : '');
+    screen.write(2, y, format.name.padEnd(12), isSelected ? palette.success + style.bold : fg.white);
     screen.write(14, y, ' - ' + format.desc, fg.gray);
     y++;
   }

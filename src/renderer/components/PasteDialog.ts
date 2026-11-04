@@ -13,6 +13,7 @@
 import type { Screen } from '../Screen';
 import { fg, style } from '../ansi';
 import { PRIMARY_COLOR } from './uiConstants';
+import { palette } from '../palette';
 
 /** Stats + preview for the pasted text (built by layout.buildPasteInfo). */
 export interface PasteDialogInfo {
@@ -91,7 +92,7 @@ export function renderPasteDialog(
 
   // Title with stats
   screen.write(0, y, 'Paste Detected ', PRIMARY_COLOR + style.bold);
-  screen.write(15, y, `(${info.chars} chars, ${info.lines} lines)`, fg.cyan);
+  screen.write(15, y, `(${info.chars} chars, ${info.lines} lines)`, palette.path);
   y++;
 
   // Preview box
@@ -108,7 +109,7 @@ export function renderPasteDialog(
 
   y++;
   // Options
-  screen.write(0, y, '[Y/Enter] ', fg.green);
+  screen.write(0, y, '[Y/Enter] ', palette.success);
   screen.write(10, y, 'Add to input', fg.white);
   screen.write(25, y, '[S] ', fg.yellow);
   screen.write(29, y, 'Send directly', fg.white);

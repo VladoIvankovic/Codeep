@@ -18,18 +18,27 @@
  */
 export { PRIMARY_COLOR, PRIMARY_BRIGHT } from '../palette';
 
+import { palette, type PaletteRole } from '../palette';
+import { WORDMARK_LINES } from './wordmark';
+
 /** Spinner frames for the agent progress panel (8-step rotation). */
 export const SPINNER_FRAMES = ['▖', '▘', '▝', '▗', '▌', '▀', '▐', '▄'];
 
-/** ASCII art logo, one string per terminal line. */
-export const LOGO_LINES = [
-  ' ██████╗ ██████╗ ██████╗ ███████╗███████╗██████╗ ',
-  '██╔════╝██╔═══██╗██╔══██╗██╔════╝██╔════╝██╔══██╗',
-  '██║     ██║   ██║██║  ██║█████╗  █████╗  ██████╔╝',
-  '██║     ██║   ██║██║  ██║██╔══╝  ██╔══╝  ██╔═══╝ ',
-  '╚██████╗╚██████╔╝██████╔╝███████╗███████╗██║     ',
-  ' ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝╚══════╝╚═╝     ',
-];
+/** The tile each spinner frame is painted in: red, amber, teal, amber, twice over a turn. */
+const SPINNER_TILES: readonly PaletteRole[] = ['primary', 'primary', 'tileAmber', 'tileAmber', 'tileTeal', 'tileTeal', 'tileAmber', 'tileAmber'];
+
+/**
+ * The colour escape of spinner frame `frame`, read from the palette now so an
+ * Omarchy theme recolours it. The glyph stays one column wide: callers measure
+ * the title they put it in.
+ */
+export function spinnerTileStyle(frame: number): string {
+  const n = SPINNER_TILES.length;
+  return palette[SPINNER_TILES[((frame % n) + n) % n]];
+}
+
+/** The CODEEP wordmark, one string per terminal line (5×7 pixel letters in half blocks, see wordmark.ts). */
+export const LOGO_LINES: readonly string[] = WORDMARK_LINES;
 
 /** Logo height in terminal lines (LOGO_LINES.length). */
 export const LOGO_HEIGHT = LOGO_LINES.length;

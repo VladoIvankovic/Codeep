@@ -5,6 +5,7 @@
 import { Screen } from '../Screen';
 import { fg, style } from '../ansi';
 import { KeyEvent } from '../Input';
+import { palette } from '../palette';
 
 // Primary color: #f02a30 (Codeep red)
 
@@ -39,10 +40,10 @@ export function renderLogoutPanel(
   let y = startY;
 
   // Separator line
-  screen.horizontalLine(y++, '─', fg.cyan);
+  screen.horizontalLine(y++, '─', palette.path);
 
   // Title
-  screen.writeLine(y++, 'Select provider to logout:', fg.cyan + style.bold);
+  screen.writeLine(y++, 'Select provider to logout:', palette.path + style.bold);
   y++;
 
   if (state.logoutProviders.length === 0) {
@@ -57,10 +58,10 @@ export function renderLogoutPanel(
     const isSelected = i === state.logoutIndex;
     const prefix = isSelected ? '→ ' : '  ';
 
-    screen.write(0, y, prefix, isSelected ? fg.green : '');
-    screen.write(2, y, provider.name, isSelected ? fg.green + style.bold : fg.white);
+    screen.write(0, y, prefix, isSelected ? palette.success : '');
+    screen.write(2, y, provider.name, isSelected ? palette.success + style.bold : fg.white);
     if (provider.isCurrent) {
-      screen.write(2 + provider.name.length + 1, y, '(current)', fg.cyan);
+      screen.write(2 + provider.name.length + 1, y, '(current)', palette.path);
     }
     y++;
   }

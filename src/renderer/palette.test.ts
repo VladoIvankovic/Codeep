@@ -22,13 +22,17 @@ afterEach(() => {
 
 describe('the default palette', () => {
   /**
-   * Each role against the literal it replaced, written out as the escape
-   * sequence rather than through fg.rgb() so a change to either side shows.
+   * Each role against its value, written out as the escape sequence rather than
+   * through fg.rgb() so a change to either side shows. The brand and accent
+   * roles are the 4.0 identity (red, amber and teal tiles of the logo); the greys
+   * and syntax colours are the ones Codeep has always painted.
    * palette.defaults.test.ts covers which role each call site reads.
    */
   it.each([
     ['primary', '\x1b[38;2;240;42;48m'],
     ['primaryBright', '\x1b[38;2;255;80;85m'],
+    ['tileAmber', '\x1b[38;2;255;178;15m'],
+    ['tileTeal', '\x1b[38;2;0;175;185m'],
     ['separator', '\x1b[38;2;80;80;80m'],
     ['label', '\x1b[38;2;100;100;100m'],
     ['assistantLabel', '\x1b[38;2;120;120;120m'],
@@ -37,13 +41,13 @@ describe('the default palette', () => {
     ['hint', '\x1b[38;2;150;150;150m'],
     ['secondaryText', '\x1b[38;2;160;160;160m'],
     ['providerName', '\x1b[38;2;180;180;180m'],
-    ['path', '\x1b[38;2;100;180;220m'],
-    ['success', '\x1b[38;2;100;200;120m'],
-    ['successDetail', '\x1b[38;2;80;160;100m'],
-    ['warning', '\x1b[38;2;220;160;40m'],
-    ['inlineCode', '\x1b[38;2;209;154;102m'],
-    ['heading', '\x1b[38;2;97;175;239m'],
-    ['subheading', '\x1b[38;2;198;120;221m'],
+    ['path', '\x1b[38;2;0;175;185m'],
+    ['success', '\x1b[38;2;0;175;185m'],
+    ['successDetail', '\x1b[38;2;0;140;148m'],
+    ['warning', '\x1b[38;2;255;178;15m'],
+    ['inlineCode', '\x1b[38;2;255;178;15m'],
+    ['heading', '\x1b[38;2;0;175;185m'],
+    ['subheading', '\x1b[38;2;255;178;15m'],
     ['syntaxKeyword', '\x1b[38;2;198;120;221m'],
     ['syntaxString', '\x1b[38;2;152;195;121m'],
     ['syntaxNumber', '\x1b[38;2;209;154;102m'],
@@ -54,13 +58,13 @@ describe('the default palette', () => {
     ['syntaxRemoved', '\x1b[38;2;224;108;117m'],
     ['codeFrame', '\x1b[38;2;100;105;115m'],
     ['codeLang', '\x1b[38;2;150;155;165m'],
-  ] as const)('%s is the colour Codeep has always painted it', (role, escape) => {
+  ] as const)('%s is its pinned colour', (role, escape) => {
     expect(palette[role]).toBe(escape);
   });
 
   it('has a pinned value for every role', () => {
     // A role added without a line in the table above would go unpinned.
-    expect(PALETTE_ROLES).toHaveLength(27);
+    expect(PALETTE_ROLES).toHaveLength(29);
     expect(TERMINAL_ROLES).toHaveLength(5);
   });
 

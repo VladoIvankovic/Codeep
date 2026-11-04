@@ -7,6 +7,7 @@
  * label; `formatActionTarget` shortens a file path to fit a column.
  */
 import { fg } from '../ansi';
+import { palette } from '../palette';
 
 /**
  * Colour per action kind. Falls back to plain white for unknown kinds so
@@ -16,14 +17,14 @@ import { fg } from '../ansi';
 export function getActionColor(type: string): string {
   const colors: Record<string, string> = {
     'read': fg.blue,
-    'write': fg.green,
+    'write': palette.success,
     'edit': fg.yellow,
     'delete': fg.red,
     'command': fg.magenta,
-    'search': fg.cyan,
+    'search': palette.path,
     'list': fg.white,
     'mkdir': fg.blue,
-    'fetch': fg.cyan,
+    'fetch': palette.path,
   };
   return colors[type] || fg.white;
 }

@@ -5,6 +5,7 @@
 import { Screen } from '../Screen';
 import { fg, style } from '../ansi';
 import { PRIMARY_COLOR } from './uiConstants';
+import { palette } from '../palette';
 
 export interface StatusInfo {
   version: string;
@@ -52,9 +53,9 @@ export function renderStatusScreen(screen: Screen, status: StatusInfo): void {
     { label: 'Version', value: `v${status.version}` },
     { label: 'Provider', value: status.provider },
     { label: 'Model', value: status.model },
-    { label: 'Agent Mode', value: status.agentMode.toUpperCase(), color: status.agentMode === 'on' ? fg.green : status.agentMode === 'manual' ? fg.yellow : fg.gray },
+    { label: 'Agent Mode', value: status.agentMode.toUpperCase(), color: status.agentMode === 'on' ? palette.success : status.agentMode === 'manual' ? fg.yellow : fg.gray },
     { label: 'Project', value: truncatePath(status.projectPath, 40) },
-    { label: 'Write Access', value: status.hasWriteAccess ? 'Yes' : 'No', color: status.hasWriteAccess ? fg.green : fg.red },
+    { label: 'Write Access', value: status.hasWriteAccess ? 'Yes' : 'No', color: status.hasWriteAccess ? palette.success : fg.red },
     { label: 'Session', value: status.sessionId || 'New' },
     { label: 'Messages', value: status.messageCount.toString() },
   ];

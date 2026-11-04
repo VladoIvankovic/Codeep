@@ -18,9 +18,11 @@
  * (`const X = PRIMARY_COLOR + '…'`) would be baked at import and never
  * change again — don't.
  *
- * The defaults are the exact values Codeep painted before this module
- * existed, so without a theme every escape sequence is byte-identical to what
- * it was (pinned by palette.defaults.test.ts).
+ * The defaults are the 4.0 identity: the three tiles of the logo (red, amber,
+ * teal) plus neutrals. palette.defaults.test.ts pins that every call site still
+ * reads the role it always read, by rendering its corpus with the 3.x values
+ * set (LEGACY_3X_ROLES) and comparing against the colours painted before the
+ * palette existed; palette.test.ts pins the value of each role.
  */
 import { fg, bg } from './ansi';
 
@@ -30,15 +32,20 @@ export type Rgb = readonly [number, number, number];
  * Every truecolour role, with the colour it has when nothing overrides it.
  *
  * Grouped the way they are derived from a theme (see omarchyTheme.ts): the
- * brand pair, the neutral greys of the chat chrome, the coloured accents of
- * the welcome banner and markdown, and the syntax colours of code blocks.
+ * brand colours (red pair, amber and teal tiles), the neutral greys of the chat
+ * chrome, the coloured accents of the welcome banner and markdown, and the
+ * syntax colours of code blocks.
  */
 export const DEFAULT_PALETTE = Object.freeze({
   // ── Brand ────────────────────────────────────────────────────────────────
-  /** Brand red: logo, borders, prompts, the user bar, every panel title. */
+  /** Brand red (the red tile): logo, borders, prompts, the user bar, every panel title. */
   primary: [240, 42, 48],
   /** The selected row of a list or modal, and modal titles. */
   primaryBright: [255, 80, 85],
+  /** The amber tile of the logo: the mascot, the tile strip, the spinner. */
+  tileAmber: [255, 178, 15],
+  /** The teal tile of the logo: the mascot, the tile strip, the spinner. */
+  tileTeal: [0, 175, 185],
 
   // ── Neutral greys, faintest first ────────────────────────────────────────
   /** The `·` separators in the welcome banner. */
@@ -59,20 +66,21 @@ export const DEFAULT_PALETTE = Object.freeze({
   providerName: [180, 180, 180],
 
   // ── Coloured accents ─────────────────────────────────────────────────────
-  /** The project path in the welcome banner. */
-  path: [100, 180, 220],
-  /** The welcome access level (Read & Write / Read Only). */
-  success: [100, 200, 120],
-  /** What follows the access level (`Agent enabled`). */
-  successDetail: [80, 160, 100],
-  /** Welcome-banner warnings (⚠ lines). */
-  warning: [220, 160, 40],
-  /** `inline code` in markdown. */
-  inlineCode: [209, 154, 102],
-  /** Markdown `#` and `##` headings. */
-  heading: [97, 175, 239],
-  /** Markdown `###` and deeper headings. */
-  subheading: [198, 120, 221],
+  // Red is you and the action, amber is attention, teal is calm and correct.
+  /** The project path in the welcome banner. Teal. */
+  path: [0, 175, 185],
+  /** The welcome access level (Read & Write / Read Only). Teal, not green. */
+  success: [0, 175, 185],
+  /** What follows the access level (`Agent enabled`). A step dimmer teal. */
+  successDetail: [0, 140, 148],
+  /** Welcome-banner warnings (⚠ lines). Amber. */
+  warning: [255, 178, 15],
+  /** `inline code` in markdown. Amber. */
+  inlineCode: [255, 178, 15],
+  /** Markdown `#` and `##` headings. Teal. */
+  heading: [0, 175, 185],
+  /** Markdown `###` and deeper headings. Amber. */
+  subheading: [255, 178, 15],
 
   // ── Code blocks (One Dark) ───────────────────────────────────────────────
   syntaxKeyword: [198, 120, 221],
@@ -117,6 +125,22 @@ export const TERMINAL_DEFAULTS = Object.freeze({
   /** …and its text, ANSI black. */
   yoloBadgeText: fg.black,
 } satisfies Record<string, string>);
+
+/**
+ * The roles whose default moved in 4.0, with the colour each had in 3.x. Only
+ * palette.defaults.test.ts reads it: it sets these and renders its corpus, which
+ * was recorded before the palette existed, to prove that no call site changed
+ * which role it reads. Nothing in the app does.
+ */
+export const LEGACY_3X_ROLES = Object.freeze({
+  path: [100, 180, 220],
+  success: [100, 200, 120],
+  successDetail: [80, 160, 100],
+  warning: [220, 160, 40],
+  inlineCode: [209, 154, 102],
+  heading: [97, 175, 239],
+  subheading: [198, 120, 221],
+} satisfies Partial<Record<keyof typeof DEFAULT_PALETTE, Rgb>>);
 
 export type PaletteRole = keyof typeof DEFAULT_PALETTE;
 export type TerminalRole = keyof typeof TERMINAL_DEFAULTS;

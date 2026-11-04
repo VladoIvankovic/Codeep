@@ -45,8 +45,8 @@ describe('formatWelcomeMessage', () => {
   it('renders a ⚠ warning line in amber', () => {
     const out = formatWelcomeMessage('⚠ Agent mode active');
     expect(out[0].text).toContain('Agent mode active');
-    // The amber colour code is fg.rgb(220,160,40).
-    expect(out[0].text).toContain(fg.rgb(220, 160, 40));
+    // The amber tile of the logo, fg.rgb(255,178,15).
+    expect(out[0].text).toContain(fg.rgb(255, 178, 15));
   });
 
   it('renders a /help shortcuts line', () => {

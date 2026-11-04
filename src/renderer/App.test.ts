@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import type { StatusInfo } from './components/Status';
 import { stripAnsi } from './ansi';
-import { MASCOT_FRAMES, MASCOT_WIDTH, MASCOT_GAP } from './components/mascot';
+import { MASCOT_FRAMES, MASCOT_WIDTH, MASCOT_HEIGHT, MASCOT_GAP, mascotText } from './components/mascot';
 import { LOGO_LINES } from './components/uiConstants';
 
 /**
@@ -175,30 +175,52 @@ describe('renderIntro', () => {
 
   const TAGLINE = 'Deep into Code.';
 
-  it('draws the mascot left of the wordmark, wordmark on mascot lines 1..6', () => {
+  /** The wordmark lines among the writes: whole lines, not the one-cell writes of the mascot and the strip. */
+  const wordmarkWrites = (writes: Write[]): Write[] => writes.filter(w => w.text.length > 1 && w.text !== TAGLINE);
+
+  /**
+   * Every mascot drawn in `writes`, as text. The mascot is drawn cell by cell
+   * and its first cell (line 0, column 4) is the first write of each frame, so
+   * a write there starts the next one. Blank cells are not written: they stay ' '.
+   */
+  function mascotsDrawn(writes: Write[], mascotX: number, top: number): string[] {
+    const frames: string[][][] = [];
+    for (const w of writes) {
+      if (w.text.length !== 1 || w.x < mascotX || w.x >= mascotX + MASCOT_WIDTH || w.y < top || w.y >= top + MASCOT_HEIGHT) continue;
+      if (w.x === mascotX + 4 && w.y === top) frames.push(Array.from({ length: MASCOT_HEIGHT }, () => Array<string>(MASCOT_WIDTH).fill(' ')));
+      frames[frames.length - 1][w.y - top][w.x - mascotX] = w.text;
+    }
+    return frames.map(frame => frame.map(row => row.join('')).join('\n'));
+  }
+  const text = (frame: (typeof MASCOT_FRAMES)[keyof typeof MASCOT_FRAMES]): string => mascotText(frame).join('\n');
+  const MASCOT_X_120 = Math.floor((120 - (MASCOT_WIDTH + MASCOT_GAP + LOGO_LINES[0].length)) / 2);
+  const MASCOT_TOP_120 = Math.floor((30 - MASCOT_HEIGHT - 2) / 2);
+
+  it('draws the mascot left of the wordmark, wordmark centred on the mascot lines, tile strip under it', () => {
     // 'done' so the wordmark is fully decrypted and comparable verbatim.
     const writes = renderIntro(120, 'done', 1);
-    const mascot = writes.filter(w => (MASCOT_FRAMES.idle as readonly string[]).includes(w.text));
-    expect(mascot.map(w => w.text)).toEqual(MASCOT_FRAMES.idle);
-    const mascotX = mascot[0].x;
-    const mascotTop = mascot[0].y;
-    expect(mascotX).toBe(Math.floor((120 - (MASCOT_WIDTH + MASCOT_GAP + LOGO_LINES[0].length)) / 2));
+    expect(mascotsDrawn(writes, MASCOT_X_120, MASCOT_TOP_120)).toEqual([text(MASCOT_FRAMES.idle)]);
 
-    const logo = writes.filter(w => w.x !== mascotX && w.text !== TAGLINE);
-    expect(logo.map(w => w.text)).toEqual(LOGO_LINES);
-    expect(logo[0].x).toBe(mascotX + MASCOT_WIDTH + MASCOT_GAP);
-    expect(logo[0].y).toBe(mascotTop + 1);
+    const logo = wordmarkWrites(writes);
+    expect(logo.map(w => w.text)).toEqual([...LOGO_LINES]);
+    expect(logo[0].x).toBe(MASCOT_X_120 + MASCOT_WIDTH + MASCOT_GAP);
+    expect(logo[0].y).toBe(MASCOT_TOP_120 + 2);
+
+    // The strip: one full-block cell per wordmark column, on the line under it.
+    const stripY = logo[logo.length - 1].y + 1;
+    const strip = writes.filter(w => w.text === '█' && w.y === stripY && w.x >= logo[0].x);
+    expect(strip.map(w => w.x)).toEqual(Array.from({ length: LOGO_LINES[0].length }, (_, i) => logo[0].x + i));
   });
 
   it('glances left a little way into the decrypt', () => {
     // 0.3 × 1500 ms = 450 ms → second step of centre → left → centre → right.
     const writes = renderIntro(120, 'decrypt', 0.3);
-    expect(writes.map(w => w.text)).toContain(MASCOT_FRAMES.lookLeft[1]);
+    expect(mascotsDrawn(writes, MASCOT_X_120, MASCOT_TOP_120)).toEqual([text(MASCOT_FRAMES.lookLeft)]);
   });
 
   it('shows the plain idle mascot during the noise phase', () => {
     const writes = renderIntro(120, 'init', 0.5);
-    expect(writes.map(w => w.text)).toEqual(expect.arrayContaining([...MASCOT_FRAMES.idle]));
+    expect(mascotsDrawn(writes, MASCOT_X_120, MASCOT_TOP_120)).toEqual([text(MASCOT_FRAMES.idle)]);
   });
 
   it('starts the decrypt looking ahead and blinks exactly once over a real startIntro run', () => {
@@ -215,9 +237,10 @@ describe('renderIntro', () => {
       vi.advanceTimersByTime(3000);
       expect(introWrites).toBeGreaterThan(0);
 
-      // One pupil row per rendered frame; collapse repeats into the sequence.
-      const byPupils = new Map(Object.entries(MASCOT_FRAMES).map(([name, frame]) => [frame[1], name]));
-      const frames = writes.slice(0, introWrites).map(w => byPupils.get(w.text)).filter(Boolean);
+      // One mascot per rendered frame; collapse repeats into the sequence.
+      const byText = new Map(Object.entries(MASCOT_FRAMES).map(([name, frame]) => [text(frame), name]));
+      const frames = mascotsDrawn(writes.slice(0, introWrites), MASCOT_X_120, MASCOT_TOP_120).map(t => byText.get(t));
+      expect(frames.every(Boolean)).toBe(true);
       const seq = frames.filter((name, i) => name !== frames[i - 1]);
       expect(seq).toEqual(['idle', 'lookLeft', 'idle', 'lookRight', 'idle', 'blink']);
     } finally {
@@ -228,10 +251,15 @@ describe('renderIntro', () => {
 
   it('falls back to the wordmark alone when the terminal is too narrow', () => {
     const width = MASCOT_WIDTH + MASCOT_GAP + LOGO_LINES[0].length + 3;
-    const writes = renderIntro(width, 'done', 1).filter(w => w.text !== TAGLINE);
-    expect(writes.map(w => w.text)).toEqual(LOGO_LINES);
+    const all = renderIntro(width, 'done', 1);
+    const writes = wordmarkWrites(all);
+    expect(writes.map(w => w.text)).toEqual([...LOGO_LINES]);
     expect(writes[0].x).toBe(Math.floor((width - LOGO_LINES[0].length) / 2));
-    // Same vertical centring as before the mascot: 6 logo lines + gap + tagline.
+    // Same vertical centring as before the mascot: the logo lines + gap + tagline.
     expect(writes[0].y).toBe(Math.floor((30 - LOGO_LINES.length - 2) / 2));
+    // No mascot cell anywhere: the only one-cell writes are the strip, on the line under the wordmark.
+    const cells = all.filter(w => w.text.length === 1);
+    expect(cells.length).toBe(LOGO_LINES[0].length);
+    expect(new Set(cells.map(w => w.y))).toEqual(new Set([writes[writes.length - 1].y + 1]));
   });
 });

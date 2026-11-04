@@ -14,6 +14,7 @@ import type { Screen } from '../Screen';
 import { fg, style } from '../ansi';
 import { PRIMARY_COLOR } from './uiConstants';
 import type { MentionSuggestion } from '../../utils/mentions';
+import { palette } from '../palette';
 
 export interface MentionPickerState {
   open: boolean;
@@ -156,7 +157,7 @@ export function renderMentionPicker(
       screen.write(prefix.length + pathText.length, y, item.detail, fg.white);
     } else {
       screen.write(0, y, prefix, '');
-      screen.write(prefix.length, y, pathText, fg.cyan);
+      screen.write(prefix.length, y, pathText, palette.path);
       screen.write(prefix.length + pathText.length, y, item.detail, fg.gray);
     }
     y++;

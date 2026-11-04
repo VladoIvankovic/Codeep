@@ -9,6 +9,7 @@ import { fg, style } from '../ansi';
 // Codeep red and its bright variant, read live from the palette so an
 // Omarchy theme switch recolours this screen too.
 import { PRIMARY_COLOR, PRIMARY_BRIGHT } from './uiConstants';
+import { palette } from '../palette';
 
 export interface SelectItem {
   key: string;
@@ -70,7 +71,7 @@ export function renderSelectScreen(
     const currentIndicator = isCurrent ? ' ✓' : '';
     
     // Label
-    const labelColor = isSelected ? PRIMARY_BRIGHT + style.bold : isCurrent ? fg.green : fg.white;
+    const labelColor = isSelected ? PRIMARY_BRIGHT + style.bold : isCurrent ? palette.success : fg.white;
     
     screen.write(2, y, prefix, isSelected ? PRIMARY_COLOR : '');
     screen.write(4, y, item.label + currentIndicator, labelColor);

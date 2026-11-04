@@ -54,9 +54,9 @@ magenta = "#ea76cb"
 `;
 
 const hex = (h: string): Rgb => parseHexColor(h)!;
-/** The roles that are text someone reads, as opposed to separators and frames. */
+/** The roles that are text someone reads, as opposed to separators, frames and the logo's tile fills. */
 const TEXT_ROLES = (Object.keys(DEFAULT_PALETTE) as PaletteRole[])
-  .filter(r => r !== 'separator' && r !== 'codeFrame' && r !== 'label');
+  .filter(r => r !== 'separator' && r !== 'codeFrame' && r !== 'label' && r !== 'tileAmber' && r !== 'tileTeal');
 /** The text read as sentences rather than as a word or a token. */
 const SENTENCE_ROLES = ['hint', 'secondaryText', 'warning', 'warningToast', 'attention'] as const;
 /** The greys, in the order they get brighter in the default palette. */
@@ -173,6 +173,11 @@ describe('paletteFromOmarchy — a dark theme', () => {
     expect(roles.subheading).toEqual(hex('#ad8ee6'));
   });
 
+  it('takes the amber and teal tiles of the mascot from yellow and cyan', () => {
+    expect(roles.tileAmber).toEqual(hex('#e0af68'));
+    expect(roles.tileTeal).toEqual(hex('#449dab'));
+  });
+
   it('takes the toast, the confirm modal and the picker prompts from yellow', () => {
     expect(roles.warningToast).toEqual(hex('#e0af68'));
     expect(roles.attention).toEqual(hex('#e0af68'));
@@ -271,6 +276,23 @@ describe('paletteFromOmarchy — odd themes', () => {
   it('writes the YOLO badge in white on a dark "yellow" (matte-black\'s is red)', () => {
     const roles = paletteFromOmarchy({ background: '#121212', foreground: '#bebebe', yellow: '#b91c1c' });
     expect(roles.yoloBadgeText).toEqual([255, 255, 255]);
+  });
+});
+
+describe('paletteFromOmarchy — the logo tiles are fills', () => {
+  it('keeps the theme\'s yellow and cyan as they are, with no contrast floor, where the warning text is lifted', () => {
+    const roles = paletteFromOmarchy({ background: '#ffffff', foreground: '#000000', yellow: '#ffffe0', cyan: '#e0ffff' });
+    expect(roles.tileAmber).toEqual(hex('#ffffe0'));
+    expect(roles.tileTeal).toEqual(hex('#e0ffff'));
+    // the same yellow as TEXT is moved up to 4.5:1
+    expect(roles.warning).not.toEqual(hex('#ffffe0'));
+    expect(contrastRatio(roles.warning!, hex('#ffffff'))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('leaves a tile out when its key is missing, so it keeps the logo colour', () => {
+    const roles = paletteFromOmarchy({ yellow: '#e0af68' });
+    expect(roles.tileAmber).toEqual(hex('#e0af68'));
+    expect(roles.tileTeal).toBeUndefined();
   });
 });
 

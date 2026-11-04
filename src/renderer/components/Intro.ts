@@ -5,7 +5,15 @@
 import { Screen } from '../Screen';
 import { style } from '../ansi';
 import { PRIMARY_COLOR, LOGO_LINES as LOGO } from './uiConstants';
-import { MASCOT_FRAMES, layoutLogoWithMascot, introMascotFrame, type LogoLayout } from './mascot';
+import {
+  MASCOT_FRAMES,
+  layoutLogoWithMascot,
+  introMascotFrame,
+  drawMascot as paintMascot,
+  drawTileStrip,
+  type LogoLayout,
+  type MascotFrame,
+} from './mascot';
 
 const TAGLINE = 'Deep into Code.';
 export const GLITCH_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ@#$%&*<>?/;:[]=';
@@ -54,10 +62,11 @@ export async function showIntro(screen: Screen, duration: number = 1500): Promis
       screen.write(startX, startY + i, decryptedLine, PRIMARY_COLOR + style.bold);
     }
     
-    // Show tagline when mostly decrypted
+    // Show tagline (and the tile strip under the wordmark) when mostly decrypted
     if (progress > 0.7) {
       const taglineX = Math.floor((width - TAGLINE.length) / 2);
       screen.write(taglineX, startY + logoHeight + 1, TAGLINE, PRIMARY_COLOR);
+      drawTileStrip(screen, startX, startY + logoHeight, LOGO[0].length);
     }
     
     screen.fullRender();
@@ -74,6 +83,7 @@ export async function showIntro(screen: Screen, duration: number = 1500): Promis
   
   const taglineX = Math.floor((width - TAGLINE.length) / 2);
   screen.write(taglineX, startY + logoHeight + 1, TAGLINE, PRIMARY_COLOR);
+  drawTileStrip(screen, startX, startY + logoHeight, LOGO[0].length);
   
   screen.fullRender();
   await sleep(200);
@@ -123,11 +133,9 @@ export function getDecryptedLine(original: string, progress: number): string {
  * Draw the mascot beside the logo (whose top line is `logoY`), if it fits.
  * Never goes through the noise/decrypt effect.
  */
-function drawMascot(screen: Screen, layout: LogoLayout, logoY: number, frame: readonly string[]): void {
+function drawMascot(screen: Screen, layout: LogoLayout, logoY: number, frame: MascotFrame): void {
   if (layout.mascotX === null) return;
-  for (let i = 0; i < frame.length; i++) {
-    screen.write(layout.mascotX, logoY - layout.logoDy + i, frame[i], PRIMARY_COLOR + style.bold);
-  }
+  paintMascot(screen, layout.mascotX, logoY - layout.logoDy, frame);
 }
 
 /**
@@ -157,6 +165,7 @@ export function showLogoStatic(screen: Screen): void {
   
   const taglineX = Math.floor((width - TAGLINE.length) / 2);
   screen.write(taglineX, startY + logoHeight + 1, TAGLINE, PRIMARY_COLOR);
+  drawTileStrip(screen, startX, startY + logoHeight, LOGO[0].length);
   
   screen.showCursor(false);
   screen.fullRender();

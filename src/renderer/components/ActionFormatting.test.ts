@@ -1,17 +1,18 @@
 import { describe, it, expect } from 'vitest';
 import { getActionColor, formatActionTarget, getActionLabel } from './ActionFormatting';
 import { fg } from '../ansi';
+import { palette } from '../palette';
 
 describe('getActionColor', () => {
   it('returns a known colour for each action kind', () => {
     expect(getActionColor('read')).toBe(fg.blue);
-    expect(getActionColor('write')).toBe(fg.green);
+    expect(getActionColor('write')).toBe(palette.success);
     expect(getActionColor('edit')).toBe(fg.yellow);
     expect(getActionColor('delete')).toBe(fg.red);
     expect(getActionColor('command')).toBe(fg.magenta);
-    expect(getActionColor('search')).toBe(fg.cyan);
+    expect(getActionColor('search')).toBe(palette.path);
     expect(getActionColor('mkdir')).toBe(fg.blue);
-    expect(getActionColor('fetch')).toBe(fg.cyan);
+    expect(getActionColor('fetch')).toBe(palette.path);
   });
 
   it('falls back to fg.white for an unknown kind', () => {
