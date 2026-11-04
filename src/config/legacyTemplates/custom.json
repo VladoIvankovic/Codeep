@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "custom",
+      "name": "Custom (OpenAI-compatible)",
+      "kind": "generic",
+      "description": "Any OpenAI-compatible endpoint — vLLM, LiteLLM, LM Studio",
+      "hint": "Point at any OpenAI-compatible server. Set the URL in /settings (Custom Base URL) or the OPENAI_BASE_URL env var, then pick your model with /model.",
+      "flatFee": false,
+      "protocols": [
+        {
+          "protocol": "openai-chat",
+          "baseUrl": "http://localhost:8000/v1",
+          "auth": "bearer-optional",
+          "nativeTools": true
+        }
+      ],
+      "quirks": {},
+      "models": {
+        "list": [],
+        "endpoint": "/models"
+      },
+      "families": []
+    }
+  ]
+}

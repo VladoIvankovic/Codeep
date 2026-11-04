@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "kind": "generic",
+      "description": "DeepSeek AI models",
+      "hint": "Pay-per-use via DeepSeek API key (platform.deepseek.com).",
+      "keyUrl": "https://platform.deepseek.com/sign_up",
+      "envKey": "DEEPSEEK_API_KEY",
+      "flatFee": false,
+      "protocols": [
+        {
+          "protocol": "openai-chat",
+          "baseUrl": "https://api.deepseek.com",
+          "auth": "bearer",
+          "nativeTools": true
+        },
+        {
+          "protocol": "anthropic",
+          "baseUrl": "https://api.deepseek.com/anthropic",
+          "auth": "x-api-key",
+          "nativeTools": true
+        }
+      ],
+      "quirks": {
+        "maxOutputTokens": 384000
+      },
+      "defaultModel": "deepseek-flash",
+      "models": {
+        "list": [
+          {
+            "id": "deepseek-flash",
+            "name": "DeepSeek V4.1 Flash",
+            "description": "Current DeepSeek model (V4.1-Flash-1017) — thinking on by default, vision, 1M context, 384K output",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.3,
+              "out": 1.2,
+              "cacheReadRatio": 0.02
+            }
+          },
+          {
+            "id": "deepseek-v4-pro",
+            "name": "DeepSeek V4 Pro",
+            "description": "Larger V4 model (V4-Pro-0813) — thinking on, 1M context, no vision, about 4x Flash's price",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 1.32,
+              "out": 3.96,
+              "cacheReadRatio": 0.03333333333333333
+            }
+          },
+          {
+            "id": "deepseek-v4-flash",
+            "replacedBy": "deepseek-flash",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.3,
+              "out": 1.2,
+              "cacheReadRatio": 0.02
+            }
+          },
+          {
+            "id": "deepseek-v4-flash-vision-exp",
+            "replacedBy": "deepseek-flash"
+          }
+        ],
+        "endpoint": null
+      },
+      "families": [
+        {
+          "match": "deepseek-v4*",
+          "reasoning": {
+            "tiers": [
+              "low",
+              "high",
+              "max"
+            ],
+            "maxSentAs": "max",
+            "param": {
+              "anthropic": "reasoning_effort"
+            }
+          }
+        },
+        {
+          "match": [
+            "deepseek-flash",
+            "deepseek-flash-*"
+          ],
+          "reasoning": {
+            "tiers": [
+              "low",
+              "high",
+              "max"
+            ],
+            "maxSentAs": "max",
+            "param": {
+              "anthropic": "reasoning_effort"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

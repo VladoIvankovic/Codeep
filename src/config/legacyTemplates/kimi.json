@@ -1,0 +1,110 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "kimi",
+      "name": "Kimi (Moonshot) — Coding Plan",
+      "kind": "generic",
+      "description": "Kimi Code subscription",
+      "hint": "Uses your Kimi Code subscription — no per-token charges. Key from kimi.com/code/console.",
+      "keyUrl": "https://www.kimi.com/code",
+      "envKey": "KIMI_CODE_API_KEY",
+      "flatFee": true,
+      "protocols": [
+        {
+          "protocol": "openai-chat",
+          "baseUrl": "https://api.kimi.com/coding/v1",
+          "auth": "bearer",
+          "nativeTools": true
+        }
+      ],
+      "quirks": {
+        "maxOutputTokens": 32768
+      },
+      "defaultModel": "kimi-for-coding",
+      "models": {
+        "list": [
+          {
+            "id": "kimi-for-coding",
+            "name": "Kimi Code",
+            "description": "K2.8 Preview, 1M context — every Kimi Code plan (Plus/Andante and above)",
+            "contextWindow": 1048576,
+            "price": {
+              "in": 0.95,
+              "out": 4,
+              "cacheReadRatio": 0.2,
+              "cacheWriteRatio": 1
+            }
+          },
+          {
+            "id": "k3",
+            "name": "Kimi K3",
+            "description": "Flagship — 1M context on Pro/Allegretto and above; Plus/Moderato is capped at 256K (use K3 256K there)",
+            "contextWindow": 1048576,
+            "price": {
+              "in": 3,
+              "out": 15,
+              "cacheWriteRatio": 1
+            }
+          },
+          {
+            "id": "k3-256k",
+            "name": "Kimi K3 (256K)",
+            "description": "K3 with a 256K context window — Plus/Moderato plan or higher",
+            "contextWindow": 262144,
+            "price": {
+              "in": 3,
+              "out": 15,
+              "cacheWriteRatio": 1
+            }
+          },
+          {
+            "id": "kimi-for-coding-highspeed",
+            "name": "Kimi Code (High-Speed)",
+            "description": "K2.7 Code HighSpeed, 256K context — Pro/Allegretto plan or higher",
+            "contextWindow": 262144,
+            "price": {
+              "in": 0.95,
+              "out": 4,
+              "cacheReadRatio": 0.2,
+              "cacheWriteRatio": 1
+            }
+          }
+        ],
+        "endpoint": null
+      },
+      "families": [
+        {
+          "match": [
+            "k3",
+            "k3-*",
+            "kimi-for-coding"
+          ],
+          "reasoning": {
+            "tiers": [
+              "low",
+              "high",
+              "max"
+            ],
+            "maxSentAs": "max"
+          }
+        },
+        {
+          "match": [
+            "kimi-k3",
+            "kimi-k3-*",
+            "kimi-k2-7-code",
+            "kimi-k2-7-code-*",
+            "kimi-for-coding",
+            "kimi-for-coding-*",
+            "k3",
+            "k3-*"
+          ],
+          "supports": {
+            "temperature": false
+          }
+        }
+      ]
+    }
+  ]
+}

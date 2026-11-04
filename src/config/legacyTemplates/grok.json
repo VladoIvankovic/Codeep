@@ -1,0 +1,145 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "grok",
+      "name": "Grok (xAI)",
+      "kind": "generic",
+      "description": "xAI Grok models",
+      "hint": "Pay-per-use via xAI API key (console.x.ai).",
+      "keyUrl": "https://console.x.ai",
+      "envKey": "XAI_API_KEY",
+      "flatFee": false,
+      "protocols": [
+        {
+          "protocol": "openai-chat",
+          "baseUrl": "https://api.x.ai/v1",
+          "auth": "bearer",
+          "nativeTools": true
+        }
+      ],
+      "quirks": {
+        "useMaxCompletionTokens": true
+      },
+      "defaultModel": "grok-build-0.1",
+      "models": {
+        "list": [
+          {
+            "id": "grok-4.7",
+            "name": "Grok 4.7",
+            "description": "Flagship reasoning model — xAI recommends it for code, 500K context",
+            "contextWindow": 500000,
+            "price": {
+              "in": 2,
+              "out": 6,
+              "cacheReadRatio": 0.25
+            }
+          },
+          {
+            "id": "grok-4.6",
+            "name": "Grok 4.6",
+            "description": "Previous flagship reasoning model, 500K context",
+            "contextWindow": 500000,
+            "price": {
+              "in": 2,
+              "out": 6,
+              "cacheReadRatio": 0.25
+            }
+          },
+          {
+            "id": "grok-4.5",
+            "name": "Grok 4.5",
+            "description": "Older flagship reasoning model, 500K context",
+            "contextWindow": 500000,
+            "price": {
+              "in": 2,
+              "out": 6,
+              "cacheReadRatio": 0.15
+            }
+          },
+          {
+            "id": "grok-build-0.1",
+            "name": "Grok Build 0.1",
+            "description": "Agentic coding model — fast, 256K context",
+            "contextWindow": 256000,
+            "price": {
+              "in": 1,
+              "out": 2,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "grok-4.3",
+            "name": "Grok 4.3",
+            "description": "Older flagship, 1M context",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 1.25,
+              "out": 2.5,
+              "cacheReadRatio": 0.16
+            }
+          },
+          {
+            "id": "grok-code-fast-1",
+            "replacedBy": "grok-build-0.1",
+            "contextWindow": 256000,
+            "price": {
+              "in": 0.2,
+              "out": 1.5
+            }
+          },
+          {
+            "id": "grok-4-fast-reasoning",
+            "replacedBy": "grok-4.3",
+            "contextWindow": 2000000,
+            "price": {
+              "in": 0.2,
+              "out": 0.5
+            }
+          }
+        ],
+        "endpoint": null
+      },
+      "families": [
+        {
+          "match": "grok*",
+          "reasoning": {
+            "tiers": [
+              "low",
+              "medium",
+              "high"
+            ]
+          }
+        },
+        {
+          "match": [
+            "grok-4-6",
+            "grok-4-6-*",
+            "grok-4-7",
+            "grok-4-7-*"
+          ],
+          "reasoning": {
+            "tiers": [
+              "low",
+              "medium",
+              "high",
+              "max"
+            ],
+            "maxSentAs": "xhigh"
+          }
+        },
+        {
+          "match": [
+            "grok-build*",
+            "grok-code*"
+          ],
+          "reasoning": null
+        },
+        {
+          "match": "*non-reasoning*",
+          "reasoning": null
+        }
+      ]
+    }
+  ]
+}

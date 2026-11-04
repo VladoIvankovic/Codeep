@@ -1,0 +1,126 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "kimi-cn",
+      "name": "Kimi China (Moonshot)",
+      "kind": "generic",
+      "description": "Moonshot AI Kimi models (China)",
+      "hint": "Pay-per-use via Moonshot China API key (platform.moonshot.cn). Kimi K3 supports 1M context.",
+      "keyUrl": "https://platform.moonshot.cn/console/api-keys",
+      "envKey": "MOONSHOT_CN_API_KEY",
+      "flatFee": false,
+      "protocols": [
+        {
+          "protocol": "openai-chat",
+          "baseUrl": "https://api.moonshot.cn/v1",
+          "auth": "bearer",
+          "nativeTools": true
+        }
+      ],
+      "quirks": {
+        "maxOutputTokens": 131072
+      },
+      "defaultModel": "kimi-k3",
+      "models": {
+        "list": [
+          {
+            "id": "kimi-k3",
+            "name": "Kimi K3",
+            "description": "Latest flagship for software engineering and deep reasoning (1M context)",
+            "contextWindow": 1048576,
+            "price": {
+              "in": 3,
+              "out": 15,
+              "cacheWriteRatio": 1
+            }
+          },
+          {
+            "id": "kimi-k2.7-code",
+            "name": "Kimi K2.7 Code",
+            "description": "Coding-specialized model (256K context)",
+            "contextWindow": 262144,
+            "price": {
+              "in": 0.95,
+              "out": 4,
+              "cacheReadRatio": 0.2,
+              "cacheWriteRatio": 1
+            }
+          },
+          {
+            "id": "kimi-k2.7-code-highspeed",
+            "name": "Kimi K2.7 Code (High-Speed)",
+            "description": "Throughput-tuned K2.7 Code",
+            "contextWindow": 262144,
+            "price": {
+              "in": 1.9,
+              "out": 8,
+              "cacheReadRatio": 0.2,
+              "cacheWriteRatio": 1
+            }
+          },
+          {
+            "id": "kimi-k2.6",
+            "name": "Kimi K2.6",
+            "description": "General-purpose multimodal reasoning model",
+            "contextWindow": 262144,
+            "price": {
+              "in": 0.95,
+              "out": 4,
+              "cacheReadRatio": 0.2,
+              "cacheWriteRatio": 1
+            }
+          },
+          {
+            "id": "kimi-k3-code",
+            "replacedBy": "kimi-k3"
+          },
+          {
+            "id": "kimi-k3-code-highspeed",
+            "replacedBy": "kimi-k3"
+          },
+          {
+            "id": "kimi-k3-thinking",
+            "replacedBy": "kimi-k3"
+          },
+          {
+            "id": "kimi-k2.5",
+            "replacedBy": "kimi-k2.6"
+          }
+        ],
+        "endpoint": null
+      },
+      "families": [
+        {
+          "match": [
+            "kimi-k3",
+            "kimi-k3-*"
+          ],
+          "reasoning": {
+            "tiers": [
+              "low",
+              "high",
+              "max"
+            ],
+            "maxSentAs": "max"
+          }
+        },
+        {
+          "match": [
+            "kimi-k3",
+            "kimi-k3-*",
+            "kimi-k2-7-code",
+            "kimi-k2-7-code-*",
+            "kimi-for-coding",
+            "kimi-for-coding-*",
+            "k3",
+            "k3-*"
+          ],
+          "supports": {
+            "temperature": false
+          }
+        }
+      ]
+    }
+  ]
+}

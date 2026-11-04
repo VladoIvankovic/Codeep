@@ -1140,3 +1140,54 @@ export function formatCostReport(): string {
 
   return lines.join('\n');
 }
+
+// ---------------------------------------------------------------------------
+// Read-only seam for the golden test of step 3.2, deleted in 3.7.
+//
+// The tables above are private, and the generator of the legacy templates
+// (scripts/generate-legacy-templates.ts) and the golden test (src/providers/golden)
+// must be able to enumerate every key of them. This returns COPIES of the
+// tables as they stand; nothing here changes behaviour and nothing reads it
+// in production code.
+// ---------------------------------------------------------------------------
+
+export interface LegacyTokenTables {
+  /** MODEL_CONTEXT_WINDOWS, key order as declared. */
+  contextWindows: Record<string, number>;
+  /** MODEL_PRICING, key order as declared (a long-prompt tier is copied too). */
+  prices: Record<string, ModelPrice>;
+  /** MODEL_CACHE_READ_RATE (a multiple of the input rate, by model id). */
+  cacheReadByModel: Record<string, number>;
+  /** SURFACE_CACHE_READ_RATE (provider id, then model id). */
+  cacheReadBySurface: Record<string, Record<string, number>>;
+  /** CACHE_READ_RATE (by provider id). */
+  cacheReadByProvider: Record<string, number>;
+  /** MODEL_CACHE_WRITE_RATE (by model id). */
+  cacheWriteByModel: Record<string, number>;
+  /** CACHE_WRITE_RATE (by provider id). */
+  cacheWriteByProvider: Record<string, number>;
+  defaultCacheReadRate: number;
+  defaultCacheWriteRate: number;
+  defaultContextWindow: number;
+}
+
+export function legacyTokenTablesForGolden(): LegacyTokenTables {
+  const copyPrices: Record<string, ModelPrice> = {};
+  for (const [id, p] of Object.entries(MODEL_PRICING)) {
+    copyPrices[id] = { inputPer1M: p.inputPer1M, outputPer1M: p.outputPer1M, ...(p.longPrompt ? { longPrompt: { ...p.longPrompt } } : {}) };
+  }
+  const copySurface: Record<string, Record<string, number>> = {};
+  for (const [surface, rates] of Object.entries(SURFACE_CACHE_READ_RATE)) copySurface[surface] = { ...rates };
+  return {
+    contextWindows: { ...MODEL_CONTEXT_WINDOWS },
+    prices: copyPrices,
+    cacheReadByModel: { ...MODEL_CACHE_READ_RATE },
+    cacheReadBySurface: copySurface,
+    cacheReadByProvider: { ...CACHE_READ_RATE },
+    cacheWriteByModel: { ...MODEL_CACHE_WRITE_RATE },
+    cacheWriteByProvider: { ...CACHE_WRITE_RATE },
+    defaultCacheReadRate: DEFAULT_CACHE_READ_RATE,
+    defaultCacheWriteRate: DEFAULT_CACHE_WRITE_RATE,
+    defaultContextWindow: DEFAULT_CONTEXT_WINDOW,
+  };
+}

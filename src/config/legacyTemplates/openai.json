@@ -1,0 +1,224 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "openai",
+      "name": "OpenAI",
+      "kind": "generic",
+      "description": "GPT models",
+      "hint": "Pay-per-use via OpenAI API key (platform.openai.com).",
+      "keyUrl": "https://platform.openai.com/api-keys",
+      "envKey": "OPENAI_API_KEY",
+      "flatFee": false,
+      "protocols": [
+        {
+          "protocol": "openai-chat",
+          "baseUrl": "https://api.openai.com/v1",
+          "auth": "bearer",
+          "nativeTools": true
+        },
+        {
+          "protocol": "openai-responses",
+          "baseUrl": "https://api.openai.com/v1",
+          "auth": "bearer",
+          "nativeTools": true
+        }
+      ],
+      "quirks": {
+        "useMaxCompletionTokens": true
+      },
+      "defaultModel": "gpt-6.1-sol",
+      "models": {
+        "list": [
+          {
+            "id": "gpt-6-astra",
+            "name": "GPT-6 Astra",
+            "description": "Frontier GPT-6 ($10/$50), 1M context — calls tools over the Responses API only; through a Chat Completions proxy, agent turns use text tools",
+            "contextWindow": 1050000,
+            "price": {
+              "in": 10,
+              "out": 50
+            },
+            "supports": {
+              "responses": true
+            }
+          },
+          {
+            "id": "gpt-6.1-sol",
+            "name": "GPT-6.1 Sol",
+            "description": "Near-Astra for less ($2/$10), 1M context — calls tools over the Responses API only; through a Chat Completions proxy, agent turns use text tools",
+            "contextWindow": 1050000,
+            "price": {
+              "in": 2,
+              "out": 10,
+              "cacheReadRatio": 0.05
+            },
+            "supports": {
+              "responses": true
+            }
+          },
+          {
+            "id": "gpt-6-sol",
+            "name": "GPT-6 Sol",
+            "description": "Previous Sol ($2/$10), kept for pinned configs — unlike 6.1 Sol, calls tools natively through a Chat Completions proxy",
+            "contextWindow": 1050000,
+            "price": {
+              "in": 2,
+              "out": 10
+            },
+            "supports": {
+              "responses": true
+            }
+          },
+          {
+            "id": "gpt-6-luna",
+            "name": "GPT-6 Luna",
+            "description": "Cheapest GPT-6 ($0.10/$0.50), 1M context",
+            "contextWindow": 1050000,
+            "price": {
+              "in": 0.1,
+              "out": 0.5
+            },
+            "supports": {
+              "responses": true
+            }
+          },
+          {
+            "id": "gpt-5.6-sol",
+            "name": "GPT-5.6 Sol",
+            "description": "GPT-5.6 flagship ($4/$20) — reasons with tools on Chat Completions too, e.g. through a proxy",
+            "contextWindow": 1050000,
+            "price": {
+              "in": 4,
+              "out": 20
+            },
+            "supports": {
+              "responses": true
+            }
+          },
+          {
+            "id": "gpt-5.6-terra",
+            "name": "GPT-5.6 Terra",
+            "description": "Balanced — GPT-5.5 quality at about half the price",
+            "contextWindow": 1050000,
+            "price": {
+              "in": 2,
+              "out": 12
+            },
+            "supports": {
+              "responses": true
+            }
+          },
+          {
+            "id": "gpt-5.6-luna",
+            "name": "GPT-5.6 Luna",
+            "description": "Fast and cheap — high-volume workloads",
+            "contextWindow": 1050000,
+            "price": {
+              "in": 0.2,
+              "out": 1.2
+            },
+            "supports": {
+              "responses": true
+            }
+          },
+          {
+            "id": "gpt-5.5",
+            "replacedBy": "gpt-5.6-sol",
+            "contextWindow": 1200000,
+            "price": {
+              "in": 5,
+              "out": 30,
+              "cacheWriteRatio": 1
+            }
+          },
+          {
+            "id": "gpt-5.4",
+            "replacedBy": "gpt-5.6-terra",
+            "contextWindow": 1050000,
+            "price": {
+              "in": 2.5,
+              "out": 15,
+              "cacheWriteRatio": 1
+            }
+          },
+          {
+            "id": "gpt-5.4-mini",
+            "replacedBy": "gpt-5.6-luna",
+            "contextWindow": 400000,
+            "price": {
+              "in": 0.75,
+              "out": 4.5,
+              "cacheWriteRatio": 1
+            }
+          }
+        ],
+        "endpoint": null
+      },
+      "families": [
+        {
+          "match": "*",
+          "supports": {
+            "temperature": false,
+            "responses": false,
+            "images": true
+          }
+        },
+        {
+          "match": [
+            "gpt-5*",
+            "gpt-6*"
+          ],
+          "reasoning": {
+            "tiers": [
+              "low",
+              "medium",
+              "high",
+              "max"
+            ],
+            "maxSentAs": "xhigh"
+          }
+        },
+        {
+          "match": [
+            "gpt-5-6",
+            "gpt-5-6-*",
+            "gpt-6",
+            "gpt-6-*"
+          ],
+          "reasoning": {
+            "tiers": [
+              "low",
+              "medium",
+              "high",
+              "max"
+            ],
+            "maxSentAs": "max"
+          }
+        },
+        {
+          "match": [
+            "gpt-6-luna",
+            "gpt-6-luna-*",
+            "gpt-6-sol",
+            "gpt-6-sol-*"
+          ],
+          "reasoning": {
+            "offWithTools": true
+          }
+        },
+        {
+          "match": [
+            "gpt-6-1-sol",
+            "gpt-6-1-sol-*",
+            "gpt-6-astra",
+            "gpt-6-astra-*"
+          ],
+          "supports": {
+            "toolsOnChat": false
+          }
+        }
+      ]
+    }
+  ]
+}

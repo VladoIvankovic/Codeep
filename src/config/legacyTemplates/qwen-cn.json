@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "qwen-cn",
+      "name": "Qwen China — Coding Plan",
+      "kind": "generic",
+      "description": "Qwen Coding Plan subscription (China)",
+      "hint": "Uses your Qwen Coding Plan (China). sk-sp-… key from Bailian.",
+      "keyUrl": "https://bailian.console.aliyun.com/",
+      "envKey": "BAILIAN_CODING_PLAN_CN_API_KEY",
+      "flatFee": true,
+      "protocols": [
+        {
+          "protocol": "openai-chat",
+          "baseUrl": "https://coding.dashscope.aliyuncs.com/v1",
+          "auth": "bearer",
+          "nativeTools": true
+        }
+      ],
+      "quirks": {
+        "noStreamWithTools": true,
+        "maxOutputTokens": 65536
+      },
+      "defaultModel": "qwen3.7-plus",
+      "models": {
+        "list": [
+          {
+            "id": "qwen3.7-plus",
+            "name": "Qwen3.7-Plus",
+            "description": "Recommended current model for coding, reasoning, and vision",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.4,
+              "out": 1.6,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "qwen3.6-plus",
+            "name": "Qwen3.6-Plus",
+            "description": "Fast multimodal model with a 1M context window",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.5,
+              "out": 3,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "qwen3.5-plus",
+            "name": "Qwen3.5-Plus",
+            "description": "Efficient general-purpose Coding Plan model",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.4,
+              "out": 2.4,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "qwen3-coder-plus",
+            "replacedBy": "qwen3.7-plus"
+          },
+          {
+            "id": "qwen3-coder-next",
+            "replacedBy": "qwen3.7-plus"
+          },
+          {
+            "id": "qwen3.7-max",
+            "replacedBy": "qwen3.7-plus",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 2.5,
+              "out": 7.5,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "qwen3-max",
+            "replacedBy": "qwen3.7-plus"
+          }
+        ],
+        "endpoint": null
+      },
+      "families": []
+    }
+  ]
+}

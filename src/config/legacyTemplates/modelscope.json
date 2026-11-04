@@ -1,0 +1,683 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "modelscope",
+      "name": "ModelScope (free Qwen)",
+      "kind": "generic",
+      "description": "Live free-model catalog via ModelScope",
+      "hint": "Fetches the live free catalog for your ModelScope token; availability and limits vary by account.",
+      "keyUrl": "https://modelscope.cn/my/myaccesstoken",
+      "envKey": "MODELSCOPE_API_KEY",
+      "flatFee": true,
+      "protocols": [
+        {
+          "protocol": "openai-chat",
+          "baseUrl": "https://api-inference.modelscope.cn/v1",
+          "auth": "bearer",
+          "nativeTools": true
+        }
+      ],
+      "quirks": {
+        "noStreamWithTools": true,
+        "maxOutputTokens": 65536
+      },
+      "defaultModel": "Qwen/Qwen3.5-397B-A17B",
+      "models": {
+        "list": [
+          {
+            "id": "Qwen/Qwen3.5-397B-A17B",
+            "name": "Qwen3.5 397B",
+            "description": "Fallback model shown until the live catalog loads",
+            "contextWindow": 262144,
+            "price": {
+              "in": 0,
+              "out": 0
+            }
+          },
+          {
+            "id": "Qwen/Qwen3-Coder-480B-A35B-Instruct",
+            "replacedBy": "Qwen/Qwen3.5-397B-A17B",
+            "contextWindow": 262144,
+            "price": {
+              "in": 0,
+              "out": 0
+            }
+          },
+          {
+            "id": "glm-5.3",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 1.4,
+              "out": 4.4
+            }
+          },
+          {
+            "id": "glm-5.3-flash",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.15,
+              "out": 0.5
+            }
+          },
+          {
+            "id": "glm-5.3-flashx",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.37,
+              "out": 1.25
+            }
+          },
+          {
+            "id": "glm-5.2",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 1.4,
+              "out": 4.4
+            }
+          },
+          {
+            "id": "glm-5.1",
+            "hidden": true,
+            "contextWindow": 200000,
+            "price": {
+              "in": 1.4,
+              "out": 4.4
+            }
+          },
+          {
+            "id": "glm-5-turbo",
+            "hidden": true,
+            "contextWindow": 202752,
+            "price": {
+              "in": 1.2,
+              "out": 4
+            }
+          },
+          {
+            "id": "gpt-6.1-sol",
+            "hidden": true,
+            "contextWindow": 1050000,
+            "price": {
+              "in": 2,
+              "out": 10,
+              "cacheReadRatio": 0.05
+            }
+          },
+          {
+            "id": "gpt-6-sol",
+            "hidden": true,
+            "contextWindow": 1050000,
+            "price": {
+              "in": 2,
+              "out": 10
+            }
+          },
+          {
+            "id": "gpt-6-luna",
+            "hidden": true,
+            "contextWindow": 1050000,
+            "price": {
+              "in": 0.1,
+              "out": 0.5
+            }
+          },
+          {
+            "id": "gpt-6-astra",
+            "hidden": true,
+            "contextWindow": 1050000,
+            "price": {
+              "in": 10,
+              "out": 50
+            }
+          },
+          {
+            "id": "gpt-5.6-sol",
+            "hidden": true,
+            "contextWindow": 1050000,
+            "price": {
+              "in": 4,
+              "out": 20
+            }
+          },
+          {
+            "id": "gpt-5.6-terra",
+            "hidden": true,
+            "contextWindow": 1050000,
+            "price": {
+              "in": 2,
+              "out": 12
+            }
+          },
+          {
+            "id": "gpt-5.6-luna",
+            "hidden": true,
+            "contextWindow": 1050000,
+            "price": {
+              "in": 0.2,
+              "out": 1.2
+            }
+          },
+          {
+            "id": "gpt-5.5",
+            "hidden": true,
+            "contextWindow": 1200000,
+            "price": {
+              "in": 5,
+              "out": 30,
+              "cacheWriteRatio": 1
+            }
+          },
+          {
+            "id": "gpt-5.4",
+            "hidden": true,
+            "contextWindow": 1050000,
+            "price": {
+              "in": 2.5,
+              "out": 15,
+              "cacheWriteRatio": 1
+            }
+          },
+          {
+            "id": "gpt-5.4-mini",
+            "hidden": true,
+            "contextWindow": 400000,
+            "price": {
+              "in": 0.75,
+              "out": 4.5,
+              "cacheWriteRatio": 1
+            }
+          },
+          {
+            "id": "claude-fable-5-1",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 10,
+              "out": 50,
+              "cacheReadRatio": 0.025
+            }
+          },
+          {
+            "id": "claude-fable-5",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 10,
+              "out": 50
+            }
+          },
+          {
+            "id": "claude-opus-5-5",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 4,
+              "out": 20,
+              "cacheReadRatio": 0.05
+            }
+          },
+          {
+            "id": "claude-opus-5",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 5,
+              "out": 25
+            }
+          },
+          {
+            "id": "claude-sonnet-4-6",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 3,
+              "out": 15
+            }
+          },
+          {
+            "id": "claude-sonnet-5-5",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 2,
+              "out": 10
+            }
+          },
+          {
+            "id": "claude-sonnet-5",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 2,
+              "out": 10
+            }
+          },
+          {
+            "id": "claude-haiku-5-5",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.1,
+              "out": 0.5,
+              "longPrompt": {
+                "over": 100000,
+                "in": 0.5,
+                "out": 2.5
+              }
+            }
+          },
+          {
+            "id": "claude-haiku-4-5-20251001",
+            "hidden": true,
+            "contextWindow": 200000,
+            "price": {
+              "in": 1,
+              "out": 5
+            }
+          },
+          {
+            "id": "deepseek-flash",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.3,
+              "out": 1.2
+            }
+          },
+          {
+            "id": "deepseek-v4-pro",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 1.32,
+              "out": 3.96,
+              "cacheReadRatio": 0.03333333333333333
+            }
+          },
+          {
+            "id": "deepseek-v4-flash",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.3,
+              "out": 1.2
+            }
+          },
+          {
+            "id": "gemini-4-argon",
+            "hidden": true,
+            "contextWindow": 1048576,
+            "price": {
+              "in": 2,
+              "out": 10,
+              "cacheReadRatio": 0.05,
+              "cacheWriteRatio": 1
+            }
+          },
+          {
+            "id": "gemini-3.1-pro-preview",
+            "hidden": true,
+            "contextWindow": 1048576,
+            "price": {
+              "in": 2,
+              "out": 12
+            }
+          },
+          {
+            "id": "gemini-3.8-flash",
+            "hidden": true,
+            "contextWindow": 1048576,
+            "price": {
+              "in": 0.75,
+              "out": 3.75
+            }
+          },
+          {
+            "id": "gemini-3.7-flash",
+            "hidden": true,
+            "contextWindow": 1048576,
+            "price": {
+              "in": 0.75,
+              "out": 3.75
+            }
+          },
+          {
+            "id": "gemini-3.6-flash",
+            "hidden": true,
+            "contextWindow": 1048576,
+            "price": {
+              "in": 0.75,
+              "out": 3.75
+            }
+          },
+          {
+            "id": "gemini-3.5-flash",
+            "hidden": true,
+            "contextWindow": 1048576,
+            "price": {
+              "in": 1.5,
+              "out": 9
+            }
+          },
+          {
+            "id": "gemini-3.5-flash-lite",
+            "hidden": true,
+            "contextWindow": 1048576,
+            "price": {
+              "in": 0.3,
+              "out": 2.5
+            }
+          },
+          {
+            "id": "gemini-3-flash-preview",
+            "hidden": true,
+            "contextWindow": 1048576,
+            "price": {
+              "in": 0.5,
+              "out": 3
+            }
+          },
+          {
+            "id": "MiniMax-M3.1-Flash",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.15,
+              "out": 0.6
+            }
+          },
+          {
+            "id": "MiniMax-M3",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.3,
+              "out": 1.2,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "kimi-k3",
+            "hidden": true,
+            "contextWindow": 1048576,
+            "price": {
+              "in": 3,
+              "out": 15
+            }
+          },
+          {
+            "id": "kimi-k2.7-code",
+            "hidden": true,
+            "contextWindow": 262144,
+            "price": {
+              "in": 0.95,
+              "out": 4
+            }
+          },
+          {
+            "id": "kimi-k2.7-code-highspeed",
+            "hidden": true,
+            "contextWindow": 262144,
+            "price": {
+              "in": 1.9,
+              "out": 8
+            }
+          },
+          {
+            "id": "kimi-k2.6",
+            "hidden": true,
+            "contextWindow": 262144,
+            "price": {
+              "in": 0.95,
+              "out": 4
+            }
+          },
+          {
+            "id": "kimi-for-coding",
+            "hidden": true,
+            "contextWindow": 1048576,
+            "price": {
+              "in": 0.95,
+              "out": 4
+            }
+          },
+          {
+            "id": "kimi-for-coding-highspeed",
+            "hidden": true,
+            "contextWindow": 262144,
+            "price": {
+              "in": 0.95,
+              "out": 4
+            }
+          },
+          {
+            "id": "k3",
+            "hidden": true,
+            "contextWindow": 1048576,
+            "price": {
+              "in": 3,
+              "out": 15
+            }
+          },
+          {
+            "id": "k3-256k",
+            "hidden": true,
+            "contextWindow": 262144,
+            "price": {
+              "in": 3,
+              "out": 15
+            }
+          },
+          {
+            "id": "grok-4.7",
+            "hidden": true,
+            "contextWindow": 500000,
+            "price": {
+              "in": 2,
+              "out": 6,
+              "cacheReadRatio": 0.25
+            }
+          },
+          {
+            "id": "grok-4.6",
+            "hidden": true,
+            "contextWindow": 500000,
+            "price": {
+              "in": 2,
+              "out": 6,
+              "cacheReadRatio": 0.25
+            }
+          },
+          {
+            "id": "grok-4.5",
+            "hidden": true,
+            "contextWindow": 500000,
+            "price": {
+              "in": 2,
+              "out": 6,
+              "cacheReadRatio": 0.15
+            }
+          },
+          {
+            "id": "grok-build-0.1",
+            "hidden": true,
+            "contextWindow": 256000,
+            "price": {
+              "in": 1,
+              "out": 2,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "grok-4.3",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 1.25,
+              "out": 2.5,
+              "cacheReadRatio": 0.16
+            }
+          },
+          {
+            "id": "grok-code-fast-1",
+            "hidden": true,
+            "contextWindow": 256000,
+            "price": {
+              "in": 0.2,
+              "out": 1.5
+            }
+          },
+          {
+            "id": "grok-4-fast-reasoning",
+            "hidden": true,
+            "contextWindow": 2000000,
+            "price": {
+              "in": 0.2,
+              "out": 0.5
+            }
+          },
+          {
+            "id": "qwen3.8-max",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 2,
+              "out": 6
+            }
+          },
+          {
+            "id": "qwen3.8-flash",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.15,
+              "out": 0.47
+            }
+          },
+          {
+            "id": "qwen3.7-max",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 2.5,
+              "out": 7.5
+            }
+          },
+          {
+            "id": "qwen3.8-max-preview",
+            "hidden": true,
+            "contextWindow": 1000000
+          },
+          {
+            "id": "qwen3.7-plus",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.4,
+              "out": 1.6
+            }
+          },
+          {
+            "id": "qwen3.6-plus",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.5,
+              "out": 3
+            }
+          },
+          {
+            "id": "qwen3.5-plus",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.4,
+              "out": 2.4
+            }
+          },
+          {
+            "id": "qwen3.6-flash",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.25,
+              "out": 1.5
+            }
+          },
+          {
+            "id": "openai/gpt-5.5",
+            "hidden": true,
+            "contextWindow": 1050000
+          }
+        ],
+        "endpoint": "/models"
+      },
+      "families": [
+        {
+          "match": [
+            "gemini-4-argon",
+            "gemini-4-argon-*"
+          ],
+          "outputFloor": {
+            "default": 32768
+          },
+          "requestTimeoutMs": 300000
+        },
+        {
+          "match": [
+            "claude-fable-5",
+            "claude-fable-5-*",
+            "claude-opus-5",
+            "claude-opus-5-*",
+            "claude-opus-4-8",
+            "claude-opus-4-8-*",
+            "claude-opus-4-7",
+            "claude-opus-4-7-*",
+            "claude-sonnet-5",
+            "claude-sonnet-5-*",
+            "claude-haiku-5",
+            "claude-haiku-5-*",
+            "kimi-k3",
+            "kimi-k3-*",
+            "kimi-k2-7-code",
+            "kimi-k2-7-code-*",
+            "kimi-for-coding",
+            "kimi-for-coding-*",
+            "k3",
+            "k3-*",
+            "gemini-3-7-flash",
+            "gemini-3-7-flash-*",
+            "gemini-3-8-flash",
+            "gemini-3-8-flash-*",
+            "gemini-4-argon",
+            "gemini-4-argon-*",
+            "gpt-6",
+            "gpt-6-*"
+          ],
+          "supports": {
+            "temperature": false
+          }
+        },
+        {
+          "match": [
+            "claude-haiku-5-5",
+            "claude-haiku-5-5-*",
+            "claude-opus-5-5",
+            "claude-opus-5-5-*",
+            "claude-sonnet-5-5",
+            "claude-sonnet-5-5-*"
+          ],
+          "outputFloor": {
+            "default": 32768,
+            "max": 65536
+          }
+        }
+      ]
+    }
+  ]
+}

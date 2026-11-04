@@ -1709,3 +1709,37 @@ export function resolveReasoningTier(providerId: string, model: string, tier: Re
   }
   return 'auto';
 }
+
+// ---------------------------------------------------------------------------
+// Read-only seam for the golden test of step 3.2, deleted in 3.7.
+//
+// The retired-model map, the list of models that reject sampling parameters and
+// the display order are private. The generator of the legacy templates
+// (scripts/generate-legacy-templates.ts) and the golden test (src/providers/golden)
+// need them as data. This returns COPIES; nothing here changes behaviour and
+// nothing reads it in production code. (The inline model lists inside
+// minResponseTokensFor, toolsForceReasoningOff and the reasoning gates are NOT
+// exposed: the generator finds them by calling those functions.)
+// ---------------------------------------------------------------------------
+
+export interface LegacyCatalogue {
+  /** PROVIDERS, deep copy, key order as declared. */
+  providers: Record<string, ProviderConfig>;
+  /** RETIRED_MODEL_REPLACEMENTS, deep copy. */
+  retired: Record<string, Record<string, string>>;
+  /** SAMPLING_PARAMS_REJECTED, as written (not canonicalised). */
+  samplingRejected: string[];
+  /** DISPLAY_ORDER. */
+  displayOrder: string[];
+}
+
+export function legacyCatalogueForGolden(): LegacyCatalogue {
+  const retired: Record<string, Record<string, string>> = {};
+  for (const [id, map] of Object.entries(RETIRED_MODEL_REPLACEMENTS)) retired[id] = { ...map };
+  return {
+    providers: JSON.parse(JSON.stringify(PROVIDERS)) as Record<string, ProviderConfig>,
+    retired,
+    samplingRejected: [...SAMPLING_PARAMS_REJECTED],
+    displayOrder: [...DISPLAY_ORDER],
+  };
+}

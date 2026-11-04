@@ -1,0 +1,192 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "anthropic",
+      "name": "Anthropic",
+      "kind": "generic",
+      "description": "Claude AI models",
+      "hint": "Pay-per-use via Anthropic API key (console.anthropic.com).",
+      "envKey": "ANTHROPIC_API_KEY",
+      "flatFee": false,
+      "protocols": [
+        {
+          "protocol": "anthropic",
+          "baseUrl": "https://api.anthropic.com",
+          "auth": "x-api-key",
+          "nativeTools": true
+        }
+      ],
+      "quirks": {},
+      "defaultModel": "claude-opus-5-5",
+      "models": {
+        "list": [
+          {
+            "id": "claude-fable-5-1",
+            "name": "Claude Fable 5.1",
+            "description": "Most capable — hardest reasoning & long-horizon agentic work",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 10,
+              "out": 50,
+              "cacheReadRatio": 0.025
+            }
+          },
+          {
+            "id": "claude-opus-5-5",
+            "name": "Claude Opus 5.5",
+            "description": "Complex agentic coding & deep reasoning — $4/$20, 1M context",
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "price": {
+              "in": 4,
+              "out": 20,
+              "cacheReadRatio": 0.05
+            }
+          },
+          {
+            "id": "claude-fable-5",
+            "name": "Claude Fable 5",
+            "description": "Superseded by 5.1 — same price, kept for pinned configs",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 10,
+              "out": 50
+            }
+          },
+          {
+            "id": "claude-opus-5",
+            "name": "Claude Opus 5",
+            "description": "Legacy since Opus 5.5 — kept for pinned configs",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 5,
+              "out": 25
+            }
+          },
+          {
+            "id": "claude-sonnet-5-5",
+            "name": "Claude Sonnet 5.5",
+            "description": "Best balance of speed and intelligence — $2/$10, 1M context",
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "price": {
+              "in": 2,
+              "out": 10
+            }
+          },
+          {
+            "id": "claude-sonnet-5",
+            "name": "Claude Sonnet 5",
+            "description": "Previous Sonnet — kept for pinned configs",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 2,
+              "out": 10
+            }
+          },
+          {
+            "id": "claude-haiku-5-5",
+            "name": "Claude Haiku 5.5",
+            "description": "Fastest, for high-volume work — $0.10/$0.50 (prompts over 100K tokens $0.50/$2.50), 1M context",
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "price": {
+              "in": 0.1,
+              "out": 0.5,
+              "longPrompt": {
+                "over": 100000,
+                "in": 0.5,
+                "out": 2.5
+              }
+            }
+          },
+          {
+            "id": "claude-haiku-4-5-20251001",
+            "name": "Claude Haiku 4.5",
+            "description": "Previous Haiku — kept for pinned configs",
+            "contextWindow": 200000,
+            "price": {
+              "in": 1,
+              "out": 5
+            }
+          },
+          {
+            "id": "claude-sonnet-4-6",
+            "hidden": true,
+            "contextWindow": 1000000,
+            "price": {
+              "in": 3,
+              "out": 15
+            }
+          }
+        ],
+        "endpoint": null
+      },
+      "families": [
+        {
+          "match": "*",
+          "supports": {
+            "images": true
+          }
+        },
+        {
+          "match": [
+            "claude-fable-5",
+            "claude-fable-5-*",
+            "claude-opus-5",
+            "claude-opus-5-*",
+            "claude-opus-4-8",
+            "claude-opus-4-8-*",
+            "claude-opus-4-7",
+            "claude-opus-4-7-*",
+            "claude-sonnet-5",
+            "claude-sonnet-5-*",
+            "claude-haiku-5",
+            "claude-haiku-5-*"
+          ],
+          "supports": {
+            "temperature": false
+          }
+        },
+        {
+          "match": [
+            "claude-opus-5*",
+            "claude-opus-4-5*",
+            "claude-opus-4-6*",
+            "claude-opus-4-7*",
+            "claude-opus-4-8*",
+            "claude-opus-4-9*",
+            "claude-sonnet-4-6*",
+            "claude-sonnet-5*",
+            "claude-fable-5*",
+            "claude-haiku-5*"
+          ],
+          "reasoning": {
+            "tiers": [
+              "low",
+              "medium",
+              "high",
+              "max"
+            ],
+            "maxSentAs": "max"
+          }
+        },
+        {
+          "match": [
+            "claude-haiku-5-5",
+            "claude-haiku-5-5-*",
+            "claude-opus-5-5",
+            "claude-opus-5-5-*",
+            "claude-sonnet-5-5",
+            "claude-sonnet-5-5-*"
+          ],
+          "outputFloor": {
+            "default": 32768,
+            "max": 65536
+          }
+        }
+      ]
+    }
+  ]
+}

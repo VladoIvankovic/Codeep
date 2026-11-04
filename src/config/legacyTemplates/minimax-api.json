@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "minimax-api",
+      "name": "MiniMax API (pay-per-use)",
+      "kind": "generic",
+      "description": "MiniMax models via API key",
+      "hint": "Pay-per-use via MiniMax API key (minimaxi.com → API Keys).",
+      "keyUrl": "https://platform.minimax.io",
+      "envKey": "MINIMAX_API_KEY",
+      "flatFee": false,
+      "protocols": [
+        {
+          "protocol": "openai-chat",
+          "baseUrl": "https://api.minimax.io/v1",
+          "auth": "bearer",
+          "nativeTools": true
+        }
+      ],
+      "quirks": {},
+      "defaultModel": "MiniMax-M3.1-Flash",
+      "models": {
+        "list": [
+          {
+            "id": "MiniMax-M3.1-Flash",
+            "name": "MiniMax M3.1 Flash",
+            "description": "Latest MiniMax model — 1M context, thinking always on, tunable depth",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.15,
+              "out": 0.6
+            }
+          },
+          {
+            "id": "MiniMax-M3",
+            "name": "MiniMax M3",
+            "description": "Previous MiniMax flagship — 1M context",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.3,
+              "out": 1.2,
+              "cacheReadRatio": 0.2
+            }
+          }
+        ],
+        "endpoint": null
+      },
+      "families": [
+        {
+          "match": [
+            "minimax-m3-1-flash",
+            "minimax-m3-1-flash-*"
+          ],
+          "reasoning": {
+            "tiers": [
+              "low",
+              "medium",
+              "high",
+              "max"
+            ],
+            "maxSentAs": "max"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,127 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "z.ai-cn",
+      "name": "Z.AI China (ZhipuAI)",
+      "kind": "generic",
+      "description": "GLM Coding Plan (China)",
+      "hint": "Uses your ZhipuAI China subscription.",
+      "keyUrl": "https://open.bigmodel.cn/glm-coding",
+      "envKey": "ZAI_CN_API_KEY",
+      "flatFee": true,
+      "protocols": [
+        {
+          "protocol": "openai-chat",
+          "baseUrl": "https://open.bigmodel.cn/api/coding/paas/v4",
+          "auth": "bearer",
+          "nativeTools": true
+        },
+        {
+          "protocol": "anthropic",
+          "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+          "auth": "bearer",
+          "nativeTools": true,
+          "preferredBy": [
+            "mac"
+          ]
+        }
+      ],
+      "quirks": {
+        "maxOutputTokens": 131072
+      },
+      "defaultModel": "glm-5.3",
+      "models": {
+        "list": [
+          {
+            "id": "glm-5.3",
+            "name": "GLM-5.3",
+            "description": "Latest flagship for project-scale engineering (1M context)",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 1.4,
+              "out": 4.4
+            }
+          },
+          {
+            "id": "glm-5.3-flash",
+            "name": "GLM-5.3 Flash",
+            "description": "Same 1M context, much lighter on plan quota",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.15,
+              "out": 0.5
+            }
+          },
+          {
+            "id": "glm-5.2",
+            "replacedBy": "glm-5.3",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 1.4,
+              "out": 4.4
+            }
+          },
+          {
+            "id": "glm-5.1",
+            "replacedBy": "glm-5.3",
+            "contextWindow": 200000,
+            "price": {
+              "in": 1.4,
+              "out": 4.4
+            }
+          },
+          {
+            "id": "glm-5",
+            "replacedBy": "glm-5.3"
+          },
+          {
+            "id": "glm-5-turbo",
+            "replacedBy": "glm-5.3-flash",
+            "contextWindow": 202752,
+            "price": {
+              "in": 1.2,
+              "out": 4
+            }
+          }
+        ],
+        "endpoint": null
+      },
+      "families": [
+        {
+          "match": [
+            "glm-5-2",
+            "glm-5-2-*"
+          ],
+          "reasoning": {
+            "tiers": [
+              "high",
+              "max"
+            ],
+            "maxSentAs": "max",
+            "param": {
+              "anthropic": "reasoning_effort"
+            }
+          }
+        },
+        {
+          "match": [
+            "glm-5-3",
+            "glm-5-3-*"
+          ],
+          "reasoning": {
+            "tiers": [
+              "low",
+              "high",
+              "max"
+            ],
+            "maxSentAs": "max",
+            "param": {
+              "anthropic": "reasoning_effort"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

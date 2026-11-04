@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "ollama",
+      "name": "Ollama (local)",
+      "kind": "ollama",
+      "description": "Run models locally with Ollama",
+      "hint": "Runs locally — no API key or account needed.",
+      "flatFee": false,
+      "protocols": [
+        {
+          "protocol": "openai-chat",
+          "baseUrl": "http://localhost:11434/v1",
+          "auth": "none",
+          "nativeTools": true
+        }
+      ],
+      "quirks": {},
+      "defaultModel": "llama3.2",
+      "models": {
+        "list": [],
+        "endpoint": "/api/tags"
+      },
+      "families": []
+    }
+  ]
+}

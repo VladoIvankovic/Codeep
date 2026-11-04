@@ -1,0 +1,105 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "qwen-api",
+      "name": "Qwen (Alibaba) API (pay-per-use)",
+      "kind": "generic",
+      "description": "Alibaba Model Studio Qwen models via API key",
+      "hint": "Pay-per-use via Alibaba Model Studio key (DASHSCOPE_API_KEY).",
+      "keyUrl": "https://modelstudio.console.alibabacloud.com/",
+      "envKey": "DASHSCOPE_API_KEY",
+      "flatFee": false,
+      "protocols": [
+        {
+          "protocol": "openai-chat",
+          "baseUrl": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+          "auth": "bearer",
+          "nativeTools": true
+        }
+      ],
+      "quirks": {
+        "noStreamWithTools": true,
+        "maxOutputTokens": 65536
+      },
+      "defaultModel": "qwen3.8-max",
+      "models": {
+        "list": [
+          {
+            "id": "qwen3.8-max",
+            "name": "Qwen3.8-Max",
+            "description": "Latest flagship for complex coding and reasoning (1M context)",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 2,
+              "out": 6,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "qwen3.8-flash",
+            "name": "Qwen3.8-Flash",
+            "description": "Low-latency, low-cost multimodal model (1M context)",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.15,
+              "out": 0.47,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "qwen3.7-max",
+            "name": "Qwen3.7-Max",
+            "description": "Previous flagship for complex coding and reasoning",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 2.5,
+              "out": 7.5,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "qwen3.7-plus",
+            "name": "Qwen3.7-Plus",
+            "description": "Balanced quality, speed, and price (1M context)",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.4,
+              "out": 1.6,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "qwen3.6-flash",
+            "name": "Qwen3.6-Flash",
+            "description": "Previous low-latency, low-cost multimodal model",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.25,
+              "out": 1.5,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "qwen3-coder-plus",
+            "replacedBy": "qwen3.7-plus"
+          },
+          {
+            "id": "qwen3-coder-next",
+            "replacedBy": "qwen3.7-plus"
+          },
+          {
+            "id": "qwen3-coder-flash",
+            "replacedBy": "qwen3.6-flash"
+          },
+          {
+            "id": "qwen3-max",
+            "replacedBy": "qwen3.7-max"
+          }
+        ],
+        "endpoint": null
+      },
+      "families": []
+    }
+  ]
+}

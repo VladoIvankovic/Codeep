@@ -1,0 +1,174 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "google",
+      "name": "Google AI",
+      "kind": "google",
+      "description": "Gemini models",
+      "hint": "Pay-per-use via Google AI API key (aistudio.google.com). Gemini 4 Argon needs a paid-tier key.",
+      "keyUrl": "https://aistudio.google.com/apikey",
+      "envKey": "GOOGLE_API_KEY",
+      "flatFee": false,
+      "protocols": [
+        {
+          "protocol": "openai-chat",
+          "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+          "auth": "bearer",
+          "nativeTools": true
+        },
+        {
+          "protocol": "gemini",
+          "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+          "auth": "x-goog-api-key",
+          "nativeTools": true,
+          "preferredBy": [
+            "mac"
+          ]
+        }
+      ],
+      "quirks": {},
+      "defaultModel": "gemini-4-argon",
+      "models": {
+        "list": [
+          {
+            "id": "gemini-4-argon",
+            "name": "Gemini 4 Argon",
+            "description": "Flagship reasoning model — 1M context, paid API key only",
+            "contextWindow": 1048576,
+            "price": {
+              "in": 2,
+              "out": 10,
+              "cacheReadRatio": 0.05,
+              "cacheWriteRatio": 1
+            }
+          },
+          {
+            "id": "gemini-3.1-pro-preview",
+            "name": "Gemini 3.1 Pro",
+            "description": "Previous Pro model (preview)",
+            "contextWindow": 1048576,
+            "price": {
+              "in": 2,
+              "out": 12
+            }
+          },
+          {
+            "id": "gemini-3.8-flash",
+            "name": "Gemini 3.8 Flash",
+            "description": "Latest production Flash model — adjustable thinking, 64K output",
+            "contextWindow": 1048576,
+            "price": {
+              "in": 0.75,
+              "out": 3.75
+            }
+          },
+          {
+            "id": "gemini-3.6-flash",
+            "name": "Gemini 3.6 Flash",
+            "description": "Earlier production Flash model",
+            "contextWindow": 1048576,
+            "price": {
+              "in": 0.75,
+              "out": 3.75
+            }
+          },
+          {
+            "id": "gemini-3.5-flash-lite",
+            "name": "Gemini 3.5 Flash-Lite",
+            "description": "Latest low-latency, low-cost workhorse",
+            "contextWindow": 1048576,
+            "price": {
+              "in": 0.3,
+              "out": 2.5
+            }
+          },
+          {
+            "id": "gemini-3.1-flash-lite",
+            "replacedBy": "gemini-3.5-flash-lite"
+          },
+          {
+            "id": "gemini-3-flash-preview",
+            "replacedBy": "gemini-3.6-flash",
+            "contextWindow": 1048576,
+            "price": {
+              "in": 0.5,
+              "out": 3
+            }
+          },
+          {
+            "id": "gemini-3-pro-preview",
+            "replacedBy": "gemini-3.1-pro-preview"
+          },
+          {
+            "id": "gemini-3.7-flash",
+            "replacedBy": "gemini-3.8-flash",
+            "contextWindow": 1048576,
+            "price": {
+              "in": 0.75,
+              "out": 3.75
+            }
+          },
+          {
+            "id": "gemini-3.5-flash",
+            "replacedBy": "gemini-3.6-flash",
+            "contextWindow": 1048576,
+            "price": {
+              "in": 1.5,
+              "out": 9
+            }
+          }
+        ],
+        "endpoint": null
+      },
+      "families": [
+        {
+          "match": "*",
+          "supports": {
+            "images": true
+          }
+        },
+        {
+          "match": "gemini-3*",
+          "reasoning": {
+            "tiers": [
+              "low",
+              "medium",
+              "high"
+            ]
+          }
+        },
+        {
+          "match": [
+            "gemini-4-argon",
+            "gemini-4-argon-*"
+          ],
+          "outputFloor": {
+            "default": 32768
+          },
+          "requestTimeoutMs": 300000,
+          "reasoning": {
+            "tiers": [
+              "low",
+              "medium",
+              "high"
+            ]
+          }
+        },
+        {
+          "match": [
+            "gemini-3-7-flash",
+            "gemini-3-7-flash-*",
+            "gemini-3-8-flash",
+            "gemini-3-8-flash-*",
+            "gemini-4-argon",
+            "gemini-4-argon-*"
+          ],
+          "supports": {
+            "temperature": false
+          }
+        }
+      ]
+    }
+  ]
+}

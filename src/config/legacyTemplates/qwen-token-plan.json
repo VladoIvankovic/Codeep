@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "qwen-token-plan",
+      "name": "Qwen (Alibaba) — Token Plan",
+      "kind": "generic",
+      "description": "Qwen Token Plan subscription (international)",
+      "hint": "Uses monthly Token Plan credits. Requires a separate sk-sp-… Token Plan key.",
+      "keyUrl": "https://modelstudio.console.alibabacloud.com/",
+      "envKey": "BAILIAN_TOKEN_PLAN_API_KEY",
+      "flatFee": true,
+      "protocols": [
+        {
+          "protocol": "openai-chat",
+          "baseUrl": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+          "auth": "bearer",
+          "nativeTools": true
+        }
+      ],
+      "quirks": {
+        "noStreamWithTools": true,
+        "maxOutputTokens": 131072
+      },
+      "defaultModel": "qwen3.8-max",
+      "models": {
+        "list": [
+          {
+            "id": "qwen3.8-max",
+            "name": "Qwen3.8-Max",
+            "description": "Token Plan flagship for complex agentic work (1M context)",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 2,
+              "out": 6,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "qwen3.8-flash",
+            "name": "Qwen3.8-Flash",
+            "description": "Low-latency, credit-efficient model (1M context)",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.15,
+              "out": 0.47,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "qwen3.7-max",
+            "name": "Qwen3.7-Max",
+            "description": "Previous flagship for complex coding and reasoning",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 2.5,
+              "out": 7.5,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "qwen3.7-plus",
+            "name": "Qwen3.7-Plus",
+            "description": "Balanced quality and throughput",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.4,
+              "out": 1.6,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "qwen3.6-plus",
+            "name": "Qwen3.6-Plus",
+            "description": "Team edition only — a Personal plan returns 403 for it",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.5,
+              "out": 3,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "qwen3.6-flash",
+            "name": "Qwen3.6-Flash",
+            "description": "Previous low-latency, credit-efficient model",
+            "contextWindow": 1000000,
+            "price": {
+              "in": 0.25,
+              "out": 1.5,
+              "cacheReadRatio": 0.2
+            }
+          },
+          {
+            "id": "qwen3.8-max-preview",
+            "replacedBy": "qwen3.8-max",
+            "contextWindow": 1000000
+          },
+          {
+            "id": "qwen3-coder-plus",
+            "replacedBy": "qwen3.7-plus"
+          },
+          {
+            "id": "qwen3-coder-next",
+            "replacedBy": "qwen3.7-plus"
+          },
+          {
+            "id": "qwen3-max",
+            "replacedBy": "qwen3.7-max"
+          }
+        ],
+        "endpoint": null
+      },
+      "families": []
+    }
+  ]
+}
