@@ -183,7 +183,7 @@
           ],
           "outputFloor": {
             "default": 32768,
-            "max": 65536
+            "max": 128000
           }
         }
       ]

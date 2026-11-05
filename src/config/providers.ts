@@ -1135,8 +1135,17 @@ export function getEffectiveMaxTokens(providerId: string, requested: number): nu
  * effort; Anthropic's notes say to "leave room in max_tokens for the thinking",
  * which spends the same limit as the answer. The task planner's 2048, or a
  * maxTokens lowered in /settings, could go on thinking alone and cut the reply
- * off. 32K is Codeep's own default; the Max tier gets 64K, where Anthropic's
- * advice for max effort on Opus 5 is "starting at 64k tokens".
+ * off. 32K is Codeep's own default; the Max tier gets 128K, the 5.5 models'
+ * published output ceiling. At Max thinking has no budget of its own (`max_tokens`
+ * is the only hard cap on it; effort is soft guidance), and Anthropic's effort
+ * page for Sonnet 5.5 says "For agentic coding, set `max_tokens` to 128,000, the
+ * model's maximum, and stream the response" (its task-budgets page: at xhigh or max
+ * "at least 64k"). The 64K this had before cost the owner's Mac app a run
+ * on 2026-11-03: Sonnet 5.5 at Max spent all 65,536 tokens thinking, before any
+ * text, three turns in a row; the Mac's floor is 128K now and so is this one.
+ * Only tokens used are billed, so a higher cap costs nothing until it is reached,
+ * and agent turns stream whenever they have a chunk handler (`useStreaming` in
+ * agentChat.ts).
  *
  * Claude Sonnet 5.5 gets the same floor. Its thinking is adaptive and ON by
  * default rather than always on — `between_tools` turns the up-front part off,
@@ -1169,7 +1178,7 @@ export function minResponseTokensFor(model: string, tier: ReasoningTier | undefi
   if (idMatches(id, 'gemini-4-argon')) return 32_768;
   const floored = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
   if (!floored.some(family => idMatches(id, family))) return 0;
-  return tier === 'max' ? 65_536 : 32_768;
+  return tier === 'max' ? 128_000 : 32_768;
 }
 
 /**

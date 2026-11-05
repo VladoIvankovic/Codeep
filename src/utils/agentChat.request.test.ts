@@ -137,14 +137,14 @@ describe('GPT-6.1 Sol agent turns on Chat Completions', () => {
 
 describe('response budget', () => {
   // Opus 5.5's always-on thinking spends the same max_tokens as the answer.
-  it('never sends Opus 5.5 less than 32K, or 64K at Max', async () => {
+  it('never sends Opus 5.5 less than 32K, or 128K at Max', async () => {
     useModel('anthropic', 'claude-opus-5-5', 'anthropic', { maxTokens: 4096 });
     await agentChat(messages, 'system');
     useModel('anthropic', 'claude-opus-5-5', 'anthropic', { maxTokens: 4096, reasoningEffort: 'max' });
     await agentChat(messages, 'system');
     useModel('anthropic', 'claude-opus-5-5', 'anthropic', { maxTokens: 4096 });
     await agentChatFallback(messages, 'system');
-    expect(bodies.map(b => b.max_tokens)).toEqual([32_768, 65_536, 32_768]);
+    expect(bodies.map(b => b.max_tokens)).toEqual([32_768, 128_000, 32_768]);
   });
 
   it('reaches Opus 5.5 through OpenRouter too, and leaves other models at the old floor', async () => {
@@ -158,7 +158,7 @@ describe('response budget', () => {
 
 describe('Claude Sonnet 5.5 on the wire', () => {
   // Thinking on by default at effort high, spending max_tokens with the answer.
-  it('never sends it less than 32K, or 64K at Max — native, fallback, and via OpenRouter', async () => {
+  it('never sends it less than 32K, or 128K at Max — native, fallback, and via OpenRouter', async () => {
     useModel('anthropic', 'claude-sonnet-5-5', 'anthropic', { maxTokens: 4096 });
     await agentChat(messages, 'system');
     useModel('anthropic', 'claude-sonnet-5-5', 'anthropic', { maxTokens: 4096, reasoningEffort: 'max' });
@@ -170,7 +170,7 @@ describe('Claude Sonnet 5.5 on the wire', () => {
     // Sonnet 5 keeps the old 16K floor.
     useModel('anthropic', 'claude-sonnet-5', 'anthropic', { maxTokens: 4096 });
     await agentChat(messages, 'system');
-    expect(bodies.map(b => b.max_tokens)).toEqual([32_768, 65_536, 32_768, 32_768, 16_384]);
+    expect(bodies.map(b => b.max_tokens)).toEqual([32_768, 128_000, 32_768, 32_768, 16_384]);
   });
 
   // Non-default temperature is a 400; effort goes as output_config (Anthropic)

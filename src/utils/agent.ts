@@ -1445,7 +1445,7 @@ export async function runAgent(
       const rejectedCalls = native?.rejectedCalls ?? [];
       if (chatResponse.incompleteReason) {
         opts.onIteration?.(iteration, chatResponse.incompleteReason === 'max_output_tokens'
-          ? '⚠ Reply cut off at the output-token limit (reasoning counts toward it) — raise maxTokens in /settings if this repeats'
+          ? '⚠ Reply cut off at the output-token limit (reasoning counts toward it) — try a lower /thinking level, or raise maxTokens in /settings, if this repeats'
           : `⚠ Reply incomplete (${chatResponse.incompleteReason})`);
       }
 

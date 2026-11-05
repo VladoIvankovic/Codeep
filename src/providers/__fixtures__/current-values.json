@@ -9,7 +9,7 @@
     "low": 32768,
     "medium": 32768,
     "high": 32768,
-    "max": 65536
+    "max": 128000
    },
    "minRequestTimeoutMs": 0,
    "rejectsSampling": true,
@@ -89,7 +89,7 @@
     "low": 32768,
     "medium": 32768,
     "high": 32768,
-    "max": 65536
+    "max": 128000
    },
    "minRequestTimeoutMs": 0,
    "rejectsSampling": true,
@@ -231,7 +231,7 @@
     "low": 32768,
     "medium": 32768,
     "high": 32768,
-    "max": 65536
+    "max": 128000
    },
    "minRequestTimeoutMs": 0,
    "rejectsSampling": true,
@@ -551,7 +551,7 @@
     "low": 32768,
     "medium": 32768,
     "high": 32768,
-    "max": 65536
+    "max": 128000
    },
    "minRequestTimeoutMs": 0,
    "rejectsSampling": true,

@@ -53,7 +53,7 @@ export interface Diff {
 export interface Allowance {
   /** Stable name used in the report and by the mutation script. */
   key: string;
-  /** SCHEMA 21 number, or a label for a difference that is not one of the 14. */
+  /** SCHEMA 21 number, or a label: 'old-defect' is SCHEMA 21 #15 (revision C), 'unexpressed' a difference nothing names. */
   number: number | 'unexpressed' | 'old-defect';
   title: string;
   applies(d: Diff): boolean;

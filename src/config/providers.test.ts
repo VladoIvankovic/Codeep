@@ -1154,7 +1154,7 @@ describe('providers', () => {
     it('gives Opus 5.5 a response floor, more at Max, and nobody but Sonnet 5.5 one', () => {
       expect(minResponseTokensFor('claude-opus-5-5', 'auto')).toBe(32_768);
       expect(minResponseTokensFor('claude-opus-5-5', undefined)).toBe(32_768);
-      expect(minResponseTokensFor('claude-opus-5-5', 'max')).toBe(65_536);
+      expect(minResponseTokensFor('claude-opus-5-5', 'max')).toBe(128_000);
       expect(minResponseTokensFor('anthropic/claude-opus-5.5', 'high')).toBe(32_768);
       expect(minResponseTokensFor('claude-opus-5', 'max')).toBe(0);
       expect(minResponseTokensFor('gpt-6-sol', 'max')).toBe(0);
@@ -1266,13 +1266,13 @@ describe('Claude Sonnet 5.5', () => {
   });
 
   // Thinking is on by default at effort high and spends max_tokens with the answer.
-  it('gets the 32K response floor, 64K at Max, directly and on OpenRouter — and Sonnet 5 does not', () => {
+  it('gets the 32K response floor, 128K at Max, directly and on OpenRouter — and Sonnet 5 does not', () => {
     expect(minResponseTokensFor(SONNET, 'auto')).toBe(32_768);
     expect(minResponseTokensFor(SONNET, undefined)).toBe(32_768);
     expect(minResponseTokensFor(SONNET, 'high')).toBe(32_768);
-    expect(minResponseTokensFor(SONNET, 'max')).toBe(65_536);
+    expect(minResponseTokensFor(SONNET, 'max')).toBe(128_000);
     expect(minResponseTokensFor(OR_SONNET, 'auto')).toBe(32_768);
-    expect(minResponseTokensFor(OR_SONNET, 'max')).toBe(65_536);
+    expect(minResponseTokensFor(OR_SONNET, 'max')).toBe(128_000);
     expect(minResponseTokensFor('claude-sonnet-5', 'max')).toBe(0);
     expect(minResponseTokensFor('anthropic/claude-sonnet-5', 'auto')).toBe(0);
     expect(minResponseTokensFor('claude-sonnet-4-6', 'max')).toBe(0);
@@ -1381,13 +1381,13 @@ describe('Claude Haiku 5.5', () => {
 
   // "Thinking tokens count toward max_tokens, so a small limit can stop after a
   // thinking block and before any text."
-  it('gets the 32K response floor, 64K at Max, directly and on OpenRouter — and Haiku 4.5 does not', () => {
+  it('gets the 32K response floor, 128K at Max, directly and on OpenRouter — and Haiku 4.5 does not', () => {
     expect(minResponseTokensFor(HAIKU, 'auto')).toBe(32_768);
     expect(minResponseTokensFor(HAIKU, undefined)).toBe(32_768);
     expect(minResponseTokensFor(HAIKU, 'high')).toBe(32_768);
-    expect(minResponseTokensFor(HAIKU, 'max')).toBe(65_536);
+    expect(minResponseTokensFor(HAIKU, 'max')).toBe(128_000);
     expect(minResponseTokensFor(OR_HAIKU, 'auto')).toBe(32_768);
-    expect(minResponseTokensFor(OR_HAIKU, 'max')).toBe(65_536);
+    expect(minResponseTokensFor(OR_HAIKU, 'max')).toBe(128_000);
     expect(minResponseTokensFor(HAIKU_4, 'max')).toBe(0);
     expect(minResponseTokensFor('claude-haiku-4-5', 'auto')).toBe(0);
     expect(minResponseTokensFor('anthropic/claude-haiku-4.5', 'auto')).toBe(0);
@@ -1501,7 +1501,7 @@ describe('Gemini 4 Argon', () => {
       expect(minResponseTokensFor(id, 'max'), id).toBe(0);
     }
     // Claude's floors are unchanged by the early return.
-    expect(minResponseTokensFor('claude-opus-5-5', 'max')).toBe(65_536);
+    expect(minResponseTokensFor('claude-opus-5-5', 'max')).toBe(128_000);
     expect(minResponseTokensFor('claude-sonnet-5-5', 'high')).toBe(32_768);
   });
 

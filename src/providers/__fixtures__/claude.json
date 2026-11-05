@@ -55,7 +55,7 @@
             "claude-sonnet-5-5", "claude-sonnet-5-5-*",
             "claude-haiku-5-5", "claude-haiku-5-5-*"
           ],
-          "outputFloor": { "default": 32768, "max": 65536 }
+          "outputFloor": { "default": 32768, "max": 128000 }
         }
       ],
       "models": {
