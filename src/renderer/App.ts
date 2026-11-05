@@ -294,6 +294,8 @@ export class App {
   private static readonly GLITCH_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ@#$%&*<>?/;:[]=';
   // Length of the intro's decrypt phase (the mascot's glances are timed against it)
   private static readonly INTRO_DECRYPT_MS = 1500;
+  /** Share of the decrypt after which the tagline and the tile strip are shown (as in components/Intro.ts). */
+  private static readonly INTRO_SETTLED = 0.7;
   
   // The `/` autocomplete list, derived from COMMAND_DESCRIPTIONS so it IS
   // the registry — a command can no longer ship without a description (a
@@ -2418,7 +2420,9 @@ export class App {
       }
       
       const labelStyle = isSelected ? PRIMARY_COLOR + style.bold : fg.white;
-      const valueStyle = this.settingsState.editing && isSelected ? palette.path : palette.success;
+      // Teal reads the same for "being edited" (path) and "set" (success) in the default palette, so
+      // editing is also underlined: it must not depend on the colour alone.
+      const valueStyle = this.settingsState.editing && isSelected ? palette.path + style.underline : palette.success;
       
       this.screen.write(2, y, prefix, isSelected ? PRIMARY_COLOR : '');
       this.screen.write(4, y, setting.label + ': ', labelStyle);
@@ -3107,8 +3111,10 @@ export class App {
       this.screen.write(layout.logoX, startY + layout.logoDy + i, logoLines[i], PRIMARY_COLOR + style.bold);
     }
     
-    // Tagline and the tile strip under the wordmark (only show when done)
-    if (this.introPhase === 'done') {
+    // Tagline and the tile strip under the wordmark, once the wordmark is mostly
+    // decrypted. Not "when done": finishIntro() sets the phase to 'done' and drops
+    // showIntro in the same breath, so this method never runs in that phase.
+    if (this.introPhase === 'decrypt' && this.introProgress > App.INTRO_SETTLED) {
       const tagline = 'Deep into Code.';
       const taglineX = Math.floor((width - tagline.length) / 2);
       this.screen.write(taglineX, startY + layout.height + 1, tagline, PRIMARY_COLOR);

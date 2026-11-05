@@ -1,7 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
 import { getActionColor, formatActionTarget, getActionLabel } from './ActionFormatting';
 import { fg } from '../ansi';
-import { palette } from '../palette';
+import { palette, resetPalette, setPalette } from '../palette';
+
+afterEach(() => { resetPalette(); });
 
 describe('getActionColor', () => {
   it('returns a known colour for each action kind', () => {
@@ -13,6 +15,13 @@ describe('getActionColor', () => {
     expect(getActionColor('search')).toBe(palette.path);
     expect(getActionColor('mkdir')).toBe(fg.blue);
     expect(getActionColor('fetch')).toBe(palette.path);
+  });
+
+  it('reads the palette when it is asked, so a theme switch recolours the write, search and fetch actions', () => {
+    setPalette({ success: [1, 2, 3], path: [4, 5, 6] });
+    expect(getActionColor('write')).toBe(fg.rgb(1, 2, 3));
+    expect(getActionColor('search')).toBe(fg.rgb(4, 5, 6));
+    expect(getActionColor('fetch')).toBe(fg.rgb(4, 5, 6));
   });
 
   it('falls back to fg.white for an unknown kind', () => {

@@ -1281,6 +1281,13 @@ With write access enabled:
 | Desktop notifications | Auto | On Linux with `notify-send` installed (the row is not shown elsewhere): a desktop notification when a run ends after 30 seconds, or an approval or a question has waited 10 — see [Desktop notifications](#desktop-notifications). Not set, it is On on [Omarchy](https://omarchy.org) and Off elsewhere; `On` and `Off` are what you chose, and win. |
 | Share live status with Omarchy plugins | On | On [Omarchy](https://omarchy.org) only (the row is not shown elsewhere): keep a small file saying whether Codeep is idle, working or waiting for you, for a bar plugin to read — see [Live status for desktop integrations](#live-status-for-desktop-integrations). `Off` removes the file. |
 
+**Colours.** Codeep's own colours are the three tiles of its logo (red `#F02A30`, amber `#FFB20F`, teal `#00AFB9`)
+and a set of greys, drawn in 24-bit colour and made for a **dark terminal**. On a light terminal they are readable as
+fills (the mascot, the strip under the wordmark), but amber *text* (warnings, `inline code`, `###` headings) is
+low-contrast, about 1.8:1 on white. Codeep does not detect the terminal's background. On [Omarchy](https://omarchy.org),
+*Follow Omarchy theme* recolours everything from the current theme, light themes included; anywhere else, use a dark
+profile for the best result. Teal is "ok" (there is no green) and amber is "careful".
+
 ### Omarchy's Agents panel
 
 On [Omarchy](https://omarchy.org), Codeep shows up in the bar's Agents panel

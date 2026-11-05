@@ -166,7 +166,7 @@ describe('renderIntro', () => {
   }
 
   /** Render one intro frame at `width`×30 and capture every write. */
-  function renderIntro(width: number, phase: 'init' | 'decrypt' | 'done', progress: number): Write[] {
+  function renderIntro(width: number, phase: 'init' | 'decrypt', progress: number): Write[] {
     const { app, writes } = introApp(width);
     Object.assign(app as unknown as Record<string, unknown>, { introPhase: phase, introProgress: progress });
     (app as unknown as { renderIntro: () => void }).renderIntro.call(app);
@@ -174,6 +174,19 @@ describe('renderIntro', () => {
   }
 
   const TAGLINE = 'Deep into Code.';
+
+  /**
+   * A late frame of the decrypt, with every wordmark character decrypted so it is comparable verbatim. The app never
+   * renders the 'done' phase (finishIntro() drops showIntro with it), so this is the last thing a user can see.
+   */
+  function renderSettled(width: number): Write[] {
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.95);
+    try {
+      return renderIntro(width, 'decrypt', 0.95);
+    } finally {
+      random.mockRestore();
+    }
+  }
 
   /** The wordmark lines among the writes: whole lines, not the one-cell writes of the mascot and the strip. */
   const wordmarkWrites = (writes: Write[]): Write[] => writes.filter(w => w.text.length > 1 && w.text !== TAGLINE);
@@ -197,9 +210,9 @@ describe('renderIntro', () => {
   const MASCOT_TOP_120 = Math.floor((30 - MASCOT_HEIGHT - 2) / 2);
 
   it('draws the mascot left of the wordmark, wordmark centred on the mascot lines, tile strip under it', () => {
-    // 'done' so the wordmark is fully decrypted and comparable verbatim.
-    const writes = renderIntro(120, 'done', 1);
-    expect(mascotsDrawn(writes, MASCOT_X_120, MASCOT_TOP_120)).toEqual([text(MASCOT_FRAMES.idle)]);
+    const writes = renderSettled(120);
+    // 0.95 of the decrypt is inside its closing blink
+    expect(mascotsDrawn(writes, MASCOT_X_120, MASCOT_TOP_120)).toEqual([text(MASCOT_FRAMES.blink)]);
 
     const logo = wordmarkWrites(writes);
     expect(logo.map(w => w.text)).toEqual([...LOGO_LINES]);
@@ -210,6 +223,24 @@ describe('renderIntro', () => {
     const stripY = logo[logo.length - 1].y + 1;
     const strip = writes.filter(w => w.text === '█' && w.y === stripY && w.x >= logo[0].x);
     expect(strip.map(w => w.x)).toEqual(Array.from({ length: LOGO_LINES[0].length }, (_, i) => logo[0].x + i));
+
+    // and the tagline, centred, a line below the mascot's block
+    const tagline = writes.filter(w => w.text === TAGLINE);
+    expect(tagline).toHaveLength(1);
+    expect(tagline[0].y).toBe(MASCOT_TOP_120 + MASCOT_HEIGHT + 1);
+    expect(tagline[0].x).toBe(Math.floor((120 - TAGLINE.length) / 2));
+  });
+
+  it('shows the tagline and the tile strip only once the wordmark is mostly decrypted', () => {
+    const early = renderIntro(120, 'decrypt', 0.69);
+    expect(early.some(w => w.text === TAGLINE)).toBe(false);
+    expect(early.filter(w => w.text === '█' && w.x >= MASCOT_X_120 + MASCOT_WIDTH + MASCOT_GAP && w.y === MASCOT_TOP_120 + 6)).toHaveLength(0);
+    const late = renderIntro(120, 'decrypt', 0.71);
+    expect(late.some(w => w.text === TAGLINE)).toBe(true);
+    expect(late.filter(w => w.text === '█' && w.x >= MASCOT_X_120 + MASCOT_WIDTH + MASCOT_GAP && w.y === MASCOT_TOP_120 + 6)).toHaveLength(LOGO_LINES[0].length);
+    // never during the noise phase
+    const noise = renderIntro(120, 'init', 0.9);
+    expect(noise.some(w => w.text === TAGLINE)).toBe(false);
   });
 
   it('glances left a little way into the decrypt', () => {
@@ -243,6 +274,14 @@ describe('renderIntro', () => {
       expect(frames.every(Boolean)).toBe(true);
       const seq = frames.filter((name, i) => name !== frames[i - 1]);
       expect(seq).toEqual(['idle', 'lookLeft', 'idle', 'lookRight', 'idle', 'blink']);
+
+      // What the real run puts on screen in its last stretch: the tagline and the strip, which the old 'done'
+      // branch could never draw because the intro hands over before that phase is rendered.
+      const seen = writes.slice(0, introWrites);
+      expect(seen.some(w => w.text === TAGLINE)).toBe(true);
+      const logoX = MASCOT_X_120 + MASCOT_WIDTH + MASCOT_GAP;
+      const stripCells = seen.filter(w => w.text === '█' && w.x >= logoX && w.y === MASCOT_TOP_120 + 6);
+      expect(new Set(stripCells.map(w => w.x)).size).toBe(LOGO_LINES[0].length);
     } finally {
       random.mockRestore();
       vi.useRealTimers();
@@ -251,7 +290,7 @@ describe('renderIntro', () => {
 
   it('falls back to the wordmark alone when the terminal is too narrow', () => {
     const width = MASCOT_WIDTH + MASCOT_GAP + LOGO_LINES[0].length + 3;
-    const all = renderIntro(width, 'done', 1);
+    const all = renderSettled(width);
     const writes = wordmarkWrites(all);
     expect(writes.map(w => w.text)).toEqual([...LOGO_LINES]);
     expect(writes[0].x).toBe(Math.floor((width - LOGO_LINES[0].length) / 2));
