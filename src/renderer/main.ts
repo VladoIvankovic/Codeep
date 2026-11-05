@@ -38,7 +38,10 @@ import {
   ProjectContext,
 } from '../utils/project';
 import { getCurrentVersion, checkForUpdates, getUpdateInstructions } from '../utils/update';
-import { getProvider, getProviderList, isNoApiKeyProvider, resolveReasoningTier } from '../config/providers';
+import { getProvider, getProviderList, isNoApiKeyProvider } from '../config/providers';
+import { resolveFor } from '../config/providerRegistry';
+import { onLearnedNotice } from '../api/selfCorrection';
+import { displayTier } from '../providers/index';
 import { getSessionStats, getCostBreakdown, getRecordCount } from '../utils/tokenTracker';
 import { getGitStatus, isGitRepository, type GitStatus } from '../utils/git';
 import { reportStats, syncSession, syncSessionAsync, generateProjectId, ensureDeviceRegistered } from '../utils/codeepCloud';
@@ -277,7 +280,7 @@ function getStatus(): StatusInfo {
   // Show the thinking-effort tier beside the model. Resolve the (global) tier
   // to what THIS model actually runs — e.g. a global 'low' shows as 'high' on
   // Kimi K3, where the global medium tier resolves to high. 'auto'/unsupported → hidden.
-  const resolved = resolveReasoningTier(provider.id, config.get('model'), config.get('reasoningEffort'));
+  const resolved = displayTier(resolveFor(provider.id, config.get('model')).model, config.get('reasoningEffort'));
   const reasoningEffort = resolved !== 'auto' ? resolved : undefined;
   return {
     version: getCurrentVersion(),
@@ -900,6 +903,14 @@ Commands (in chat):
   process.on('exit', () => welcomeWatch?.stop());
 
   app.start();
+
+  // "learned: this model does not accept temperature; ..." after a 400 made chat() or an agent turn retry once
+  // (src/api/selfCorrection.ts). Shown as a warning: the user is told what the CLI changed on its own.
+  // The text (prescribed by SCHEMA 14.1) ends with "add supports.temperature: false to providers.json to make it permanent".
+  // Nothing READS providers.json before step 3.5, so until then that sentence points at a file that has no effect. That is
+  // acceptable only because no release is planned between 3.3a and 3.5/3.6; if one is, reword the sentence first.
+  // Only this TUI listens: headless review and `codeep acp` retry silently (3.3a review, R-2 and R-3).
+  onLearnedNotice((text) => app.notifyWarn(text));
 
   const codeepNotice = symlinkedCodeepNotice(projectPath);
   if (codeepNotice) app.notifyWarn(codeepNotice);

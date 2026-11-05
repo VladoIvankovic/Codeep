@@ -92,7 +92,7 @@ export interface ConfigSchema {
   maxTokens: number;
   /** Thinking / reasoning-effort tier sent with each request. 'auto' (default)
    *  omits the param so each model uses its own default; low/medium/high/max are
-   *  clamped per provider+model by reasoningParamsFor() (config/providers.ts).
+   *  clamped per provider+model by reasoningFields() (providers/reasoning.ts, fed by providerRegistry.ts).
    *  Only applied for models that expose a graded knob — set via `/thinking`. */
   reasoningEffort: 'auto' | 'low' | 'medium' | 'high' | 'max';
   apiTimeout: number;

@@ -41,16 +41,9 @@ vi.mock('../config/providers', () => ({
   })),
   getProviderBaseUrl: vi.fn((_id: string, _proto: string) => 'https://api.example.com'),
   getProviderAuthHeader: vi.fn(() => 'Bearer'),
-  usesMaxCompletionTokens: vi.fn(() => false),
-  requiresDefaultTemperature: vi.fn(() => false),
-  modelRejectsSamplingParams: vi.fn(() => false),
-  // Thinking-effort param builder — return {} so request bodies are unchanged
-  // in these tests (the tier defaults to 'auto' anyway).
-  reasoningParamsFor: vi.fn(() => ({})),
-  // No response floor for the models these tests use.
-  minResponseTokensFor: vi.fn(() => 0),
-  // No request-timeout floor either; the floor's own describe drives it.
-  minRequestTimeoutMsFor: vi.fn(() => 0),
+  // Since step 3.3a the rules of a model (sampling, floors, timeouts, thinking, the token field) come from the provider
+  // registry (src/config/providerRegistry.ts), which these tests do NOT mock: they use its built-in templates, or
+  // setProviderSource for a provider the templates do not have.
   // Added to match the real module — api/index.ts dynamically imports this
   // to decide whether to skip the API-key requirement (e.g. Ollama runs keyless).
   isNoApiKeyProvider: vi.fn((_id: string) => false),
@@ -92,7 +85,8 @@ vi.mock('./ollamaNative.js', () => ({
 import { chat, validateApiKey, setProjectContext } from './index';
 import { streamOllamaNativeChat } from './ollamaNative.js';
 import { config, getApiKey, resolveBaseUrl } from '../config/index';
-import { getProviderBaseUrl, getProviderAuthHeader, getProvider, modelRejectsSamplingParams, minResponseTokensFor, minRequestTimeoutMsFor } from '../config/providers';
+import { getProviderBaseUrl, getProviderAuthHeader, getProvider } from '../config/providers';
+import { providerFor, resetProviderSource, setProviderSource } from '../config/providerRegistry';
 import { withRetry } from '../utils/retry';
 import { recordTokenUsage, extractOpenAIUsage, extractAnthropicUsage } from '../utils/tokenTracker';
 
@@ -102,7 +96,6 @@ const mockGetProviderBaseUrl = getProviderBaseUrl as ReturnType<typeof vi.fn>;
 const mockResolveBaseUrl = resolveBaseUrl as ReturnType<typeof vi.fn>;
 const mockGetProviderAuthHeader = getProviderAuthHeader as ReturnType<typeof vi.fn>;
 const mockGetProvider = getProvider as ReturnType<typeof vi.fn>;
-const mockModelRejectsSamplingParams = modelRejectsSamplingParams as ReturnType<typeof vi.fn>;
 const mockWithRetry = withRetry as ReturnType<typeof vi.fn>;
 const mockRecordTokenUsage = recordTokenUsage as ReturnType<typeof vi.fn>;
 const mockExtractOpenAIUsage = extractOpenAIUsage as ReturnType<typeof vi.fn>;
@@ -178,16 +171,13 @@ describe('chat() — OpenAI protocol', () => {
 
   // Google removed temperature/top_p/top_k in the Gemini 3.7 generation, and
   // Google is served over THIS path, not the Anthropic one — so gating the
-  // omission on the provider-level requiresDefaultTemperature flag alone let
-  // the parameter through to a model that rejects it.
+  // omission on a provider-level flag alone would let the parameter through to
+  // a model that rejects it. The entry of the model says `supports.temperature: false`.
   it('omits temperature for a model whose generation removed it', async () => {
     mockConfig.get.mockImplementation((key: string) => ({
       protocol: 'openai', model: 'gemini-3.7-flash', provider: 'google',
       language: 'en', apiTimeout: 30000, temperature: 0.7, maxTokens: 4096,
     } as Record<string, unknown>)[key]);
-    // The real catalogue lists this model; what is under test is whether this
-    // request path consults that rule at all, so drive the mock directly.
-    mockModelRejectsSamplingParams.mockImplementation((m: string) => m === 'gemini-3.7-flash');
     (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
       makeResponse({ choices: [{ message: { content: 'ok' } }] }),
     );
@@ -201,6 +191,10 @@ describe('chat() — OpenAI protocol', () => {
   });
 
   it('still sends temperature for a model that accepts it', async () => {
+    mockConfig.get.mockImplementation((key: string) => ({
+      protocol: 'openai', model: 'glm-5.3', provider: 'z.ai',
+      language: 'en', apiTimeout: 30000, temperature: 0.7, maxTokens: 4096,
+    } as Record<string, unknown>)[key]);
     (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
       makeResponse({ choices: [{ message: { content: 'ok' } }] }),
     );
@@ -210,6 +204,21 @@ describe('chat() — OpenAI protocol', () => {
     const [, opts] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
     const sent = JSON.parse((opts as RequestInit).body as string);
     expect(sent.temperature).toBe(0.7);
+  });
+
+  // OpenAI's whole provider takes the default temperature only: its `*` family says `supports.temperature: false`.
+  it('omits temperature for every model of OpenAI, which only takes the default', async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      makeResponse({ choices: [{ message: { content: 'ok' } }] }),
+    );
+
+    await chat('hi');
+
+    const [, opts] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
+    const sent = JSON.parse((opts as RequestInit).body as string);
+    expect(sent).not.toHaveProperty('temperature');
+    expect(sent.max_completion_tokens).toBe(4096);
+    expect(sent).not.toHaveProperty('max_tokens');
   });
 
   it('calls /chat/completions with correct headers and returns content', async () => {
@@ -620,16 +629,14 @@ describe('chat over the native Ollama API', () => {
 });
 
 describe('chat() — response floor', () => {
-  // Plain chat sends config maxTokens straight through; a model whose thinking
-  // shares that limit (Opus 5.5) must never get less than its floor.
-  const floor = minResponseTokensFor as ReturnType<typeof vi.fn>;
-
+  // Plain chat sends config maxTokens through; a model whose thinking shares that limit (Opus 5.5) must never get
+  // less than its floor. The floor is `outputFloor` of the resolved model (src/providers/limits.ts), read from the
+  // provider's template; at the Max tier it is higher (SCHEMA 13: the tier the user chose, not the resolved one).
   beforeEach(() => {
     vi.clearAllMocks();
     global.fetch = vi.fn();
     mockGetApiKey.mockReturnValue('test-key');
     mockWithRetry.mockImplementation(async (fn: () => Promise<unknown>) => fn());
-    floor.mockImplementation((model: string) => (model.includes('opus-5') ? 32_768 : 0));
   });
 
   function useConfig(vals: Record<string, unknown>): void {
@@ -645,8 +652,19 @@ describe('chat() — response floor', () => {
     (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(makeResponse({ content: [{ type: 'text', text: 'ok' }] }));
     await chat('hello');
     const body = JSON.parse((global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body);
-    expect(floor).toHaveBeenCalledWith('claude-opus-5-5', 'high');
     expect(body.max_tokens).toBe(32_768);
+  });
+
+  it('takes the Max-tier floor when the user chose max, and keeps what the user asked for above it', async () => {
+    mockGetProviderBaseUrl.mockReturnValue('https://api.anthropic.com');
+    mockGetProviderAuthHeader.mockReturnValue('x-api-key');
+    (global.fetch as ReturnType<typeof vi.fn>).mockImplementation(async () => makeResponse({ content: [{ type: 'text', text: 'ok' }] }));
+    useConfig({ protocol: 'anthropic', provider: 'anthropic', model: 'claude-opus-5-5', reasoningEffort: 'max' });
+    await chat('hello');
+    useConfig({ protocol: 'anthropic', provider: 'anthropic', model: 'claude-opus-5-5', reasoningEffort: 'auto', maxTokens: 100_000 });
+    await chat('hello');
+    const bodies = (global.fetch as ReturnType<typeof vi.fn>).mock.calls.map(c => JSON.parse(c[1].body));
+    expect(bodies.map(b => b.max_tokens)).toEqual([128_000, 100_000]);
   });
 
   it('raises max_tokens to the floor on the OpenAI protocol, and leaves other models alone', async () => {
@@ -658,18 +676,17 @@ describe('chat() — response floor', () => {
     useConfig({ protocol: 'openai', provider: 'openai', model: 'gpt-4' });
     await chat('hello');
     const bodies = (global.fetch as ReturnType<typeof vi.fn>).mock.calls.map(c => JSON.parse(c[1].body));
-    expect(bodies.map(b => b.max_tokens)).toEqual([32_768, 4096]);
+    // OpenAI names the field max_completion_tokens (quirks.useMaxCompletionTokens); OpenRouter keeps max_tokens.
+    expect(bodies[0].max_tokens).toBe(32_768);
+    expect(bodies[1].max_completion_tokens).toBe(4096);
   });
 });
 
 describe('chat() — request timeout floor', () => {
   // A one-line prompt took 59.7 s at high effort on Gemini 4 Argon (owner's run,
-  // 2026-10-14), against the 60 s apiTimeout plain chat() runs on. The helper's
-  // table is pinned in providers.test.ts; what is pinned HERE is that both
-  // transports read it, take the larger of it and apiTimeout, and pass THIS
-  // model to it. The mock answers by model, so a call with the wrong argument
-  // gets 0 and the timer stays at apiTimeout.
-  const floor = minRequestTimeoutMsFor as ReturnType<typeof vi.fn>;
+  // 2026-10-14), against the 60 s apiTimeout plain chat() runs on. What is pinned HERE is that both transports read
+  // the model's `requestTimeoutMs`, take the larger of it and apiTimeout, and ask for THIS model. The Anthropic
+  // transport is driven with a provider the test injects: no built-in provider has both an Anthropic wire and a timeout.
   let timers: { mock: { calls: unknown[][] }; mockRestore: () => void };
 
   beforeEach(() => {
@@ -680,13 +697,12 @@ describe('chat() — request timeout floor', () => {
     mockResolveBaseUrl.mockReturnValue('https://api.example.com');
     mockGetProviderBaseUrl.mockReturnValue('https://api.example.com');
     mockGetProviderAuthHeader.mockReturnValue('Bearer');
-    floor.mockImplementation((model: string) => (model === 'gemini-4-argon' ? 300_000 : 0));
     timers = vi.spyOn(globalThis, 'setTimeout');
   });
 
   afterEach(() => {
     timers.mockRestore();
-    floor.mockImplementation(() => 0);
+    resetProviderSource();
   });
 
   function useConfig(vals: Record<string, unknown>): void {
@@ -702,17 +718,36 @@ describe('chat() — request timeout floor', () => {
     useConfig({ protocol: 'openai', provider: 'google', model: 'gemini-4-argon' });
     (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(makeResponse({ choices: [{ message: { content: 'ok' } }] }));
     await chat('hello');
-    expect(floor).toHaveBeenCalledWith('gemini-4-argon');
     expect(delays()).toContain(300_000);
     expect(delays()).not.toContain(60_000);
   });
 
   it('arms the Anthropic-protocol request timer at the floor too', async () => {
-    useConfig({ protocol: 'anthropic', provider: 'custom', model: 'gemini-4-argon' });
+    const base = providerFor('anthropic')!;
+    setProviderSource({
+      get: (id) => (id === 'slow-claude'
+        ? { ...base, id: 'slow-claude', models: { list: [{ id: 'slow-model', requestTimeoutMs: 300_000 }], endpoint: null } }
+        : null),
+    });
+    useConfig({ protocol: 'anthropic', provider: 'slow-claude', model: 'slow-model' });
     (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(makeResponse({ content: [{ type: 'text', text: 'ok' }] }));
     await chat('hello');
     expect(delays()).toContain(300_000);
     expect(delays()).not.toContain(60_000);
+  });
+
+  it('does not use the timeout of a model that is not the one asked for', async () => {
+    const base = providerFor('anthropic')!;
+    setProviderSource({
+      get: (id) => (id === 'slow-claude'
+        ? { ...base, id: 'slow-claude', models: { list: [{ id: 'slow-model', requestTimeoutMs: 300_000 }], endpoint: null } }
+        : null),
+    });
+    useConfig({ protocol: 'anthropic', provider: 'slow-claude', model: 'fast-model' });
+    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(makeResponse({ content: [{ type: 'text', text: 'ok' }] }));
+    await chat('hello');
+    expect(delays()).toContain(60_000);
+    expect(delays()).not.toContain(300_000);
   });
 
   it('keeps a larger apiTimeout the user set', async () => {

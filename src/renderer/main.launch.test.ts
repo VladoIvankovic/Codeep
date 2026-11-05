@@ -604,6 +604,52 @@ describe('the welcome block', () => {
       }
     });
 
+    // The status bar shows the tier THIS model runs (providers/reasoning.ts displayTier, step 3.3a): the stored tier
+    // where the model distinguishes it, otherwise the nearest one above, and nothing for 'auto' or for a model with
+    // no thinking control.
+    it('in the status bar: the thinking tier the model actually runs', async () => {
+      const restore = await keep('provider', 'model', 'protocol', 'reasoningEffort');
+      try {
+        const { config } = await launch('--yolo');
+        const status = () => (ui.options?.getStatus as () => { reasoningEffort?: string })().reasoningEffort;
+        const use = (provider: string, model: string, tier: string) => {
+          config.config.set('provider', provider);
+          config.config.set('model', model);
+          config.config.set('reasoningEffort', tier as 'auto');
+        };
+        use('anthropic', 'claude-opus-5-5', 'medium');
+        expect(status()).toBe('medium');
+        use('kimi', 'k3', 'medium'); // low / high / max: medium runs as high
+        expect(status()).toBe('high');
+        use('z.ai', 'glm-5.2', 'low'); // high / max
+        expect(status()).toBe('high');
+        use('kimi', 'k3', 'auto');
+        expect(status()).toBeUndefined();
+        use('ollama', 'llama3.2', 'max'); // no thinking control at all
+        expect(status()).toBeUndefined();
+      } finally {
+        restore();
+      }
+    });
+
+    it('shows the notice a corrected request leaves (selfCorrection -> notifyWarn), review 3.3a T-2', async () => {
+      await launch('--yolo');
+      const { bodyForRetry, newCorrectionRun, forgetLearned } = await import('../api/selfCorrection');
+      forgetLearned();
+      try {
+        const retry = bodyForRetry(newCorrectionRun(), {
+          providerId: 'z.ai', baseUrl: 'https://api.z.ai/api/coding/paas/v4', model: 'glm-5.3', protocol: 'openai-chat', status: 400,
+          text: 'temperature is not supported for this model', body: { model: 'glm-5.3', temperature: 0.7 }, carriesTools: false, streaming: false,
+        });
+        expect(retry).not.toBeNull();
+        retry!.confirm();
+        const warns = called('notifyWarn').map((c) => String(c.args[0]));
+        expect(warns.some((w) => w.startsWith('learned: this model does not accept temperature'))).toBe(true);
+      } finally {
+        forgetLearned();
+      }
+    });
+
     it('with reads alone, so a refresh never writes and never sets off another', async () => {
       const restore = await keep('provider', 'model', 'protocol');
       try {

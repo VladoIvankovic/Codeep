@@ -21,7 +21,10 @@ import { config, Message, resolveBaseUrl } from '../config/index';
 import { loadProjectIntelligence, generateContextFromIntelligence } from './projectIntelligence';
 import { formatCommandIndex } from './commandIndex';
 import { syncProgress, generateProjectId } from './codeepCloud';
-import { supportsNativeTools, getEffectiveMaxTokens, usesMaxCompletionTokens, requiresDefaultTemperature, modelRejectsSamplingParams, isNoApiKeyProvider, reasoningParamsFor, providerNoStreamWithTools, minResponseTokensFor, openAIWireApi, openAIWireSetting, responsesDialectFor, responsesMaxOutputTokens, type ReasoningTier, type OpenAIWire } from '../config/providers';
+import { supportsNativeTools, isNoApiKeyProvider, providerNoStreamWithTools, openAIWireApi, openAIWireSetting, responsesDialectFor, type OpenAIWire } from '../config/providers';
+import { outputLimitFor, protocolIdOf, resolveFor, type Resolution } from '../config/providerRegistry';
+import { reasoningFields } from '../providers/index';
+import type { TierRequest } from '../providers/index';
 import { recordTokenUsage, extractOpenAIUsage, extractAnthropicUsage, extractResponsesUsage, responsesReportedCost } from './tokenTracker';
 import { parseOpenAIToolCalls, parseAnthropicToolCalls, parseToolCalls, parseResponsesFunctionCalls } from './toolParsing';
 import { formatToolDefinitions, getOpenAITools, getAnthropicTools, AdditionalToolDef } from './tools';
@@ -29,6 +32,7 @@ import { readOpenRouterPreferences } from './openrouterPrefs';
 import { checkApiRateLimit } from './ratelimit';
 import { ApiError } from '../api/index';
 import { snapshotRequestTarget, ollamaNativeBase, type RequestTarget } from '../api/requestTarget';
+import { bodyForRetry, learnedOmissions, newCorrectionRun } from '../api/selfCorrection';
 import { anthropicText, anthropicRefusalNotice, isAnthropicRefusalNotice } from '../api/anthropicContent';
 import { handleStream, handleOpenAIAgentStream, handleAnthropicAgentStream } from './agentStream';
 import type { AgentChatResponse } from './agentStream';
@@ -71,6 +75,9 @@ export function resolveAgentRequestTarget(runtime?: AgentChatRuntime): RequestTa
   if (!baseUrl) throw new Error(`Provider ${providerId} does not support ${protocol} protocol`);
   return snapshotRequestTarget(providerId, protocol, baseUrl);
 }
+
+/** The agent's own response budget floor (SCHEMA 13 `clientConstants`; the Mac sends none). */
+const AGENT_OUTPUT_MINIMUM = 16384;
 
 const debug = (...args: unknown[]) => {
   if (process.env.CODEEP_DEBUG === '1') {
@@ -516,6 +523,10 @@ export async function agentChat(
     headers['x-api-key'] = apiKey;
   }
   if (protocol === 'anthropic') headers['anthropic-version'] = '2023-06-01';
+  // The one correction this call may make (src/api/selfCorrection.ts), and whether its retry has failed: then that
+  // error is final, whatever words it has in it (the catch below turns an error that mentions tools into the fallback).
+  const correction = newCorrectionRun();
+  let retryFailed = false;
   // OpenRouter branding — surfaces "Codeep" in the OpenRouter dashboard
   // attribution so users (and OpenRouter itself, for any partnership
   // tracking) see which app generated the traffic. Spec is informal; both
@@ -533,32 +544,38 @@ export async function agentChat(
     // branch below still emits the content via onChunk). Other providers stream.
     const useStreaming = Boolean(onChunk) && !providerNoStreamWithTools(providerId);
 
-    // Provider-level guard (OpenAI GPT-5+) OR model-level guard — Anthropic's
-    // Fable 5 / Opus 4.7+ reject temperature with a 400; omission is safe.
-    const tempParam = (requiresDefaultTemperature(providerId) || modelRejectsSamplingParams(model)) ? {} : { temperature: config.get('temperature') };
-    const tier = config.get('reasoningEffort') as ReasoningTier;
+    // The provider's entry and the model's rules (src/config/providerRegistry.ts). Sampling: the provider-level
+    // guard (OpenAI's `*` family) and the model-level one (Anthropic's Fable 5 / Opus 4.7+ reject temperature
+    // with a 400) are both `supports.temperature: false`; omission is safe.
+    const resolution = resolveFor(providerId, model);
+    const resolved = resolution.model;
+    // ... or a 400 once told this (provider, origin, model) that it does not take one (src/api/selfCorrection.ts).
+    const tempParam = !resolved.supports.temperature || learnedOmissions(providerId, baseUrl, model).has('temperature')
+      ? {} : { temperature: config.get('temperature') };
+    const tier = config.get('reasoningEffort') as TierRequest;
     if (wire === 'responses') {
       // Returns or throws — never falls through to Chat Completions, and the
       // catch below does not turn its errors into the text-tool fallback.
       return await agentChatResponses({
         messages, systemPrompt, onChunk, additionalTools, allowedTools, runtime,
-        providerId, model, baseUrl, headers, tier, signal: controller.signal,
+        providerId, model, baseUrl, headers, tier, resolution, signal: controller.signal,
       });
     }
     // Room for the answer after the thinking (Opus 5.5, Sonnet 5.5 and Haiku 5.5
-    // think by default — see minResponseTokensFor).
-    const responseBudget = Math.max(config.get('maxTokens'), 16384, minResponseTokensFor(model, tier));
+    // think by default: the floor of the model), then the provider's cap.
+    const outputTokens = outputLimitFor(resolution, {
+      requested: config.get('maxTokens'), clientMinimums: [AGENT_OUTPUT_MINIMUM], protocol: protocolIdOf(protocol), tier,
+    });
     if (protocol === 'openai') {
       const openAITools = getOpenAITools(additionalTools, allowedTools);
       // Thinking-effort tier → provider-shaped param ({} for 'auto'/unsupported).
       // This request carries tools, which GPT-6 Sol/Luna on Chat Completions
-      // accept only at reasoning_effort "none"; told so, reasoningParamsFor
-      // sends that for them whatever the tier. Astra and 6.1 Sol take no tools
+      // accept only at reasoning_effort "none"; told so (carriesTools), the entry's
+      // `offWithTools` sends that for them whatever the tier. Astra and 6.1 Sol take no tools
       // here at any effort (and no "none"): they keep the tier, the 400 comes
       // back, and the fallback below takes over.
-      const openAIReasoning = reasoningParamsFor(providerId, model, tier, { tools: openAITools.length > 0, protocol });
-      const maxTok = getEffectiveMaxTokens(providerId, responseBudget);
-      const tokParam = usesMaxCompletionTokens(providerId) ? { max_completion_tokens: maxTok } : { max_tokens: maxTok };
+      const openAIReasoning = reasoningFields(resolved, protocolIdOf('openai'), resolution.provider.kind, tier, openAITools.length > 0);
+      const tokParam = resolution.provider.quirks.useMaxCompletionTokens === true ? { max_completion_tokens: outputTokens } : { max_tokens: outputTokens };
       endpoint = `${baseUrl}/chat/completions`;
 
       // OpenRouter-specific extras: request `usage` block in the response
@@ -590,7 +607,7 @@ export async function agentChat(
           tools: getOpenAITools(additionalTools, allowedTools) as unknown[],
           numCtx,
           keepAlive: (config.get('ollamaKeepAlive') as string) || undefined,
-          temperature: requiresDefaultTemperature(providerId) ? undefined : Number(config.get('temperature')),
+          temperature: !resolved.supports.temperature ? undefined : Number(config.get('temperature')),
           timeoutMs,
           onChunk: useStreaming ? onChunk : undefined,
           // Carries the user's Stop as well as this request's own timeout.
@@ -644,26 +661,45 @@ export async function agentChat(
         system: [{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' as const } }],
         messages,
         tools: cachedTools, stream: useStreaming,
-        ...tempParam, ...reasoningParamsFor(providerId, model, tier, { protocol }),
-        max_tokens: getEffectiveMaxTokens(providerId, responseBudget),
+        ...tempParam, ...reasoningFields(resolved, protocolIdOf('anthropic'), resolution.provider.kind, tier, false),
+        max_tokens: outputTokens,
       };
     }
 
-    const response = await fetch(endpoint, {
+    let response = await fetch(endpoint, {
       method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal,
     });
 
     if (!response.ok) {
       const errorText = await response.text();
-      if (errorText.includes('tools') || errorText.includes('function') || response.status === 400) {
-        return await agentChatFallback(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime, target);
+      // A 400 that names a sampling parameter this request carried: ONE more request, with the tools, without exactly
+      // that parameter. The text-tool fallback below would send the same parameter again. If the retry fails too, its
+      // error is final: no third request, and not the fallback either.
+      const retry = bodyForRetry(correction, {
+        providerId, baseUrl, model, protocol: protocolIdOf(protocol), status: response.status, text: errorText, body,
+        carriesTools: Array.isArray(body.tools) && body.tools.length > 0, streaming: useStreaming,
+      });
+      if (retry !== null) {
+        retryFailed = true;
+        response = await fetch(endpoint, {
+          method: 'POST', headers, body: JSON.stringify(retry.body), signal: controller.signal,
+        });
+        if (!response.ok) {
+          throw new ApiError(`API error: ${response.status} - ${await response.text()}`, response.status);
+        }
+        retryFailed = false;
+        retry.confirm();
+      } else {
+        if (errorText.includes('tools') || errorText.includes('function') || response.status === 400) {
+          return await agentChatFallback(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime, target);
+        }
+        // ApiError, not Error: runAgent's retry loop refuses to retry a 4xx by
+        // checking `err instanceof ApiError && err.status`. A bare Error made
+        // that guard silently inapplicable, so an expired key was retried once
+        // per iteration until the budget ran out and the run reported "Exceeded
+        // maximum of N iterations" — the one explanation unrelated to the cause.
+        throw new ApiError(`API error: ${response.status} - ${errorText}`, response.status);
       }
-      // ApiError, not Error: runAgent's retry loop refuses to retry a 4xx by
-      // checking `err instanceof ApiError && err.status`. A bare Error made
-      // that guard silently inapplicable, so an expired key was retried once
-      // per iteration until the budget ran out and the run reported "Exceeded
-      // maximum of N iterations" — the one explanation unrelated to the cause.
-      throw new ApiError(`API error: ${response.status} - ${errorText}`, response.status);
     }
 
     if (useStreaming && response.body) {
@@ -725,7 +761,7 @@ export async function agentChat(
     // API refuses) must stop the run with the provider's message. Quietly
     // re-sending over Chat Completions without tools would hide it and drop
     // the run's reasoning.
-    if (wire !== 'responses' && (err.message.includes('tools') || err.message.includes('function'))) {
+    if (wire !== 'responses' && !retryFailed && (err.message.includes('tools') || err.message.includes('function'))) {
       return await agentChatFallback(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime, target);
     }
     throw error;
@@ -746,7 +782,9 @@ interface ResponsesCallArgs {
   model: string;
   baseUrl: string;
   headers: Record<string, string>;
-  tier: ReasoningTier;
+  tier: TierRequest;
+  /** The provider and the model's rules, resolved once by agentChat. */
+  resolution: Resolution;
   signal: AbortSignal;
 }
 
@@ -767,14 +805,16 @@ interface ResponsesCallArgs {
 async function agentChatResponses(a: ResponsesCallArgs): Promise<AgentChatResponse> {
   const dialect = responsesDialectFor(a.providerId) ?? 'openai';
   const tools = toResponsesTools(getOpenAITools(a.additionalTools, a.allowedTools), dialect);
-  const reasoningParam = reasoningParamsFor(a.providerId, a.model, a.tier, { tools: tools.length > 0, wire: 'responses' });
+  const reasoningParam = reasoningFields(a.resolution.model, protocolIdOf('responses'), a.resolution.provider.kind, a.tier, tools.length > 0);
   const reasoning = reasoningParam.reasoning as { effort: string } | undefined;
-  const maxOutputTokens = getEffectiveMaxTokens(a.providerId, responsesMaxOutputTokens(Number(config.get('maxTokens')), a.tier));
+  const maxOutputTokens = outputLimitFor(a.resolution, {
+    requested: Number(config.get('maxTokens')), protocol: protocolIdOf('responses'), tier: a.tier,
+  });
   const input = buildResponsesInput(a.messages, a.runtime?.responsesState, { providerId: a.providerId, model: a.model, dialect });
   const stream = Boolean(a.onChunk);
   // OpenAI rejects sampling params whenever effort is not "none"
-  // (requiresDefaultTemperature covers it); xAI keeps the configured value.
-  const temperature = dialect === 'xai' && !requiresDefaultTemperature(a.providerId) && !modelRejectsSamplingParams(a.model)
+  // (dialect `openai` sends none); xAI keeps the configured value.
+  const temperature = dialect === 'xai' && a.resolution.model.supports.temperature
     ? Number(config.get('temperature'))
     : undefined;
   const body = buildResponsesBody({
@@ -877,16 +917,20 @@ export async function agentChatFallback(
 
     // Provider-level guard (OpenAI GPT-5+) OR model-level guard — Anthropic's
     // Fable 5 / Opus 4.7+ reject temperature with a 400; omission is safe.
-    const tempParam = (requiresDefaultTemperature(providerId) || modelRejectsSamplingParams(model)) ? {} : { temperature: config.get('temperature') };
-    const tier = config.get('reasoningEffort') as ReasoningTier;
+    const resolution = resolveFor(providerId, model);
+    const resolved = resolution.model;
+    const tempParam = !resolved.supports.temperature || learnedOmissions(providerId, baseUrl, model).has('temperature')
+      ? {} : { temperature: config.get('temperature') };
+    const tier = config.get('reasoningEffort') as TierRequest;
     // Thinking-effort tier → provider-shaped param ({} for 'auto'/unsupported).
     // No `tools` array goes out on this path — the tools are text in the
     // prompt — so GPT-6 Sol/Luna keep the user's tier here.
-    const reasoningParam = reasoningParamsFor(providerId, model, tier, { protocol });
-    const responseBudget = Math.max(config.get('maxTokens'), 16384, minResponseTokensFor(model, tier));
+    const reasoningParam = reasoningFields(resolved, protocolIdOf(protocol), resolution.provider.kind, tier, false);
+    const outputTokens = outputLimitFor(resolution, {
+      requested: config.get('maxTokens'), clientMinimums: [AGENT_OUTPUT_MINIMUM], protocol: protocolIdOf(protocol), tier,
+    });
     if (protocol === 'openai') {
-      const maxTok = getEffectiveMaxTokens(providerId, responseBudget);
-      const tokParam = usesMaxCompletionTokens(providerId) ? { max_completion_tokens: maxTok } : { max_tokens: maxTok };
+      const tokParam = resolution.provider.quirks.useMaxCompletionTokens === true ? { max_completion_tokens: outputTokens } : { max_tokens: outputTokens };
       endpoint = `${baseUrl}/chat/completions`;
       body = {
         model, messages: [{ role: 'system', content: fallbackPrompt }, ...messages],
@@ -907,7 +951,7 @@ export async function agentChatFallback(
           ...messages,
         ],
         stream: Boolean(onChunk), ...tempParam, ...reasoningParam,
-        max_tokens: getEffectiveMaxTokens(providerId, responseBudget),
+        max_tokens: outputTokens,
       };
     }
 

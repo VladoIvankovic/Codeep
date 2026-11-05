@@ -1,5 +1,6 @@
 /**
- * Writes src/config/legacyTemplates/<id>.json for the 24 legacy providers (step 3.2 of the 4.0 plan).
+ * Writes src/config/legacyTemplates/<id>.json for the 24 legacy providers (step 3.2 of the 4.0 plan) and bundle.ts, the
+ * same texts as a module the compiled package carries (step 3.3a).
  * The logic is in src/config/legacyTemplates/generate.ts (inside tsc's rootDir, so the test can import it).
  *
  * Run as a CHILD process whose HOME and XDG_* already point into a scratch directory (the module graph reaches
@@ -27,7 +28,7 @@ const check = process.argv.includes('--check');
 const result = generateLegacyTemplates();
 
 let different = 0;
-for (const file of result.files) {
+for (const file of [...result.files, result.bundle]) {
   const path = join(dir, file.name);
   const current = existsSync(path) ? readFileSync(path, 'utf8') : null;
   if (current === file.text) continue;
@@ -41,7 +42,7 @@ for (const file of result.files) {
   }
 }
 
-console.log(`${result.files.length} templates, ${different} ${check ? 'differ from' : 'written to'} ${dir}`);
+console.log(`${result.files.length} templates and bundle.ts, ${different} ${check ? 'differ from' : 'written to'} ${dir}`);
 console.log('id'.padEnd(18), 'models', 'visible', 'families', 'patterns', 'maxMatch');
 for (const s of result.stats) {
   console.log(s.id.padEnd(18), String(s.models).padStart(6), String(s.visible).padStart(7), String(s.families).padStart(8), String(s.patterns).padStart(8), String(s.maxPatternsInFamily).padStart(8));

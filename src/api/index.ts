@@ -4,13 +4,17 @@ import { Message, config, resolveBaseUrl, describeUnsendableKey } from '../confi
 import { withRetry, isNetworkError } from '../utils/retry';
 import { checkApiRateLimit } from '../utils/ratelimit';
 import { ProjectContext } from '../utils/project';
-import { getProvider, getProviderBaseUrl, getProviderAuthHeader, usesMaxCompletionTokens, requiresDefaultTemperature, modelRejectsSamplingParams, reasoningParamsFor, minResponseTokensFor, minRequestTimeoutMsFor, type ReasoningTier } from '../config/providers';
+import { getProvider, getProviderBaseUrl, getProviderAuthHeader } from '../config/providers';
+import { outputLimitFor, protocolIdOf, providerFor, resolveFor } from '../config/providerRegistry';
+import { reasoningFields, requestTimeoutMs } from '../providers/index';
+import type { TierRequest } from '../providers/index';
 import { logApiRequest, logApiResponse } from '../utils/logger';
 import { loadProjectIntelligence, generateContextFromIntelligence, ProjectIntelligence } from '../utils/projectIntelligence';
 import { loadProjectRules } from '../utils/agent';
 import { recordTokenUsage, extractOpenAIUsage, extractAnthropicUsage } from '../utils/tokenTracker';
 import { anthropicText, anthropicRefusalNotice } from './anthropicContent';
 import { snapshotRequestTarget, ollamaNativeBase, type RequestTarget } from './requestTarget';
+import { bodyForRetry, learnedOmissions, newCorrectionRun, type CorrectionRun } from './selfCorrection';
 
 /**
  * OpenRouter returns the authoritative per-call USD in `usage.cost` when
@@ -253,9 +257,11 @@ export async function chat(
   // snapshot, not again inside every attempt.
   const systemPrompt = getSystemPrompt({ providerId, model });
 
+  // One correction per chat() call, however many times withRetry runs the attempt (SCHEMA 14.1: one retry, no loop).
+  const correction = newCorrectionRun();
   const chatFn = protocol === 'anthropic' 
-    ? () => chatAnthropic(target, message, history, model, systemPrompt, onChunk, abortSignal)
-    : () => chatOpenAI(target, message, history, model, systemPrompt, onChunk, abortSignal);
+    ? () => chatAnthropic(target, message, history, model, systemPrompt, onChunk, abortSignal, correction)
+    : () => chatOpenAI(target, message, history, model, systemPrompt, onChunk, abortSignal, correction);
 
   try {
     const response = await withRetry(chatFn, {
@@ -439,7 +445,8 @@ async function chatOpenAI(
   model: string,
   systemPrompt: string,
   onChunk?: (chunk: string)  => void,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  correction: CorrectionRun = newCorrectionRun(),
 ): Promise<string> {
   const messages = [
     { role: 'system' as const, content: systemPrompt },
@@ -448,26 +455,29 @@ async function chatOpenAI(
   ];
 
   const stream = Boolean(onChunk);
-  // Never below the model's floor either (Gemini 4 Argon: 300 s, because it can
-  // take a minute at high effort — see minRequestTimeoutMsFor).
-  const timeout = Math.max(config.get('apiTimeout'), minRequestTimeoutMsFor(model));
-  const temperature = config.get('temperature');
-  // Never below the model's floor (Opus 5.5 / Sonnet 5.5 / Haiku 5.5 on OpenRouter — see minResponseTokensFor).
-  const maxTokens = Math.max(config.get('maxTokens'), minResponseTokensFor(model, config.get('reasoningEffort') as ReasoningTier));
 
   // Provider, address, header style and key all come from the snapshot taken
   // when chat() began (resolveBaseUrl applied the user's overrides there:
   // Ollama, Custom, OPENAI_BASE_URL) — nothing here asks the configuration
   // which provider is active now.
   const { providerId, baseUrl, authHeader, apiKey } = target;
-  const useCompletionTokens = usesMaxCompletionTokens(providerId);
-  // Two independent reasons to leave temperature out, and both must be checked
-  // here: the provider-level flag (endpoints that only accept the default) and
-  // the per-model one (generations that removed the sampling params outright,
-  // e.g. gemini-3.7-flash). Testing only the provider flag let a rejecting
-  // model through, because every model this rule covers is served over the
-  // OpenAI-compatible path, not the Anthropic one.
-  const omitTemperature = requiresDefaultTemperature(providerId) || modelRejectsSamplingParams(model);
+  // What the provider's entry and the model's rules say (src/config/providerRegistry.ts): sampling, floor, timeout,
+  // token field name, thinking field. One resolution per request.
+  const resolution = resolveFor(providerId, model);
+  const resolved = resolution.model;
+  const tier = config.get('reasoningEffort') as TierRequest;
+  // Never below the model's request timeout either (Gemini 4 Argon: 300 s, because it can
+  // take a minute at high effort).
+  const timeout = requestTimeoutMs(config.get('apiTimeout'), resolved);
+  const temperature = config.get('temperature');
+  // Never below the model's floor (Opus 5.5 / Sonnet 5.5 / Haiku 5.5 on OpenRouter).
+  const maxTokens = outputLimitFor(resolution, { requested: config.get('maxTokens'), protocol: 'openai-chat', tier });
+  const useCompletionTokens = resolution.provider.quirks.useMaxCompletionTokens === true;
+  // One reason to leave temperature out, whether it comes from the provider (endpoints that only accept the
+  // default: OpenAI's `*` family) or from the model (generations that removed the sampling params outright, e.g.
+  // gemini-3.7-flash): the entry says `supports.temperature: false`.
+  // A 400 once told this (provider, origin, model) it does not take a temperature: leave it out from the start.
+  const omitTemperature = !resolved.supports.temperature || learnedOmissions(providerId, baseUrl, model).has('temperature');
 
   // Create abort controller with timeout flag to distinguish from user cancel
   const controller = new AbortController();
@@ -504,17 +514,18 @@ async function chatOpenAI(
     openRouterProvider = readOpenRouterPreferences() ?? undefined;
   }
 
-  const requestBody = JSON.stringify({
+  const body: Record<string, unknown> = {
     model,
     messages,
     stream,
     ...(stream ? { stream_options: { include_usage: true } } : {}),
     ...(omitTemperature ? {} : { temperature }),
     ...(useCompletionTokens ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens }),
-    ...reasoningParamsFor(providerId, model, config.get('reasoningEffort') as ReasoningTier, { protocol: 'openai' }),
+    ...reasoningFields(resolved, protocolIdOf('openai'), resolution.provider.kind, tier, false),
     ...(providerId === 'openrouter' ? { usage: { include: true } } : {}),
     ...(openRouterProvider ? { provider: openRouterProvider } : {}),
-  });
+  };
+  const requestBody = JSON.stringify(body);
 
   try {
     // Opt-in native Ollama transport (plain chat). When `ollamaNativeApi` is on,
@@ -569,7 +580,7 @@ async function chatOpenAI(
       }
     }
 
-    const response = await fetch(`${baseUrl}/chat/completions`, {
+    let response = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers,
       body: requestBody,
@@ -577,8 +588,25 @@ async function chatOpenAI(
     });
 
     if (!response.ok) {
-      const body = await response.text();
-      throw new ApiError(`${getErrorMessage('apiError')}: ${parseApiError(response.status, body)}`, response.status);
+      const errorBody = await response.text();
+      // A 400 that names a sampling parameter this request carried: ONE more request without exactly that parameter.
+      const retry = bodyForRetry(correction, {
+        providerId, baseUrl, model, protocol: 'openai-chat', status: response.status, text: errorBody, body, carriesTools: false, streaming: stream,
+      });
+      if (retry === null) {
+        throw new ApiError(`${getErrorMessage('apiError')}: ${parseApiError(response.status, errorBody)}`, response.status);
+      }
+      response = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(retry.body),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        const retryError = await response.text();
+        throw new ApiError(`${getErrorMessage('apiError')}: ${parseApiError(response.status, retryError)}`, response.status);
+      }
+      retry.confirm();
     }
 
     if (stream && response.body) {
@@ -770,7 +798,8 @@ async function chatAnthropic(
   model: string,
   systemPrompt: string,
   onChunk?: (chunk: string) => void,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  correction: CorrectionRun = newCorrectionRun(),
 ): Promise<string> {
   // From the snapshot taken when chat() began (see chatOpenAI).
   const { providerId, baseUrl, authHeader, apiKey } = target;
@@ -787,12 +816,15 @@ async function chatAnthropic(
       ];
 
   const stream = Boolean(onChunk);
-  // Same request-timeout floor as chatOpenAI (see minRequestTimeoutMsFor).
-  const timeout = Math.max(config.get('apiTimeout'), minRequestTimeoutMsFor(model));
+  const resolution = resolveFor(providerId, model);
+  const resolved = resolution.model;
+  const tier = config.get('reasoningEffort') as TierRequest;
+  // Same request-timeout floor as chatOpenAI.
+  const timeout = requestTimeoutMs(config.get('apiTimeout'), resolved);
   const temperature = config.get('temperature');
   // Never below the model's floor: Opus 5.5's, Sonnet 5.5's and Haiku 5.5's default-on
-  // thinking spends the same limit as the answer (see minResponseTokensFor).
-  const maxTokens = Math.max(config.get('maxTokens'), minResponseTokensFor(model, config.get('reasoningEffort') as ReasoningTier));
+  // thinking spends the same limit as the answer.
+  const maxTokens = outputLimitFor(resolution, { requested: config.get('maxTokens'), protocol: 'anthropic', tier });
 
   // Create abort controller with timeout flag to distinguish from user cancel
   const controller = new AbortController();
@@ -824,26 +856,45 @@ async function chatAnthropic(
     const cachedSystem = useNativeSystem
       ? { system: [{ type: 'text' as const, text: systemPrompt, cache_control: { type: 'ephemeral' as const } }] }
       : {};
-    const response = await fetch(`${baseUrl}/v1/messages`, {
+    const omitTemperature = !resolved.supports.temperature || learnedOmissions(providerId, baseUrl, model).has('temperature');
+    const body: Record<string, unknown> = {
+      model,
+      messages,
+      max_tokens: maxTokens,
+      // Fable 5 / Opus 4.7+ reject temperature with a 400 — omit it there
+      // (omission means API default on every Claude model).
+      ...(omitTemperature ? {} : { temperature }),
+      ...reasoningFields(resolved, protocolIdOf('anthropic'), resolution.provider.kind, tier, false),
+      stream,
+      ...cachedSystem,
+    };
+    let response = await fetch(`${baseUrl}/v1/messages`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({
-        model,
-        messages,
-        max_tokens: maxTokens,
-        // Fable 5 / Opus 4.7+ reject temperature with a 400 — omit it there
-        // (omission means API default on every Claude model).
-        ...(modelRejectsSamplingParams(model) ? {} : { temperature }),
-        ...reasoningParamsFor(providerId, model, config.get('reasoningEffort') as ReasoningTier, { protocol: 'anthropic' }),
-        stream,
-        ...cachedSystem,
-      }),
+      body: JSON.stringify(body),
       signal: controller.signal,
     });
 
     if (!response.ok) {
-      const body = await response.text();
-      throw new ApiError(`${getErrorMessage('apiError')}: ${parseApiError(response.status, body)}`, response.status);
+      const errorBody = await response.text();
+      // As in chatOpenAI: one more request, without exactly the sampling parameter the 400 named.
+      const retry = bodyForRetry(correction, {
+        providerId, baseUrl, model, protocol: 'anthropic', status: response.status, text: errorBody, body, carriesTools: false, streaming: stream,
+      });
+      if (retry === null) {
+        throw new ApiError(`${getErrorMessage('apiError')}: ${parseApiError(response.status, errorBody)}`, response.status);
+      }
+      response = await fetch(`${baseUrl}/v1/messages`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(retry.body),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        const retryError = await response.text();
+        throw new ApiError(`${getErrorMessage('apiError')}: ${parseApiError(response.status, retryError)}`, response.status);
+      }
+      retry.confirm();
     }
 
     if (stream && response.body) {
@@ -994,7 +1045,7 @@ export async function validateApiKey(apiKey: string, providerId?: string): Promi
 
   // Build request based on protocol
   const endpoint = protocol === 'openai' ? '/chat/completions' : '/v1/messages';
-  const tokenParam = protocol === 'openai' && usesMaxCompletionTokens(provider)
+  const tokenParam = protocol === 'openai' && providerFor(provider)?.quirks.useMaxCompletionTokens === true
     ? { max_completion_tokens: 5 }
     : { max_tokens: 5 };
   const body = {

@@ -4,7 +4,7 @@
 
 import { config, Message, resolveBaseUrl } from '../config/index';
 import { snapshotRequestTarget, type RequestTarget } from '../api/requestTarget';
-import { requiresDefaultTemperature, modelRejectsSamplingParams, minResponseTokensFor } from '../config/providers';
+import { outputLimitFor, protocolIdOf, resolveFor } from '../config/providerRegistry';
 import { anthropicText } from '../api/anthropicContent';
 
 export interface SubTask {
@@ -28,6 +28,9 @@ export interface TaskPlannerRuntime {
   /** The run's request target, resolved once when the run began (api/requestTarget.ts). */
   target?: RequestTarget;
 }
+
+/** What a JSON plan asks for before the model's floor (and, from step 3.3a A4, the caps) are applied. */
+const PLAN_OUTPUT_TOKENS = 2048;
 
 /**
  * Ask AI to break down a complex task into subtasks
@@ -89,10 +92,13 @@ Break this down into subtasks. Each task = one file or one logical unit. Respond
     ];
 
     // 2048 is plenty for a JSON plan, but not for a model that thinks by
-    // default inside the same limit (Opus 5.5, Sonnet 5.5, Haiku 5.5 — see
-    // minResponseTokensFor). The planner sends no effort, so the model runs at
+    // default inside the same limit (Opus 5.5, Sonnet 5.5, Haiku 5.5: the
+    // floor of the model). The planner sends no effort, so the model runs at
     // its own default: 'auto'.
-    const maxTokens = Math.max(2048, minResponseTokensFor(model, 'auto'));
+    const resolution = resolveFor(provider, model);
+    const maxTokens = outputLimitFor(resolution, {
+      requested: PLAN_OUTPUT_TOKENS, protocol: protocolIdOf(protocol), tier: 'auto',
+    });
     const requestBody = protocol === 'anthropic'
       ? {
           model,
@@ -106,11 +112,10 @@ Break this down into subtasks. Each task = one file or one logical unit. Respond
             { role: 'system', content: 'You are a task planning assistant. Respond with JSON only.' },
             ...messages
           ],
-          // Both guards, as in agentChat: the provider flag covers direct
-          // OpenAI, and the model list covers ids that reach this branch through
-          // OpenRouter (anthropic/claude-opus-5.5, openai/gpt-6-*), which 400 on
-          // a temperature they do not accept.
-          ...(requiresDefaultTemperature(provider) || modelRejectsSamplingParams(model) ? {} : { temperature: 0.3 }),
+          // As in agentChat: `supports.temperature: false` covers direct OpenAI (the provider's `*` family)
+          // and the ids that reach this branch through OpenRouter (anthropic/claude-opus-5.5, openai/gpt-6-*),
+          // which 400 on a temperature they do not accept.
+          ...(!resolution.model.supports.temperature ? {} : { temperature: 0.3 }),
           max_tokens: maxTokens,
         };
 

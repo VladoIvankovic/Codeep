@@ -38,14 +38,9 @@ vi.mock('../config/providers', () => ({
   getProviderBaseUrl: vi.fn(() => 'https://api.example.com'),
   getProviderAuthHeader: vi.fn(() => 'Bearer sk-test'),
   supportsNativeTools: vi.fn(() => true),
-  // The rest of what agentChat() itself reaches for. The prompt-building tests
-  // never called it, so the mock only had to cover three.
-  getEffectiveMaxTokens: vi.fn(() => 4096),
-  usesMaxCompletionTokens: vi.fn(() => false),
-  requiresDefaultTemperature: vi.fn(() => false),
-  modelRejectsSamplingParams: vi.fn(() => false),
+  // The rest of what agentChat() itself reaches for from the old catalogue. The limits, sampling and thinking fields
+  // come from the provider registry since step 3.3a (not mocked here).
   isNoApiKeyProvider: vi.fn(() => false),
-  reasoningParamsFor: vi.fn(() => ({})),
   providerNoStreamWithTools: vi.fn(() => true),
 }));
 vi.mock('./ratelimit', () => ({ checkApiRateLimit: vi.fn() }));

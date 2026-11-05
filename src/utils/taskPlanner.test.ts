@@ -11,6 +11,7 @@ vi.mock('../config/index', () => ({
   getApiKey: plannerMocks.getApiKey,
   resolveBaseUrl: plannerMocks.resolveBaseUrl,
 }));
+import { providerFor, resetProviderSource, setProviderSource } from '../config/providerRegistry';
 import {
   canStartTask,
   getNextTask,
@@ -343,5 +344,55 @@ describe('planTasks request budget and sampling', () => {
     answer('openai');
     await planTasks('Build the feature', project, { providerId: 'z.ai', model: 'glm-5.3', protocol: 'openai' });
     expect(body().temperature).toBe(0.3);
+  });
+});
+
+// SCHEMA 21 #7: the output cap applies to the planner too (3.14.0 never capped it). No real cap is below the planner's
+// 2048, so the cases below inject providers: the only way to see it.
+describe('planTasks output caps (SCHEMA 21 #7 and #2)', () => {
+  const project = { name: 'Codeep', type: 'typescript', structure: 'src/' };
+  const body = () => JSON.parse(String((global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body));
+  const answer = () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ choices: [{ message: { content: '{"tasks":[]}' } }] }) } as Response);
+  };
+
+  beforeEach(() => {
+    plannerMocks.getApiKey.mockReturnValue('key');
+    plannerMocks.resolveBaseUrl.mockReturnValue('https://planner.invalid');
+  });
+  afterEach(() => resetProviderSource());
+
+  function inject(quirks: Record<string, unknown>, models: unknown[] = []): void {
+    const base = providerFor('deepseek')!;
+    setProviderSource({
+      get: (id) => (id === 'capped'
+        ? { ...base, id: 'capped', quirks, models: { list: models as never, endpoint: null }, families: [] }
+        : null),
+    });
+  }
+
+  it('caps the plan at the provider cap when it is below 2048', async () => {
+    inject({ maxOutputTokens: 1000 });
+    answer();
+    await planTasks('Build', project, { providerId: 'capped', model: 'any', protocol: 'openai' });
+    expect(body().max_tokens).toBe(1000);
+  });
+
+  it('caps the plan at the model cap when it is below 2048', async () => {
+    inject({}, [{ id: 'small', maxOutputTokens: 1500 }]);
+    answer();
+    await planTasks('Build', project, { providerId: 'capped', model: 'small', protocol: 'openai' });
+    expect(body().max_tokens).toBe(1500);
+  });
+
+  it('takes the smaller of the two caps, and leaves 2048 alone when there is none', async () => {
+    inject({ maxOutputTokens: 1800 }, [{ id: 'small', maxOutputTokens: 1500 }]);
+    answer();
+    await planTasks('Build', project, { providerId: 'capped', model: 'small', protocol: 'openai' });
+    expect(body().max_tokens).toBe(1500);
+    inject({});
+    answer();
+    await planTasks('Build', project, { providerId: 'capped', model: 'small', protocol: 'openai' });
+    expect(body().max_tokens).toBe(2048);
   });
 });

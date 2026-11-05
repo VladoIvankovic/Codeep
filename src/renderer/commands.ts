@@ -37,7 +37,9 @@ import { pinAgentConfirmation } from './agentConfirmation';
 import { moveSessionPermissions } from '../utils/permissionScope';
 import { getProjectContext } from '../utils/project';
 import { getCurrentVersion } from '../utils/update';
-import { getProviderList, getProvider, modelSupportsReasoningEffort, reasoningParamsFor, availableReasoningTiers, resolveReasoningTier, agentTurnReasoningNote, replacementModelFor, REASONING_TIERS, type ReasoningTier, type OpenAIWire } from '../config/providers';
+import { getProviderList, getProvider, agentTurnReasoningNote, replacementModelFor, REASONING_TIERS, type ReasoningTier, type OpenAIWire } from '../config/providers';
+import { protocolIdOf, resolveFor } from '../config/providerRegistry';
+import { availableTiers, displayTier, reasoningFields, selectableTiers } from '../providers/index';
 import { setProjectContext } from '../api/index';
 import { AppExecutionContext, runSkill, runCommandChain } from './agentExecution';
 import { loadProjectIntelligence, saveProjectIntelligence, INTELLIGENCE_NOT_SAVED } from '../utils/projectIntelligence';
@@ -84,9 +86,10 @@ export interface AppCommandContext extends AppExecutionContext {
 function reasoningParamsShown(providerId: string, model: string, tier: ReasoningTier, agentWire: OpenAIWire): string {
   // The active protocol decides the field name for providers that speak both
   // (MiniMax: `output_config.effort` vs `reasoning_effort`).
-  const chat = JSON.stringify(reasoningParamsFor(providerId, model, tier, { protocol: config.get('protocol') }));
+  const { provider, model: entry } = resolveFor(providerId, model);
+  const chat = JSON.stringify(reasoningFields(entry, protocolIdOf(config.get('protocol')), provider.kind, tier, false));
   if (agentWire !== 'responses') return chat;
-  const responses = JSON.stringify(reasoningParamsFor(providerId, model, tier, { wire: 'responses' }));
+  const responses = JSON.stringify(reasoningFields(entry, protocolIdOf('responses'), provider.kind, tier, false));
   return `${responses} on agent turns (Responses API), ${chat} on plain chat`;
 }
 
@@ -362,9 +365,10 @@ export async function handleCommand(
     case 'thinking': {
       const providerId = config.get('provider');
       const model = config.get('model');
-      const supported = modelSupportsReasoningEffort(providerId, model);
+      const entry = resolveFor(providerId, model).model;
+      const supported = availableTiers(entry).length > 0;
       // Tiers THIS model actually distinguishes (e.g. Kimi K3 → auto/low/high/max).
-      const available = availableReasoningTiers(providerId, model);
+      const available = selectableTiers(entry);
       const sub = args[0]?.toLowerCase();
 
       if (sub && REASONING_TIERS.includes(sub as ReasoningTier)) {
@@ -376,7 +380,7 @@ export async function handleCommand(
         } else {
           // Tell the user what THIS model will actually run (the tier may
           // collapse onto a level the model distinguishes, e.g. medium→high on Kimi K3).
-          const resolved = resolveReasoningTier(providerId, model, sub as ReasoningTier);
+          const resolved = displayTier(entry, sub as ReasoningTier);
           const note = resolved === sub ? '' : ` (${model} runs this as "${resolved}")`;
           const agentWire = agentOpenAIWire(providerId, model);
           const agentNote = agentTurnReasoningNote(providerId, model, agentWire);
@@ -391,7 +395,7 @@ export async function handleCommand(
       }
 
       const tier = (config.get('reasoningEffort') ?? 'auto') as ReasoningTier;
-      const resolved = resolveReasoningTier(providerId, model, tier);
+      const resolved = displayTier(entry, tier);
       const agentWire = agentOpenAIWire(providerId, model);
       const tLines: string[] = ['## Thinking effort', ''];
       tLines.push(`**Tier**       ${tier}${resolved !== tier && tier !== 'auto' ? ` → ${resolved} on this model` : ''}`);

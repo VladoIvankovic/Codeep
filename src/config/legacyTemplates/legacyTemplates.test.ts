@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { generateLegacyTemplates, LEGACY_PROVIDER_IDS } from './generate';
+import { LEGACY_TEMPLATE_TEXTS } from './bundle';
 import { getProvider } from '../providers';
 import { loadProvidersFile, parse, validateDocument } from '../../providers';
 
@@ -57,6 +58,26 @@ describe('the stored templates are what the generator writes', () => {
 
   it('name the approximation the schema cannot express (Opus 4.x two-digit minors) and nothing else', () => {
     expect(generated.approximations.map((a) => a.rule)).toEqual(['Opus 4.x effort control for a two-digit or longer numeric minor']);
+  });
+});
+
+describe('bundle.ts carries the same bytes as the .json files (the compiled package has only bundle.ts)', () => {
+  const generated = generateLegacyTemplates();
+
+  it('is exactly what the generator writes', () => {
+    expect(generated.bundle.name).toBe('bundle.ts');
+    expect(stored('bundle.ts')).toBe(generated.bundle.text);
+  });
+
+  it('has one entry per template, in the generator order, and each text equals the file byte for byte', () => {
+    expect(Object.keys(LEGACY_TEMPLATE_TEXTS)).toEqual(LEGACY_PROVIDER_IDS);
+    for (const id of LEGACY_PROVIDER_IDS) expect(LEGACY_TEMPLATE_TEXTS[id], id).toBe(stored(`${id}.json`));
+  });
+
+  it('is frozen and imports nothing (it must load in a bare directory)', () => {
+    expect(Object.isFrozen(LEGACY_TEMPLATE_TEXTS)).toBe(true);
+    expect(/^\s*import\s/m.test(stored('bundle.ts'))).toBe(false);
+    expect(/\brequire\(/.test(stored('bundle.ts'))).toBe(false);
   });
 });
 
