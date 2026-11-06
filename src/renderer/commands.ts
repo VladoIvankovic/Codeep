@@ -37,8 +37,10 @@ import { pinAgentConfirmation } from './agentConfirmation';
 import { moveSessionPermissions } from '../utils/permissionScope';
 import { getProjectContext } from '../utils/project';
 import { getCurrentVersion } from '../utils/update';
-import { getProvider, agentTurnReasoningNote, REASONING_TIERS, type ReasoningTier, type OpenAIWire } from '../config/providers';
-import { listProviders, protocolIdOf, providerInfo, replacementFor, resolveFor } from '../config/providerRegistry';
+import { REASONING_TIERS, type ReasoningTier } from '../config/providers';
+import type { OpenAIWire } from '../config/openaiWire';
+import { agentTurnReasoningNoteFor } from '../config/providerWire';
+import { listProviders, offeredStoredProtocols, protocolIdOf, providerInfo, replacementFor, resolveFor } from '../config/providerRegistry';
 import { availableTiers, displayTier, reasoningFields, selectableTiers } from '../providers/index';
 import { setProjectContext } from '../api/index';
 import { AppExecutionContext, runSkill, runCommandChain } from './agentExecution';
@@ -218,12 +220,12 @@ export async function handleCommand(
       const identity = providerInfo(providerId);
       // The four flows below are the ones that exist: OpenRouter (by kind), ModelScope and custom (by id, see the comment inside), Ollama
       // (by kind). A generic provider with a model endpoint that is none of them has no flow of its own yet (the fetch of SCHEMA 8.3
-      // arrives with the wire, step 3.3d), so it gets the static picker instead of being sent to Ollama's /api/tags (3.3c review, R3c-3).
+      // arrives with the addresses and headers, step 3.3e), so it gets the static picker instead of being sent to Ollama's /api/tags (3.3c review, R3c-3).
       const hasOwnFlow = identity?.dynamicModels && (identity.kind === 'openrouter' || identity.kind === 'ollama' || providerId === 'modelscope' || providerId === 'custom');
       if (identity && hasOwnFlow) {
         // OpenRouter is a KIND (its own catalogue shape, SCHEMA 8.3); ModelScope and custom are both generic providers with a
         // model endpoint and stay on their id below: they print different texts and take their address from different places
-        // (a fixed base here, the `customBaseUrl` setting there), which is the wire and moves in 3.3d.
+        // (a fixed base here, the `customBaseUrl` setting there), which is the address and moves in 3.3e.
         if (identity.kind === 'openrouter') {
           ctx.app.notify('Fetching OpenRouter catalog…');
           const { fetchOpenRouterModels } = await import('../config/index');
@@ -387,7 +389,7 @@ export async function handleCommand(
           const resolved = displayTier(entry, sub as ReasoningTier);
           const note = resolved === sub ? '' : ` (${model} runs this as "${resolved}")`;
           const agentWire = agentOpenAIWire(providerId, model);
-          const agentNote = agentTurnReasoningNote(providerId, model, agentWire);
+          const agentNote = agentTurnReasoningNoteFor(providerId, model, agentWire);
           ctx.app.notify(`Thinking effort: ${sub}${note} — sending ${reasoningParamsShown(providerId, model, sub as ReasoningTier, agentWire)}.${agentNote ? ` ${agentNote}` : ''}`);
         }
         break;
@@ -412,7 +414,7 @@ export async function handleCommand(
         tLines.push(`**Effective**  ${reasoningParamsShown(providerId, model, tier, agentWire)}`);
       }
       if (supported) tLines.push(`**Available**  ${available.join(' · ')}`);
-      const agentNote = agentTurnReasoningNote(providerId, model, agentWire);
+      const agentNote = agentTurnReasoningNoteFor(providerId, model, agentWire);
       if (agentNote) tLines.push(`**Agent turns**  reasoning off — ${agentNote}`);
       tLines.push('');
       tLines.push('Sets how hard the model reasons. Each model offers only the levels it distinguishes (DeepSeek & Kimi K3 → low · high · max; Gemini → low · medium · high; Opus/Sonnet & GPT-5.x/6 → the full set). The setting is global and clamps to the active model, so it never sends a value the API rejects. `/effort` is an alias.');
@@ -1136,9 +1138,10 @@ Format: use headers per category, only include categories where you found issues
 
     case 'protocol': {
       const currentProvider = getCurrentProvider();
-      const providerConfig = getProvider(currentProvider.id);
+      // the protocols the provider offers are the registry's answer (step 3.3d); the list keeps the order and the labels of PROTOCOLS
+      const offered = offeredStoredProtocols(currentProvider.id);
       const protocols = Object.entries(PROTOCOLS)
-        .filter(([key]) => providerConfig?.protocols[key as 'openai' | 'anthropic'])
+        .filter(([key]) => offered.includes(key as 'openai' | 'anthropic'))
         .map(([key, name]) => ({ key, label: name }));
       if (protocols.length <= 1) {
         ctx.app.notify(`${currentProvider.name} only supports ${protocols[0]?.label || 'one'} protocol`);
@@ -1202,7 +1205,11 @@ Format: use headers per category, only include categories where you found issues
       const providers = listProviders();
       ctx.app.showLogin(providers.map(p => ({ id: p.id, name: p.name, description: p.description, subscribeUrl: p.keyUrl, noApiKey: p.noApiKey })), async (result) => {
         if (result) {
-          setProvider(result.providerId);
+          // a provider the CLI cannot select leaves the active one in place: the typed key must not be saved under it
+          if (!setProvider(result.providerId)) {
+            ctx.app.notify(`Could not switch to ${result.providerId}: the CLI cannot use that provider. Nothing was saved.`);
+            return;
+          }
           try {
             await setApiKey(result.apiKey);
             ctx.app.notify('Logged in successfully');
@@ -1488,7 +1495,11 @@ Format: use headers per category, only include categories where you found issues
       // checkpoint predates any later retirement, so its model goes through the
       // same map as a stored config (`gpt-5.5` comes back as `gpt-5.6-sol`),
       // looked up on the provider actually active after the switch.
-      if (cp.provider && cp.provider !== getCurrentProvider().id) setProvider(cp.provider);
+      // A checkpoint of a provider that cannot be selected any more (retired, or one this CLI cannot use) leaves the active one in place,
+      // and says so; the model below is then looked up on the provider that stays.
+      if (cp.provider && cp.provider !== getCurrentProvider().id && !setProvider(cp.provider)) {
+        ctx.app.notify(`The checkpoint's provider \`${cp.provider}\` cannot be selected; staying on ${getCurrentProvider().name}.`);
+      }
       const cpModel = cp.model && (replacementFor(config.get('provider'), cp.model) ?? cp.model);
       if (cpModel && cpModel !== (config.get('model') as string)) config.set('model', cpModel);
       const movedNote = cpModel !== cp.model ? ` (the checkpoint's \`${cp.model}\` is no longer offered)` : '';

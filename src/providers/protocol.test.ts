@@ -207,6 +207,55 @@ describe('selectProtocol (SCHEMA 5)', () => {
     });
   });
 
+  describe('step 4 with the client force (CLI openaiWireApi=responses, step 3.3d H5)', () => {
+    const list = [chat, responses];
+    const tools = { carriesTools: true };
+
+    it('skips the supports.responses condition and nothing else: a model that does not list it is upgraded', () => {
+      expect(pick(list, { responses: false }, 'cli', { ...tools, force: true })).toBe(responses);
+      expect(pick(list, {}, 'cli', { ...tools, force: true })).toBe(responses);
+      expect(pick(list, { responses: true }, 'cli', { ...tools, force: true })).toBe(responses);
+      // without it the same model stays on chat
+      expect(pick(list, { responses: false }, 'cli', { ...tools, force: false })).toBe(chat);
+    });
+    it('force is a boolean true and nothing else: absent, false and values that are not true do not force', () => {
+      expect(pick(list, {}, 'cli', tools)).toBe(chat);
+      expect(pick(list, {}, 'cli', { ...tools, force: false })).toBe(chat);
+      expect(pick(list, {}, 'cli', { ...tools, force: 'true' as unknown as boolean })).toBe(chat);
+      expect(pick(list, {}, 'cli', { ...tools, force: 1 as unknown as boolean })).toBe(chat);
+    });
+    it('noResponses wins over force, in both directions of the order the fields are written', () => {
+      expect(pick(list, { responses: true }, 'cli', { ...tools, force: true, noResponses: true })).toBe(chat);
+      expect(pick(list, { responses: false }, 'cli', { ...tools, noResponses: true, force: true })).toBe(chat);
+    });
+    it('carriesTools stays a condition: plain chat is never upgraded, forced or not', () => {
+      expect(pick(list, { responses: true }, 'cli', { carriesTools: false, force: true })).toBe(chat);
+      expect(pick(list, {}, 'cli', { carriesTools: false, force: true })).toBe(chat);
+    });
+    it('B must still be openai-chat: a forced anthropic base stays anthropic', () => {
+      expect(pick([anthropic, responses], {}, 'cli', { ...tools, force: true })).toBe(anthropic);
+      expect(pick([chat, anthropic, responses], {}, 'cli', { ...tools, force: true, userChoice: 'anthropic' })).toBe(anthropic);
+    });
+    it('B must still be openai-chat when the Responses entry is on the origin of the anthropic base (only that condition keeps it anthropic)', () => {
+      // the two entries above sit on different hosts, so the same-origin condition alone would keep them apart; here it cannot
+      const sameHost = [entry('anthropic', 'https://gw.example.test'), entry('openai-responses', 'https://gw.example.test/v1')];
+      expect(pick(sameHost, {}, 'cli', { ...tools, force: true })).toBe(sameHost[0]);
+      expect(pick(sameHost, { responses: true }, 'cli', { ...tools, force: true })).toBe(sameHost[0]);
+    });
+    it('a Responses entry on the same origin must exist: no entry, another origin or another scheme is no upgrade', () => {
+      expect(pick([chat], {}, 'cli', { ...tools, force: true })).toBe(chat);
+      expect(pick([chat, entry('openai-responses', 'https://other.example/v1')], {}, 'cli', { ...tools, force: true })).toBe(chat);
+      expect(pick([chat, entry('openai-responses', 'http://api.openai.com/v1')], {}, 'cli', { ...tools, force: true })).toBe(chat);
+    });
+    it('the first Responses entry on the origin of B is used, as without force', () => {
+      const elsewhere = entry('openai-responses', 'https://other.example/v1');
+      expect(pick([chat, elsewhere, responses], {}, 'cli', { ...tools, force: true })).toBe(responses);
+    });
+    it('a Responses-only provider is unchanged by it (step 4 does not apply there)', () => {
+      expect(pick([responses], {}, 'cli', { ...tools, force: true })).toBe(responses);
+    });
+  });
+
   describe('a Responses-only provider', () => {
     it('every request uses Responses, plain chat included; supports.responses is not consulted', () => {
       expect(pick([responses], {}, 'cli')).toBe(responses);

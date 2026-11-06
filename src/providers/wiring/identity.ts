@@ -17,7 +17,7 @@
  * What the matrix leaves out on purpose (also in the 3.3c report): the TUI drawing itself; the five sites of src/renderer/main.ts
  * (status bar name, welcome name, the login list, the two key checks of the startup) because a launch costs a whole module
  * graph per case: they are pinned by main.launch.test.ts, which drives main(); the Mac; any network; the sites of the wire
- * (3.3d) and of the keys (3.4).
+ * (3.3d, pinned by wire.test.ts) and of the addresses and keys (3.3e, 3.4).
  *
  * This file imports the oracle seam `legacyCatalogueForGolden` to enumerate ids, which is why the matrix can be enumerated
  * only while the seam exists (record mode, the allowance list, the seed test).

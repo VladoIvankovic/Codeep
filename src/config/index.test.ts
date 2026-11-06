@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import {
+  agentOpenAIWire,
   applyProfile,
   config,
   getConfiguredProviders,
@@ -16,9 +17,10 @@ import {
   type Profile,
   describeUnsendableKey,
 } from './index';
-import { BUILT_IN_SOURCE, listProviders, resetProviderSource, setProviderSource } from './providerRegistry';
+import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from './providerRegistry';
 import type { ProviderSource } from './providerRegistry';
 import type { ProviderConfig } from '../providers';
+import { legacyCatalogueForGolden } from './providers';
 
 let root: string;
 
@@ -403,15 +405,41 @@ describe('provider identity comes from the registry (getCurrentProvider, setProv
       expect(config.get('model')).toBe('before');
     });
 
-    it('a provider only the registry knows (a file provider after 3.5) is refused without a half-write: setProvider still needs the old catalogue for the stored protocol (3.3c review, R3c-1/C07)', () => {
+    // Since step 3.3d setProvider asks the registry for the protocol too, so a provider the old catalogue never had is selectable
+    it('a provider only the registry knows (a file provider after 3.5) is selected, on the protocol its file starts with (3.3d)', () => {
       config.set('provider', 'anthropic');
       config.set('model', 'before');
       config.set('protocol', 'anthropic');
       setProviderSource(source({ 'local-x': { name: 'Local X' } }));
-      expect(setProvider('local-x')).toBe(false);
-      expect([config.get('provider'), config.get('model'), config.get('protocol')]).toEqual(['anthropic', 'before', 'anthropic']);
-      // the pickers DO list it, which is why 3.3d must stop asking the old catalogue and the callers of setProvider must check its answer
-      expect(listProviders().map((p) => p.id)).toContain('local-x');
+      expect(setProvider('local-x')).toBe(true);
+      expect([config.get('provider'), config.get('model'), config.get('protocol')]).toEqual(['local-x', '', 'openai']);
+    });
+
+    it('the stored protocol is the first one the file offers, in the stored name: anthropic first means anthropic', () => {
+      const chat = { protocol: 'openai-chat', baseUrl: 'https://x.example.test/v1' };
+      const claude = { protocol: 'anthropic', baseUrl: 'https://x.example.test' };
+      setProviderSource(source({ 'claude-first': { name: 'C', protocols: [claude, chat] as never }, 'chat-first': { name: 'D', protocols: [chat, claude] as never } }));
+      config.set('protocol', 'openai');
+      expect(setProvider('claude-first')).toBe(true);
+      expect(config.get('protocol')).toBe('anthropic');
+      expect(setProvider('chat-first')).toBe(true);
+      expect(config.get('protocol')).toBe('openai');
+    });
+
+    it('a provider that offers no protocol the CLI can store (Responses only, Gemini only, none) is refused without a half-write (3.3d)', () => {
+      const base = { protocol: 'openai-chat', baseUrl: 'https://x.example.test/v1' };
+      setProviderSource(source({
+        'resp-only': { name: 'R', protocols: [{ ...base, protocol: 'openai-responses' }] as never },
+        'gem-only': { name: 'G', protocols: [{ ...base, protocol: 'gemini' }] as never },
+        'none-x': { name: 'N', protocols: [] as never },
+      }));
+      for (const id of ['resp-only', 'gem-only', 'none-x']) {
+        config.set('provider', 'anthropic');
+        config.set('model', 'before');
+        config.set('protocol', 'anthropic');
+        expect(setProvider(id), id).toBe(false);
+        expect([config.get('provider'), config.get('model'), config.get('protocol')], id).toEqual(['anthropic', 'before', 'anthropic']);
+      }
     });
 
     it('returns false and writes NOTHING for an unknown id, a degenerate one and a name of Object.prototype (3.14.0 wrote the provider and then threw)', () => {
@@ -473,5 +501,95 @@ describe('provider identity comes from the registry (getCurrentProvider, setProv
         { id: 'constructor', name: 'constructor' }, { id: 'toString', name: 'toString' }, { id: 'anthropic', name: 'Anthropic' },
       ]);
     });
+  });
+});
+
+
+// ─── setProvider and the wire of an agent turn come from the registry (step 3.3d) ───
+
+describe('setProvider writes the protocol the registry says the provider starts on', () => {
+  const cat = legacyCatalogueForGolden();
+  const saved: Record<string, unknown> = {};
+  beforeEach(() => { for (const k of ['provider', 'model', 'protocol'] as const) saved[k] = config.get(k); });
+  afterEach(() => {
+    resetProviderSource();
+    for (const k of ['provider', 'model', 'protocol'] as const) config.set(k, saved[k] as never);
+  });
+
+  it.each(Object.keys(cat.providers))('%s: the same stored protocol as the 3.14.0 catalogue wrote', (id) => {
+    config.set('protocol', id === 'anthropic' ? 'openai' : 'anthropic');
+    expect(setProvider(id)).toBe(true);
+    expect(config.get('protocol')).toBe(cat.providers[id].defaultProtocol);
+  });
+});
+
+describe('agentOpenAIWire: the endpoint an agent turn goes to, decided by the registry (step 3.3d)', () => {
+  const envBefore = { wire: process.env.CODEEP_OPENAI_WIRE_API, base: process.env.OPENAI_BASE_URL };
+  const saved: Record<string, unknown> = {};
+  beforeEach(() => {
+    for (const k of ['provider', 'model', 'protocol', 'openaiWireApi', 'customBaseUrl'] as const) saved[k] = config.get(k);
+    delete process.env.CODEEP_OPENAI_WIRE_API;
+    delete process.env.OPENAI_BASE_URL;
+    config.delete('openaiWireApi');
+    config.set('protocol', 'openai');
+  });
+  afterEach(() => {
+    resetProviderSource();
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) config.delete(k as 'openaiWireApi');
+      else config.set(k as 'provider', v as string);
+    }
+    for (const [name, value] of [['CODEEP_OPENAI_WIRE_API', envBefore.wire], ['OPENAI_BASE_URL', envBefore.base]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  it('is Responses for a listed model at the official address under the default switch, chat for everything else', () => {
+    expect(agentOpenAIWire('openai', 'gpt-6-sol')).toBe('responses');
+    expect(agentOpenAIWire('openai', 'gpt-4.1')).toBe('chat');
+    expect(agentOpenAIWire('openai', 'gpt-6-sol-2026-09-01')).toBe('chat');
+    expect(agentOpenAIWire('z.ai', 'glm-5.3')).toBe('chat');
+    expect(agentOpenAIWire('no-such-provider', 'gpt-6-sol')).toBe('chat');
+  });
+
+  it('OPENAI_BASE_URL decides by exact equality with the official address: a proxy, another path and another case stay on chat', () => {
+    process.env.OPENAI_BASE_URL = 'https://api.openai.com/v1/';
+    expect(agentOpenAIWire('openai', 'gpt-6-sol')).toBe('responses');
+    for (const base of ['https://proxy.example.test/v1', 'https://api.openai.com/v9', 'HTTPS://API.OPENAI.COM/V1']) {
+      process.env.OPENAI_BASE_URL = base;
+      expect(agentOpenAIWire('openai', 'gpt-6-sol'), base).toBe('chat');
+    }
+  });
+
+  it('the switch: chat is the kill switch, responses forces it through a proxy and for an unlisted model; the environment beats the config', () => {
+    config.set('openaiWireApi', 'chat');
+    expect(agentOpenAIWire('openai', 'gpt-6-sol')).toBe('chat');
+    process.env.CODEEP_OPENAI_WIRE_API = 'auto';
+    expect(agentOpenAIWire('openai', 'gpt-6-sol')).toBe('responses');
+    delete process.env.CODEEP_OPENAI_WIRE_API;
+    config.set('openaiWireApi', 'responses');
+    process.env.OPENAI_BASE_URL = 'https://proxy.example.test/v1';
+    expect(agentOpenAIWire('openai', 'gpt-4.1')).toBe('responses');
+    expect(agentOpenAIWire('z.ai', 'glm-5.3')).toBe('chat'); // z.ai has no Responses entry
+    config.set('openaiWireApi', 'garbage' as never);
+    expect(agentOpenAIWire('openai', 'gpt-4.1')).toBe('chat');
+  });
+
+  it('the stored protocol: anything but `openai` is chat, and the default is the configured one', () => {
+    expect(agentOpenAIWire('openai', 'gpt-6-sol', 'anthropic')).toBe('chat');
+    expect(agentOpenAIWire('openai', 'gpt-6-sol', undefined as never)).toBe('responses'); // the default parameter reads config.protocol = openai
+    config.set('protocol', 'anthropic');
+    expect(agentOpenAIWire('openai', 'gpt-6-sol')).toBe('chat');
+  });
+
+  it('a provider only the registry knows is decided on ITS entries (its own address is the official one for it)', () => {
+    const base = BUILT_IN_SOURCE.get('openai') as ProviderConfig;
+    const gw = { ...base, id: 'gw-x', protocols: [{ protocol: 'openai-chat', baseUrl: 'https://gw.example.test/v1' }, { protocol: 'openai-responses', baseUrl: 'https://gw.example.test/v1' }] } as unknown as ProviderConfig;
+    setProviderSource({ ids: () => ['gw-x'], get: (id) => (id === 'gw-x' ? gw : null) });
+    // resolveBaseUrl asks the old catalogue for the address (3.3e), which has no gw-x: no official address matches, so chat; forcing takes Responses
+    expect(agentOpenAIWire('gw-x', 'gpt-6-sol')).toBe('chat');
+    config.set('openaiWireApi', 'responses');
+    expect(agentOpenAIWire('gw-x', 'gpt-6-sol')).toBe('responses');
   });
 });

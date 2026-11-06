@@ -7,6 +7,8 @@
  * fails; an entry that accepts nothing fails; every provider and model an entry lists in `mustHit*` must really occur
  * among the differences it accepts (so dropping the code that makes the difference cannot go unnoticed).
  *
+ * Step 3.3d, W4, adds a third: #5, Astra and 6.1 Sol on Chat Completions send no native tools from the first request (see below).
+ *
  * Step 3.3a, A4. Two entries, both about the output limit:
  *   #7  the provider's output cap now applies to plain chat() as well (3.14.0 capped agent turns and Responses only);
  *   #2  the model-level cap of 128000 on Opus 5.5, Sonnet 5.5 and Haiku 5.5 (SCHEMA 21 #2; the spec of 3.3a does not list
@@ -46,6 +48,41 @@ const TOKEN_FIELD = /^r\[\d+\]\.body\.(max_tokens|max_completion_tokens)$/;
 
 const num = (text: string): number => Number(text);
 
+// ---- SCHEMA 21 #5 (step 3.3d, W4)
+
+/**
+ * GPT-6 Astra and GPT-6.1 Sol: the two model families whose agent turns cannot call tools on Chat Completions, written out. The canonical id
+ * (lower case, no `vendor/`, `.` as `-`) is the name or the name and a `-` suffix. Not read from a template.
+ */
+export function isToolsOnChatModel(model: string): boolean {
+  let id = model.toLowerCase();
+  const slash = id.lastIndexOf('/');
+  if (slash !== -1) id = id.slice(slash + 1);
+  id = id.replace(/\./g, '-');
+  return ['gpt-6-astra', 'gpt-6-1-sol'].some((prefix) => id === prefix || id.startsWith(`${prefix}-`));
+}
+
+/** The raw ids of the `openai` catalogue among them: on the default switch at the official address these go over Responses, so the corpus meets them on chat only with the variants below. */
+const RAW_TOOLS_ON_CHAT_IDS: readonly string[] = ['gpt-6-astra', 'gpt-6.1-sol'];
+/** The corpus variants that put an OpenAI agent turn on Chat Completions: the switch on `chat`, and an OPENAI_BASE_URL proxy. */
+const CHAT_VARIANTS: readonly string[] = ['wire:chat', 'proxy'];
+
+/** The fields in which a tools request on Chat Completions differs from the text-tool request that replaces it (the corpus' tool is `tool_a`, its system text 'SYS' + 'TOOLS'). */
+const TOOL_FIELD = /^r\[\d+\]\.body\.(tools\[\d+\]\.(function\.(name|description|parameters\.type)|type)|tools|tool_choice|messages\[0\]\.content)$/;
+
+function acceptsToolsOnChat(d: FieldDifference): boolean {
+  if (d.spec.path !== 'agent-openai' || d.spec.provider !== 'openai' || !isToolsOnChatModel(d.spec.model)) return false;
+  // Responses is untouched: a raw catalogue id is on Chat Completions only under the variants that put it there; an id the catalogue does not list
+  // (the canonical form `gpt-6-1-sol`) is on chat by default
+  if (RAW_TOOLS_ON_CHAT_IDS.includes(d.spec.model) && !CHAT_VARIANTS.includes(d.spec.variant)) return false;
+  const at = TOOL_FIELD.exec(d.field);
+  if (!at) return false;
+  if (d.field.endsWith('.body.messages[0].content')) return d.old === '"SYS"' && d.new === '"SYS\\n\\nTOOLS"';
+  if (d.field.endsWith('.body.tools')) return d.old === '[]' && d.new === '<absent>';
+  if (d.field.endsWith('.body.tool_choice')) return d.old === '"auto"' && d.new === '<absent>';
+  return d.new === '<absent>' && d.old !== '<absent>';
+}
+
 export const ALLOWANCES: readonly Allowance[] = [
   {
     id: '7-cap-on-plain-chat',
@@ -71,6 +108,14 @@ export const ALLOWANCES: readonly Allowance[] = [
       num(d.old) > MODEL_CAP,
     mustHitProviders: ['anthropic'],
     mustHitModels: [...MODEL_CAP_IDS],
+  },
+  {
+    id: '5-tools-on-chat',
+    schema: '5 (3.3d, spec H6)',
+    reason: 'GPT-6 Astra and GPT-6.1 Sol cannot call tools on Chat Completions: where an agent turn of theirs goes over Chat Completions (a proxy, the switch on `chat`, an id the catalogue does not list) the request is the text-tool request from the start: no `tools`, no `tool_choice`, the tool definitions are in the system text. 3.14.0 sent the tools first, was refused with a 400 and fell back',
+    accepts: acceptsToolsOnChat,
+    mustHitProviders: ['openai'],
+    mustHitModels: ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-1-sol'],
   },
 ];
 

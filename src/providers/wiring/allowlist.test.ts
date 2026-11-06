@@ -4,11 +4,14 @@
  * survived every other test. These synthetic differences must NOT be explained.
  */
 import { describe, expect, it } from 'vitest';
-import { classify, MODEL_CAP, PROVIDER_CAPS } from './allowlist';
+import { ALLOWANCES, classify, isToolsOnChatModel, MODEL_CAP, PROVIDER_CAPS } from './allowlist';
 import type { FieldDifference } from './corpus';
 
 const diff = (path: string, provider: string, model: string, field: string, old: number, now: number): FieldDifference => ({
   key: 'k', spec: { path, provider, model, tier: 'auto', tools: 0, maxTokens: 1, temperature: 0.7, variant: '' } as never, field, old: String(old), new: String(now),
+});
+const raw = (path: string, provider: string, model: string, variant: string, field: string, old: string, now: string): FieldDifference => ({
+  key: 'k', spec: { path, provider, model, tier: 'auto', tools: 1, maxTokens: 1, temperature: 0.7, variant } as never, field, old, new: now,
 });
 describe('the allowances stay narrow (negative controls)', () => {
   it('#7 explains a cut to the provider cap, never a rise to it, never on an agent turn', () => {
@@ -23,5 +26,70 @@ describe('the allowances stay narrow (negative controls)', () => {
     expect(classify(diff('chat-anthropic', 'openrouter', 'claude-opus-5-5', 'r[0].body.max_tokens', MODEL_CAP + 1, MODEL_CAP))).toBeNull();
     expect(classify(diff('chat-anthropic', 'anthropic', 'claude-sonnet-4-6', 'r[0].body.max_tokens', MODEL_CAP + 1, MODEL_CAP))).toBeNull();
     expect(classify(diff('chat-anthropic', 'anthropic', 'claude-opus-5-5', 'r[0].body.max_tokens', MODEL_CAP - 1, MODEL_CAP))).toBeNull();
+  });
+});
+
+// Step 3.3d, W4: the #5 entry (Astra and 6.1 Sol on Chat Completions), with the controls written WITH it
+describe('#5 explains a tools request that became the text-tool request, for Astra and 6.1 Sol on Chat Completions only', () => {
+  const ok = (model: string, variant: string, field: string, old: string, now: string, path = 'agent-openai', provider = 'openai') =>
+    classify(raw(path, provider, model, variant, field, old, now));
+  const FIELDS: Array<[string, string, string]> = [
+    ['r[0].body.messages[0].content', '"SYS"', '"SYS\\n\\nTOOLS"'],
+    ['r[0].body.tool_choice', '"auto"', '<absent>'],
+    ['r[0].body.tools[0].function.name', '"tool_a"', '<absent>'],
+    ['r[0].body.tools[0].function.description', '"d"', '<absent>'],
+    ['r[0].body.tools[0].function.parameters.type', '"object"', '<absent>'],
+    ['r[0].body.tools[0].type', '"function"', '<absent>'],
+    ['r[0].body.tools', '[]', '<absent>'],
+  ];
+
+  it('accepts exactly the fields of the real difference, for the two raw ids under the variants that put them on chat, and for the canonical ids on the default', () => {
+    for (const [field, old, now] of FIELDS) {
+      for (const [model, variant] of [['gpt-6-astra', 'proxy'], ['gpt-6-astra', 'wire:chat'], ['gpt-6.1-sol', 'proxy'], ['gpt-6.1-sol', 'wire:chat'], ['gpt-6-1-sol', ''], ['gpt-6-1-sol--v2', '']]) {
+        expect(ok(model, variant, field, old, now), `${model} ${variant} ${field}`).toBe('5-tools-on-chat');
+      }
+    }
+  });
+  it('does not touch Responses: a raw id on the default switch (Responses) is not excused, nor is any other variant', () => {
+    for (const [field, old, now] of FIELDS) {
+      for (const variant of ['', 'stream', 'wire:responses', 'xai', 'native']) {
+        expect(ok('gpt-6-astra', variant, field, old, now), `${variant} ${field}`).toBeNull();
+        expect(ok('gpt-6.1-sol', variant, field, old, now), `${variant} ${field}`).toBeNull();
+      }
+    }
+  });
+  it('is about direct OpenAI and the agent path only: another provider (OpenRouter has the ids too), a plain chat and a fallback are not excused', () => {
+    const [field, old, now] = FIELDS[1];
+    expect(ok('gpt-6-astra', 'proxy', field, old, now, 'agent-openai', 'openrouter')).toBeNull();
+    expect(ok('openai/gpt-6.1-sol', 'proxy', field, old, now, 'agent-openai', 'openrouter')).toBeNull();
+    expect(ok('gpt-6-astra', 'proxy', field, old, now, 'chat-openai')).toBeNull();
+    expect(ok('gpt-6-astra', 'proxy', field, old, now, 'fallback-openai')).toBeNull();
+    expect(ok('gpt-6-astra', 'proxy', field, old, now, 'agent-anthropic')).toBeNull();
+  });
+  it('is about the two model families only: Sol, Luna, 5.6 and unknown ids are not excused', () => {
+    const [field, old, now] = FIELDS[1];
+    for (const model of ['gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-4.1', 'gpt-6', 'gpt-6-solar', 'gpt-6-astronaut', 'zzz']) {
+      expect(ok(model, 'proxy', field, old, now), model).toBeNull();
+    }
+    expect(isToolsOnChatModel('GPT-6-ASTRA-2026-09-01')).toBe(true);
+    expect(isToolsOnChatModel('openai/gpt-6.1-sol')).toBe(true);
+    expect(isToolsOnChatModel('gpt-6-astra2')).toBe(false);
+  });
+  it('wants the values of the real difference: the system text, the tool choice and a vanished field, nothing else', () => {
+    expect(ok('gpt-6-astra', 'proxy', 'r[0].body.messages[0].content', '"SYS"', '"something else"')).toBeNull();
+    expect(ok('gpt-6-astra', 'proxy', 'r[0].body.messages[0].content', '"other"', '"SYS\\n\\nTOOLS"')).toBeNull();
+    expect(ok('gpt-6-astra', 'proxy', 'r[0].body.tool_choice', '"auto"', '"none"')).toBeNull();
+    expect(ok('gpt-6-astra', 'proxy', 'r[0].body.tool_choice', '"none"', '<absent>')).toBeNull();
+    expect(ok('gpt-6-astra', 'proxy', 'r[0].body.tools', '[1]', '<absent>')).toBeNull();
+    expect(ok('gpt-6-astra', 'proxy', 'r[0].body.tools[0].function.name', '"tool_a"', '"tool_b"')).toBeNull();
+    expect(ok('gpt-6-astra', 'proxy', 'r[0].body.tools[0].function.name', '<absent>', '"tool_a"')).toBeNull(); // tools APPEARING is not #5
+  });
+  it('does not excuse a field of any other part of the request: the token field, the reasoning field, the temperature, the URL, the Responses tool shape', () => {
+    for (const field of ['r[0].body.max_completion_tokens', 'r[0].body.reasoning_effort', 'r[0].body.temperature', 'r[0].url', 'r[0].body.stream', 'r[0].body.tools[0].name', 'r[0].body.tools[0].strict', 'r[0].body.input[0].content', 'r[0].body.instructions', 'r[0].body.parallel_tool_calls']) {
+      expect(ok('gpt-6-astra', 'proxy', field, '"x"', '<absent>'), field).toBeNull();
+    }
+  });
+  it('is one entry among three, each difference has at most one explanation', () => {
+    expect(ALLOWANCES.map((a) => a.id)).toEqual(['7-cap-on-plain-chat', '2-model-cap-128000', '5-tools-on-chat']);
   });
 });

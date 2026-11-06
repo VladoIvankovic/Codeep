@@ -4,10 +4,9 @@
  * Exported:
  *   loadProjectRules()       — loads .codeep/rules.md or CODEEP.md
  *   formatChatHistoryForAgent() — trims history to fit context window
- *   getAgentSystemPrompt()   — builds system prompt for native-tool mode
- *   getFallbackSystemPrompt() — builds system prompt for text-tool mode
+ *   getAgentSystemPrompt()   — builds the system prompt (the same for native and text-tool turns)
  *   agentChat()              — native tool-calling API call
- *   agentChatFallback()      — text-based tool format fallback
+ *   agentChatFallback()      — text-based tool format; the ONE place that adds the tool catalog to the prompt
  *   AgentChatResponse        — response type (re-export from agentStream)
  *   TimeoutError             — distinguishes timeout from user abort
  */
@@ -21,7 +20,8 @@ import { config, Message, resolveBaseUrl } from '../config/index';
 import { loadProjectIntelligence, generateContextFromIntelligence } from './projectIntelligence';
 import { formatCommandIndex } from './commandIndex';
 import { syncProgress, generateProjectId } from './codeepCloud';
-import { supportsNativeTools, providerNoStreamWithTools, openAIWireApi, openAIWireSetting, responsesDialectFor, type OpenAIWire } from '../config/providers';
+import { openAIWireSetting, type OpenAIWire } from '../config/openaiWire';
+import { noStreamWithToolsFor, selectAgentWire } from '../config/providerWire';
 import { outputLimitFor, protocolIdOf, providerInfo, resolveFor, type Resolution } from '../config/providerRegistry';
 import { reasoningFields } from '../providers/index';
 import type { TierRequest } from '../providers/index';
@@ -443,15 +443,6 @@ ${projectContext.structure ? `\n## Project Structure\n${projectContext.structure
 })()}`;
 }
 
-export function getFallbackSystemPrompt(
-  projectContext: ProjectContext,
-  additionalTools?: AdditionalToolDef[],
-  runtime?: AgentChatRuntime,
-): string {
-  const allowed = runtime?.allowedToolNames ? new Set(runtime.allowedToolNames) : undefined;
-  return getAgentSystemPrompt(projectContext, runtime) + '\n\n' + formatToolDefinitions(additionalTools, allowed);
-}
-
 /**
  * Make a chat API call for agent mode with native tool support.
  * Falls back to agentChatFallback() if provider doesn't support tools.
@@ -478,14 +469,15 @@ export async function agentChat(
   const model = runtime?.model ?? config.get('model');
   const allowedTools = runtime?.allowedToolNames ? new Set(runtime.allowedToolNames) : undefined;
 
-  // Chat Completions or the Responses API for this turn. Responses only for
-  // `openai`, and only when the switch allows it — under 'auto', the default
-  // since 2026-09-26 (see DEFAULT_OPENAI_WIRE_API), only for a catalogue model
-  // at the official URL; 'chat' is the kill switch. The switch is read from
-  // config here directly: env over config, decided by the pure openAIWireApi().
-  const wire: OpenAIWire = protocol === 'openai'
-    ? openAIWireApi(providerId, model, baseUrl, openAIWireSetting(config.get('openaiWireApi')))
-    : 'chat';
+  // Chat Completions or the Responses API for this turn, and whether native tools go out: ONE selection (src/config/providerWire.ts),
+  // from the provider's entries, the model's `supports.responses`, the stored protocol and the resolved address. Responses only for a
+  // provider that has a Responses entry, and only when the switch allows it — under 'auto', the default since 2026-09-26 (see
+  // DEFAULT_OPENAI_WIRE_API), only for a model the file lists at the provider's own URL; 'chat' is the kill switch. The switch is read
+  // from config here directly: env over config.
+  const selection = selectAgentWire(providerId, model, {
+    storedProtocol: protocol, resolvedBaseUrl: baseUrl, setting: openAIWireSetting(config.get('openaiWireApi')),
+  });
+  const wire: OpenAIWire = selection.wire;
 
   // Global API throttle — same choke point as api/chat(). Checked here so
   // the agent loop (which can run up to agentMaxIterations iterations, each
@@ -499,7 +491,7 @@ export async function agentChat(
     }
   }
 
-  if (!supportsNativeTools(providerId, protocol)) {
+  if (!selection.nativeTools) {
     return await agentChatFallback(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime, target);
   }
 
@@ -542,7 +534,7 @@ export async function agentChat(
     // Qwen/DashScope reject `tools` + `stream:true` together; this path always
     // sends tools, so force a non-streamed request there (the non-streaming
     // branch below still emits the content via onChunk). Other providers stream.
-    const useStreaming = Boolean(onChunk) && !providerNoStreamWithTools(providerId);
+    const useStreaming = Boolean(onChunk) && !noStreamWithToolsFor(providerId);
 
     // The provider's entry and the model's rules (src/config/providerRegistry.ts). Sampling: the provider-level
     // guard (OpenAI's `*` family) and the model-level one (Anthropic's Fable 5 / Opus 4.7+ reject temperature
@@ -558,7 +550,7 @@ export async function agentChat(
       // catch below does not turn its errors into the text-tool fallback.
       return await agentChatResponses({
         messages, systemPrompt, onChunk, additionalTools, allowedTools, runtime,
-        providerId, model, baseUrl, headers, tier, resolution, signal: controller.signal,
+        providerId, model, baseUrl, headers, tier, resolution, dialect: selection.dialect, signal: controller.signal,
       });
     }
     // Room for the answer after the thinking (Opus 5.5, Sonnet 5.5 and Haiku 5.5
@@ -785,6 +777,8 @@ interface ResponsesCallArgs {
   tier: TierRequest;
   /** The provider and the model's rules, resolved once by agentChat. */
   resolution: Resolution;
+  /** The dialect of the Responses entry agentChat selected (`openai` unless the file says `xai`). */
+  dialect: 'openai' | 'xai';
   signal: AbortSignal;
 }
 
@@ -803,7 +797,7 @@ interface ResponsesCallArgs {
  * apply unchanged.
  */
 async function agentChatResponses(a: ResponsesCallArgs): Promise<AgentChatResponse> {
-  const dialect = responsesDialectFor(a.providerId) ?? 'openai';
+  const dialect = a.dialect;
   const tools = toResponsesTools(getOpenAITools(a.additionalTools, a.allowedTools), dialect);
   const reasoningParam = reasoningFields(a.resolution.model, protocolIdOf('responses'), a.resolution.provider.kind, a.tier, tools.length > 0);
   const reasoning = reasoningParam.reasoning as { effort: string } | undefined;
@@ -907,9 +901,13 @@ export async function agentChatFallback(
   }
   if (protocol === 'anthropic') headers['anthropic-version'] = '2023-06-01';
 
-  const fallbackPrompt = systemPrompt.includes('## Available Tools')
-    ? systemPrompt
-    : systemPrompt + '\n\n' + formatToolDefinitions(additionalTools, allowedTools);
+  // The tool catalog is added HERE and only here, whichever way a turn reached the text-tool format: the entry or the model has no
+  // native tools (agentChat's first branch), or the native request was refused. The prompt handed in never carries a catalog (runAgent
+  // builds the same prompt for both), so it is never in the request twice, and it is made from the tools the run holds NOW (an MCP
+  // refresh in the middle of a run is seen). Until step 3.3d review a guard looked for a '## Available Tools' header that no code
+  // emitted any more, and runAgent put a second catalog into the text-tool prompt itself (two catalogs, +44% prompt, MiniMax on its
+  // Anthropic protocol).
+  const fallbackPrompt = systemPrompt + '\n\n' + formatToolDefinitions(additionalTools, allowedTools);
 
   try {
     let endpoint: string;

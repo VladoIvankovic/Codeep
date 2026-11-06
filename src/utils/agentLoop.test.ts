@@ -276,7 +276,7 @@ describe('delegation runs under the parent run\'s rules', () => {
 describe('resolveDelegateModel', () => {
   const current = { providerId: 'z.ai', model: 'glm-5.2', protocol: 'anthropic' as const };
 
-  // Whether the prefix names a provider is the registry's answer (step 3.3c); the protocols stay on the old catalogue (3.3d).
+  // Whether the prefix names a provider, and the protocols it offers, are the registry's answer (steps 3.3c and 3.3d).
   it('keeps the current provider when the REGISTRY does not know the prefix, though the old catalogue lists it', async () => {
     const { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } = await import('../config/providerRegistry');
     setProviderSource({ get: (id) => (id === 'kimi' ? null : BUILT_IN_SOURCE.get(id)), ids: () => BUILT_IN_SOURCE.ids!() });
@@ -287,18 +287,41 @@ describe('resolveDelegateModel', () => {
     }
   });
 
-  it('keeps the current provider for a provider only the registry knows (its wire is not served yet), and for names of Object.prototype members', async () => {
+  it('switches to a provider only the registry knows, on the protocol its file starts with; keeps the current provider for names of Object.prototype members', async () => {
     const { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } = await import('../config/providerRegistry');
     const local = { id: 'local-x', name: 'Local X', kind: 'generic', envKey: [], flatFee: false, quirks: {}, families: [], request: {}, protocols: [{ protocol: 'openai-chat', baseUrl: 'https://x.example.test/v1' }], models: { list: [], endpoint: null } };
     setProviderSource({ get: (id) => (id === 'local-x' ? (local as never) : BUILT_IN_SOURCE.get(id)), ids: () => BUILT_IN_SOURCE.ids!() });
     try {
-      expect(await resolveDelegateModel('local-x/m', current)).toEqual({ ...current, model: 'm' });
+      expect(await resolveDelegateModel('local-x/m', current)).toEqual({ providerId: 'local-x', model: 'm', protocol: 'openai' });
       for (const id of ['constructor', '__proto__', 'toString']) {
         expect(await resolveDelegateModel(`${id}/m`, current), id).toEqual({ ...current, model: 'm' });
       }
     } finally {
       resetProviderSource();
     }
+  });
+
+  it('keeps the current provider for a provider that offers no protocol the CLI can store (Responses only)', async () => {
+    const { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } = await import('../config/providerRegistry');
+    const respOnly = { id: 'resp-only', name: 'R', kind: 'generic', envKey: [], flatFee: false, quirks: {}, families: [], request: {}, protocols: [{ protocol: 'openai-responses', baseUrl: 'https://x.example.test/v1' }], models: { list: [], endpoint: null } };
+    setProviderSource({ get: (id) => (id === 'resp-only' ? (respOnly as never) : BUILT_IN_SOURCE.get(id)), ids: () => BUILT_IN_SOURCE.ids!() });
+    try {
+      expect(await resolveDelegateModel('resp-only/m', current)).toEqual({ ...current, model: 'm' });
+    } finally {
+      resetProviderSource();
+    }
+  });
+
+  it('keeps the current protocol when the other provider offers it, takes its default when it does not, and ignores a protocol that is no stored name', async () => {
+    // z.ai offers openai and anthropic; current is z.ai/anthropic
+    expect(await resolveDelegateModel('z.ai/glm-5.3', current)).toEqual({ providerId: 'z.ai', model: 'glm-5.3', protocol: 'anthropic' });
+    expect(await resolveDelegateModel('z.ai/glm-5.3', { ...current, protocol: 'openai' })).toEqual({ providerId: 'z.ai', model: 'glm-5.3', protocol: 'openai' });
+    // the provider is the SAME but offers only one protocol: its default
+    expect(await resolveDelegateModel('anthropic/claude-opus-5', { providerId: 'anthropic', model: 'x', protocol: 'openai' })).toEqual({ providerId: 'anthropic', model: 'claude-opus-5', protocol: 'anthropic' });
+    // another provider: its default, whatever the current protocol was
+    expect(await resolveDelegateModel('minimax/MiniMax-M3.1-Flash', current)).toEqual({ providerId: 'minimax', model: 'MiniMax-M3.1-Flash', protocol: 'anthropic' });
+    // a protocol that is no stored name (a member of Object.prototype in the stored slot) is not kept
+    expect(await resolveDelegateModel('z.ai/glm-5.3', { ...current, protocol: 'constructor' as never })).toEqual({ providerId: 'z.ai', model: 'glm-5.3', protocol: 'openai' });
   });
 
   it('reads a bare name as a model on the current provider', async () => {

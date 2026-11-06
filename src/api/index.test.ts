@@ -563,18 +563,38 @@ describe('validateApiKey()', () => {
   });
 
   it('sends anthropic-version header for anthropic protocol', async () => {
-    mockGetProvider.mockReturnValue({ defaultProtocol: 'anthropic', defaultModel: 'claude-3' });
+    // the protocol a provider starts on is the registry's answer (step 3.3d); the old entry still supplies the model
+    mockGetProvider.mockReturnValue({ defaultProtocol: 'openai', defaultModel: 'claude-3' });
     mockGetProviderBaseUrl.mockReturnValue('https://api.anthropic.com');
     mockGetProviderAuthHeader.mockReturnValue('x-api-key');
     (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
       new Response('{}', { status: 200 })
     );
 
-    await validateApiKey('claude-key');
+    await validateApiKey('claude-key', 'anthropic');
 
-    const [, opts] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
+    const [url, opts] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(url).toMatch(/\/v1\/messages$/);
     expect(opts.headers['anthropic-version']).toBe('2023-06-01');
     expect(opts.headers['x-api-key']).toBe('claude-key');
+  });
+
+  it('goes over the protocol the REGISTRY says the provider starts on, not the old entry\'s defaultProtocol (step 3.3d)', async () => {
+    mockGetProvider.mockReturnValue({ defaultProtocol: 'anthropic', defaultModel: 'glm-5.3' });
+    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    await validateApiKey('k', 'z.ai'); // z.ai starts on openai
+    const [url, opts] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(url).toMatch(/\/chat\/completions$/);
+    expect(opts.headers['anthropic-version']).toBeUndefined();
+  });
+
+  it('a name that is no provider of the registry is unknown, whatever the old catalogue answers (step 3.3d: constructor is not a provider)', async () => {
+    mockGetProvider.mockReturnValue({ defaultProtocol: 'openai', defaultModel: 'm' });
+    for (const id of ['constructor', '__proto__', 'toString', 'no-such-provider']) {
+      const result = await validateApiKey('k', id);
+      expect(result, id).toEqual({ valid: false, error: `Unknown provider: ${id}` });
+    }
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 });
 

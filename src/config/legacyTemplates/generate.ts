@@ -46,22 +46,27 @@
  *     groupLabel, the display order of getProviderList().
  *
  * RECIPES FOR LATER STEPS
- *   3.3 (wire the callers, in four rounds: 3.3a DID the request values, 3.3b DID the knowledge about a model (below), 3.3c DID the
- *     identity of a provider (providerInfo / listProviders in src/config/providerRegistry.ts) and 3.3d does the wire and the meta): a caller that asked `modelRejectsSamplingParams(model) || requiresDefaultTemperature(p)`
+ *   3.3 (wire the callers, in five rounds: 3.3a DID the request values, 3.3b DID the knowledge about a model (below), 3.3c DID the
+ *     identity of a provider (providerInfo / listProviders in src/config/providerRegistry.ts), 3.3d DID the wire and the meta
+ *     (src/config/providerWire.ts, openaiWire.ts) and 3.3e does the addresses, the auth and the headers, the id-branches, and the
+ *     end of the old module's use): a caller that asked `modelRejectsSamplingParams(model) || requiresDefaultTemperature(p)`
  *     asks `!resolveModel(provider, model).supports.temperature`; `minResponseTokensFor(model, tier)` is
  *     `outputFloor(resolved, tier)`; `getEffectiveMaxTokens(p, n)` is `applyOutputCaps(n, { providerMax: quirks.maxOutputTokens,
  *     modelMax: resolved.maxOutputTokens })`; the chat() limit is `outputLimit({ requested, protocol, tier, providerMax, model })`
  *     (this applies the cap, SCHEMA 21 #7); the Responses limit is the same call with protocol `openai-responses`;
  *     `reasoningParamsFor(p, m, tier, { tools, protocol })` is `reasoningFields(resolved, protocol, kind, tier, tools)`;
- *     `openAIWireApi(...)` is `selectProtocol(provider, resolved, 'cli', { carriesTools: true, noResponses })` (3.3d).
- *     Two things 3.x does that nothing here expresses: the setting `openaiWireApi: 'responses'` FORCES Responses for unlisted
- *     ids and proxies, and `selectProtocol` has no such input (SCHEMA 5 allows a client to force one), so 3.3d must decide; and
+ *     `openAIWireApi(...)` is `selectAgentWire(...)` of src/config/providerWire.ts (3.3d): `selectProtocol(provider, resolved,
+ *     'cli', { carriesTools: true, userChoice, noResponses, force })` over the candidates left after the 3.x rule of an EXACT
+ *     address (the Responses entries only at the official address of the chain, H4), the switch `chat` being `noResponses` and
+ *     `responses` being `force`.
+ *     Two things 3.x does that nothing in the schema expresses: the setting `openaiWireApi: 'responses'` FORCES Responses for
+ *     unlisted ids and proxies (3.3d gave `selectProtocol` the `force` input SCHEMA 5 allows a client to offer); and
  *     the planner (taskPlanner.ts) always sends `max_tokens`, also for openai and grok, so once `quirks.useMaxCompletionTokens`
  *     applies to every openai-chat request the planner changes (probably a fix, but a behaviour change nobody listed).
- *     `supportsNativeTools(p, protocol)` becomes `usesNativeTools(entry, resolved)` and is MODEL dependent (SCHEMA 21 #5).
+ *     `supportsNativeTools(p, protocol)` is `usesNativeTools(entry, resolved)` and is MODEL dependent (SCHEMA 21 #5).
  *     Pass the entry that `selectProtocol` returned, not the chat entry, or Astra will lose native tools on Responses. The stored
- *     protocol of the config is the old name (`openai`), the entry id is `openai-chat`: map it before it is used as a user choice
- *     (3.3a protocolIdOf does this for the request paths; /thinking for a protocol the provider does not offer prints another shape).
+ *     protocol of the config is the old name (`openai`), the entry id is `openai-chat`: `storedProtocolId` maps it before it is
+ *     used as a user choice, and a stored protocol the provider does not offer selects NO entry (H3), not another one.
  *   3.3b (price, cost, cache, context, flat fee, replacement; PHASE-3-SPEC numbers this part under 3.3, step 3.4 is the keys): DONE in
  *     src/utils/costReport.ts (cost, cache stats, session stats, report, the pricing table of the active provider) and in
  *     src/config/providerRegistry.ts (`contextWindowFor`, `isFlatFee`, `replacementFor`). Price and cache ratios live on RAW entries

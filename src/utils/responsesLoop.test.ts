@@ -95,6 +95,8 @@ const sse = (text: string) => new Response(text, { status: 200, headers: { 'cont
 const isSub = (req: Req) => String(req.body.instructions ?? '').includes('delegated sub-agent')
   || JSON.stringify(req.body.messages ?? '').includes('delegated sub-agent');
 const responsesRequests = () => requests.filter(r => r.url.endsWith('/responses'));
+/** How many times the text-tool catalog is in a request (`### read_file` opens one block of it). Two means the prompt grew by a catalog. */
+const catalogsIn = (req: Req): number => JSON.stringify(req.body).split('### read_file').length - 1;
 
 let root: string;
 const ctx = () => ({ root, name: 'p', type: 'node', structure: '', keyFiles: [], fileCount: 0, summary: '' }) as never;
@@ -524,11 +526,13 @@ describe('GPT-6 Astra where its agent turns stay on Chat Completions', () => {
   const chatAnswer = () => new Response(JSON.stringify({ choices: [{ message: { content: 'Done without native tools.', tool_calls: [] } }] }), { status: 200 });
   const toolsNotice = (notices: string[]) => notices.filter(n => n.includes('cannot call tools over Chat Completions'));
 
-  // A proxy stays on Chat Completions under the shipped 'auto'. There the
-  // tools request 400s and agentChat falls back to text tools — which used to
-  // happen without a word. Once per process: the second run, here under the
-  // 'chat' kill switch at OpenAI's own URL, is not told again.
-  it('says so once, then runs on the text-tool fallback', async () => {
+  // A proxy stays on Chat Completions under the shipped 'auto'. There Astra
+  // takes the text-tool format from the first request (SCHEMA 21 #5, step
+  // 3.3d: its `supports.toolsOnChat` is false; 3.14.0 sent the tools, got a
+  // 400 and fell back) — and the user is told so, once. Once per process: the
+  // second run, here under the 'chat' kill switch at OpenAI's own URL, is not
+  // told again.
+  it('says so once, and runs on the text-tool format from the first request', async () => {
     config.delete('openaiWireApi' as never);
     config.set('model', 'gpt-6-astra');
     process.env.OPENAI_BASE_URL = 'https://litellm.internal/v1';
@@ -538,9 +542,10 @@ describe('GPT-6 Astra where its agent turns stay on Chat Completions', () => {
     const first = await runAgent('Say hello.', ctx(), { autoVerify: false, maxIterations: 3, onIteration: (_i, m) => notices.push(m) });
 
     expect(first.success).toBe(true);
-    expect(requests.map(r => r.url)).toEqual(['https://litellm.internal/v1/chat/completions', 'https://litellm.internal/v1/chat/completions']);
-    expect(requests[0].body).toHaveProperty('tools');
-    expect(requests[1].body).not.toHaveProperty('tools');
+    expect(requests.map(r => r.url)).toEqual(['https://litellm.internal/v1/chat/completions']); // no refused tools request first
+    expect(requests[0].body).not.toHaveProperty('tools');
+    expect(JSON.stringify(requests[0].body.messages)).toContain('### read_file'); // the tool definitions are text in the system prompt
+    expect(catalogsIn(requests[0])).toBe(1); // ... once: 3.14.0's text-tool request (the second one) held one catalog
     expect(toolsNotice(notices)).toHaveLength(1);
     expect(toolsNotice(notices)[0]).toMatch(/^⚠ gpt-6-astra cannot call tools over Chat Completions/);
     expect(toolsNotice(notices)[0]).toContain('text tool format');
@@ -605,7 +610,7 @@ describe('GPT-6.1 Sol where its agent turns stay on Chat Completions', () => {
   const chatAnswer = () => new Response(JSON.stringify({ choices: [{ message: { content: 'Done without native tools.', tool_calls: [] } }] }), { status: 200 });
   const toolsNotice = (notices: string[]) => notices.filter(n => n.includes('cannot call tools over Chat Completions'));
 
-  it('tells a GPT-6.1 Sol run through a proxy once, names gpt-6-sol, and keeps the tier on both requests', async () => {
+  it('tells a GPT-6.1 Sol run through a proxy once, names gpt-6-sol, and keeps the tier on its (text-tool) request', async () => {
     config.delete('openaiWireApi' as never);
     config.set('model', 'gpt-6.1-sol');
     process.env.OPENAI_BASE_URL = 'https://litellm.internal/v1';
@@ -615,11 +620,11 @@ describe('GPT-6.1 Sol where its agent turns stay on Chat Completions', () => {
     const run = await runAgent('Say hello.', ctx(), { autoVerify: false, maxIterations: 3, onIteration: (_i, m) => notices.push(m) });
 
     expect(run.success).toBe(true);
-    expect(requests.map(r => r.url)).toEqual(['https://litellm.internal/v1/chat/completions', 'https://litellm.internal/v1/chat/completions']);
-    expect(requests[0].body).toHaveProperty('tools');
-    expect(requests[1].body).not.toHaveProperty('tools');
+    expect(requests.map(r => r.url)).toEqual(['https://litellm.internal/v1/chat/completions']);
+    expect(requests[0].body).not.toHaveProperty('tools');
+    expect(catalogsIn(requests[0])).toBe(1); // the text-tool catalog is in the prompt once
     // /thinking is high here; "none" would be a 400 on 6.1 Sol.
-    expect(requests.map(r => r.body.reasoning_effort)).toEqual(['high', 'high']);
+    expect(requests.map(r => r.body.reasoning_effort)).toEqual(['high']);
     expect(toolsNotice(notices)).toHaveLength(1);
     expect(toolsNotice(notices)[0]).toMatch(/^⚠ gpt-6\.1-sol cannot call tools over Chat Completions/);
     expect(toolsNotice(notices)[0]).toContain('pick GPT-6 Sol (gpt-6-sol)');
@@ -636,5 +641,42 @@ describe('GPT-6.1 Sol where its agent turns stay on Chat Completions', () => {
     expect(responsesRequests()).toHaveLength(1);
     expect(responsesRequests()[0].body.reasoning).toEqual({ effort: 'high' });
     expect(toolsNotice(notices)).toEqual([]);
+  });
+});
+
+// ─── The text-tool catalog is in the prompt once ────────────────────────────
+
+// The text-tool format puts the tool definitions in the system prompt. One place adds them (agentChatFallback); a prompt that
+// already held a catalog used to get a second one (found in the step 3.3d review: +44% of the prompt on every turn). MiniMax on its
+// Anthropic protocol (entry `nativeTools: false`) has always been on this path; Astra and 6.1 Sol reach it through SCHEMA 21 #5.
+describe('the text-tool catalog is in the request once', () => {
+  const anthropicAnswer = () => new Response(JSON.stringify({ content: [{ type: 'text', text: 'Done.' }], stop_reason: 'end_turn' }), { status: 200 });
+
+  it('MiniMax on its Anthropic protocol: one request, no tools, one catalog', async () => {
+    config.set('provider', 'minimax');
+    config.set('model', 'MiniMax-M3.1-Flash');
+    config.set('protocol', 'anthropic');
+    reply = () => anthropicAnswer();
+
+    const run = await runAgent('Say hello.', ctx(), { autoVerify: false, maxIterations: 3 });
+
+    expect(run.success).toBe(true);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url.endsWith('/v1/messages')).toBe(true);
+    expect(requests[0].body).not.toHaveProperty('tools');
+    expect(catalogsIn(requests[0])).toBe(1);
+  });
+
+  it('GPT-6 Astra through a proxy, with the switch on chat: still one catalog on the second turn of the run', async () => {
+    config.set('model', 'gpt-6-astra');
+    config.set('openaiWireApi', 'chat');
+    let turn = 0;
+    reply = () => new Response(JSON.stringify({ choices: [{ message: { content: turn++ === 0
+      ? '<tool_call>{"tool":"read_file","parameters":{"path":"a.txt"}}</tool_call>' : 'Read it.', tool_calls: [] } }] }), { status: 200 });
+
+    await runAgent('Read a.txt.', ctx(), { autoVerify: false, maxIterations: 4 });
+
+    expect(requests.length).toBeGreaterThanOrEqual(2);
+    for (const req of requests) expect(catalogsIn(req)).toBe(1);
   });
 });

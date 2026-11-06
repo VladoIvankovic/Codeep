@@ -3,8 +3,10 @@ import { existsSync, readdirSync, readFileSync, unlinkSync, statSync, renameSync
 import { join, dirname, relative, resolve, sep, isAbsolute } from 'path';
 import { randomUUID } from 'crypto';
 
-import { PROVIDERS, getProvider, getProviderBaseUrl, openAIWireApi, openAIWireSetting, type OpenAIWire } from './providers';
-import { providerIds, providerInfo, replacementFor } from './providerRegistry';
+import { PROVIDERS, getProvider, getProviderBaseUrl } from './providers';
+import { defaultStoredProtocol, providerIds, providerInfo, replacementFor } from './providerRegistry';
+import { openAIWireSetting, type OpenAIWire } from './openaiWire';
+import { selectAgentWire } from './providerWire';
 import { logSession } from '../utils/logger';
 import { createSecureStorage, type SecureStorage } from '../utils/keychain';
 import { isSafeProjectDir, readProjectFile, writeFileNoFollow, writeProjectFile } from '../utils/projectPaths';
@@ -120,7 +122,7 @@ export interface ConfigSchema {
    *  an OPENAI_BASE_URL proxy, and for model ids Codeep does not list).
    *  CODEEP_OPENAI_WIRE_API overrides it. Deliberately OPTIONAL and
    *  absent from the defaults below: Conf persists defaults, and an unset key
-   *  must follow DEFAULT_OPENAI_WIRE_API (config/providers.ts) — 'auto' since
+   *  must follow DEFAULT_OPENAI_WIRE_API (config/openaiWire.ts) — 'auto' since
    *  the owner's live verification of 2026-09-26, which reached every install
    *  that never set the key. 'chat' is the kill switch for one release. */
   openaiWireApi?: 'auto' | 'chat' | 'responses';
@@ -881,15 +883,16 @@ export function getCurrentProvider(): { id: string; name: string } {
 
 // Set provider and update model/protocol to defaults
 export function setProvider(providerId: string): boolean {
-  // Whether the provider exists and its default model come from the registry (step 3.3c, G3). The stored protocol is the
-  // 3.x name (`openai` / `anthropic`, not a ProtocolId) and stays on the old catalogue until the wire moves (3.3d, N-2 of 3.3a).
+  // Whether the provider exists and its default model come from the registry (step 3.3c, G3), and so does the protocol it starts
+  // on (step 3.3d, H9): the stored protocol is the 3.x name (`openai` / `anthropic`, not a ProtocolId). A provider that offers
+  // none the CLI can store is refused like an unknown one, before anything is written.
   const provider = providerInfo(providerId);
-  const wire = getProvider(providerId);
-  if (!provider || !wire) return false;
+  const protocol = defaultStoredProtocol(providerId);
+  if (!provider || !protocol) return false;
   
   config.set('provider', providerId);
   config.set('model', provider.defaultModel);
-  config.set('protocol', wire.defaultProtocol);
+  config.set('protocol', protocol);
   
   // Load API key for the new provider into cache
   // This is async but we fire-and-forget since the key will be loaded before next API call
@@ -1035,11 +1038,10 @@ export function resolveBaseUrl(providerId: string, protocol: 'openai' | 'anthrop
 
 /**
  * The endpoint an agent turn on this provider+model goes to right now — the
- * switch (env over config), the provider's declared capability, the model's
- * place in the catalogue and the resolved base URL, decided by
- * openAIWireApi(). Anything not on the OpenAI
- * protocol is 'chat' by definition. For display (/thinking); agentChat reads
- * the same inputs itself.
+ * switch (env over config), the provider's entries, the model's `supports.responses`
+ * and the resolved base URL, decided by selectAgentWire() (src/config/providerWire.ts,
+ * step 3.3d). Anything not on the OpenAI protocol is 'chat' by definition. For
+ * display (/thinking); agentChat reads the same inputs itself.
  */
 export function agentOpenAIWire(
   providerId: string,
@@ -1047,7 +1049,11 @@ export function agentOpenAIWire(
   protocol: 'openai' | 'anthropic' = config.get('protocol'),
 ): OpenAIWire {
   if (protocol !== 'openai') return 'chat';
-  return openAIWireApi(providerId, model, resolveBaseUrl(providerId, 'openai'), openAIWireSetting(config.get('openaiWireApi')));
+  return selectAgentWire(providerId, model, {
+    storedProtocol: protocol,
+    resolvedBaseUrl: resolveBaseUrl(providerId, 'openai'),
+    setting: openAIWireSetting(config.get('openaiWireApi')),
+  }).wire;
 }
 
 // Generate unique session ID

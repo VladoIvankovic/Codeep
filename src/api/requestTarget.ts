@@ -92,7 +92,7 @@ export function snapshotRequestTarget(
     protocol,
     baseUrl,
     authHeader: getProviderAuthHeader(providerId, protocol),
-    // The literal 'ollama' is the 3.x stand-in key for a provider that needs none (SCHEMA 21 #12, step 3.3d); only WHICH providers need none moved to the registry
+    // The literal 'ollama' is the 3.x stand-in key for a provider that needs none (SCHEMA 21 #12, step 3.3e); only WHICH providers need none moved to the registry
     apiKey: getApiKey(providerId) || (providerInfo(providerId)?.noApiKey === true ? 'ollama' : ''),
   });
 }

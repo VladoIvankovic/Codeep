@@ -12,11 +12,11 @@
  *
  * Since step 3.3c the registry also answers WHICH providers exist and what each one is (`providerInfo`, `listProviders`,
  * `declaredProviders`, `providerIds`): the name, the description, the picker order, the default model, the models of a
- * picker, whether a key is needed, whether the models are fetched. The old catalogue (src/config/providers.ts) stays as the
- * oracle of the golden test until 3.7 and is no longer asked for any of it, EXCEPT for the protocol and the existence check
- * inside `setProvider` and the two readers of a provider's model (`resolveDelegateModel`, `resolvePersonalityRuntimeModel`),
- * which still ask it until the wire moves in step 3.3d (R3c-1: until then a provider that only the registry knows is listed
- * by the pickers and refused by `setProvider`).
+ * picker, whether a key is needed, whether the models are fetched. Since step 3.3d it also answers which protocols the CLI offers
+ * for a provider and the one it starts on, in the names the CLI stores (`offeredStoredProtocols`, `defaultStoredProtocol`), so
+ * `setProvider` and the two readers of a provider's model (`resolveDelegateModel`, `resolvePersonalityRuntimeModel`) no longer ask the
+ * old catalogue (src/config/providers.ts) about anything. That catalogue stays as the oracle of the golden test until 3.7. The choice
+ * of the wire for one request (chat, Responses, anthropic; native tools) is src/config/providerWire.ts.
  *
  * Properties the callers rely on:
  *   - `providerFor` and `resolveFor` never throw. An id nobody declared (a stale setting, a custom bot's typo, a name like
@@ -30,7 +30,7 @@
  */
 // '../providers/index' and not '../providers': scripts/fix-imports.js appends `.js` to a directory import (its directory test calls
 // `require` in an ES module and fails silently), so a bare directory import works under vitest and tsx and breaks in the package.
-import { DEFAULT_SUPPORTS, effectiveAuth, isHiddenEntry, outputLimit, parse, resolveModel, selectProtocol, skipsRateLimiter } from '../providers/index';
+import { DEFAULT_SUPPORTS, effectiveAuth, implementedProtocols, isHiddenEntry, outputLimit, parse, resolveModel, selectProtocol, skipsRateLimiter } from '../providers/index';
 import type { ProviderConfig, ProviderKind, ProtocolId, ResolvedModel, TierRequest } from '../providers/index';
 import { LEGACY_TEMPLATE_TEXTS } from './legacyTemplates/bundle';
 
@@ -221,6 +221,53 @@ export function protocolIdOf(wire: 'openai' | 'anthropic' | 'responses'): Protoc
   return wire === 'anthropic' ? 'anthropic' : wire === 'responses' ? 'openai-responses' : 'openai-chat';
 }
 
+// ---------------------------------------------------------------- the stored protocol (step 3.3d)
+
+/**
+ * The protocol names the CLI keeps in its settings (`protocol`): the 3.x names, not `ProtocolId`s. `openai` is the chat completions
+ * entry (`openai-chat`), `anthropic` is `anthropic`. The Responses API is not a stored protocol: it is an upgrade the wire choice
+ * makes on top of `openai`.
+ */
+export type StoredProtocol = 'openai' | 'anthropic';
+const STORED_PROTOCOLS: readonly StoredProtocol[] = ['openai', 'anthropic'];
+
+/**
+ * The entry name a stored protocol stands for, or null when the value is not one of the two stored names. STRICT, unlike
+ * `protocolIdOf` (which maps everything that is not `anthropic` or `responses` to `openai-chat`): an undefined setting, a ProtocolId
+ * in the stored slot (`openai-chat`), `responses` or a member of Object.prototype (`constructor`) are no protocol, so they can never
+ * reach `selectProtocol` as a `userChoice` that quietly picks another entry (review 3.3a N-2).
+ */
+export function storedProtocolId(stored: unknown): ProtocolId | null {
+  return stored === 'openai' || stored === 'anthropic' ? protocolIdOf(stored) : null;
+}
+
+/** The inverse of `storedProtocolId`: the stored name of an entry, or null for the entries that are not stored protocols (Responses, Gemini). */
+function storedNameOf(protocol: ProtocolId): StoredProtocol | null {
+  return STORED_PROTOCOLS.find((name) => protocolIdOf(name) === protocol) ?? null;
+}
+
+/**
+ * The stored protocols the CLI offers for a provider, in the order of its file: the entries the CLI implements that have a stored
+ * name (Responses and Gemini have none), each name once. Empty for a provider the source does not know (and for `constructor`).
+ * The order is the file's, which is not always the order of the 3.x catalogue's keys (MiniMax lists `anthropic` first because the
+ * first entry is what the CLI starts on); `/protocol` lists in the order of its own table, so nobody reads this one.
+ */
+export function offeredStoredProtocols(providerId: string): readonly StoredProtocol[] {
+  const provider = providerFor(providerId);
+  if (!provider) return [];
+  const out: StoredProtocol[] = [];
+  for (const entry of implementedProtocols(provider.protocols, 'cli')) {
+    const name = storedNameOf(entry.protocol);
+    if (name !== null && !out.includes(name)) out.push(name);
+  }
+  return out;
+}
+
+/** The stored protocol a provider starts on (the first it offers), or undefined when it offers none the CLI can store. */
+export function defaultStoredProtocol(providerId: string): StoredProtocol | undefined {
+  return offeredStoredProtocols(providerId)[0];
+}
+
 /**
  * The output limit of a request (SCHEMA 13): `max(requested, client minimums, floor)` and, on `openai-responses`, the
  * Responses minimum; then BOTH caps, the provider's `quirks.maxOutputTokens` and the model's `maxOutputTokens`. Every
@@ -282,7 +329,7 @@ export interface ProviderModelInfo {
 
 /**
  * What the CLI shows and decides about a provider as such: the view the callers used to take from the old `ProviderConfig`.
- * Everything here is a plain answer of the template (SCHEMA 2); nothing about the wire, the address or the key (3.3d, 3.4).
+ * Everything here is a plain answer of the template (SCHEMA 2); nothing about the address or the key (3.3e, 3.4); the wire is src/config/providerWire.ts.
  */
 export interface ProviderInfo {
   readonly id: string;

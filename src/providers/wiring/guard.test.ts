@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  countResidualUses, DEFERRED_TO_3_3D, DEFERRED_TO_LATER_STEPS, importsOracleOrHarness, isHarness, isOracle, KEPT_ON_THE_OLD_MODULE, REWIRED_FUNCTIONS,
+  countResidualUses, DEFERRED_TO_3_3E, DEFERRED_TO_LATER_STEPS, importsOracleOrHarness, isHarness, isOracle, KEPT_ON_THE_OLD_MODULE, MOVED_WITH_THE_SWITCH, REWIRED_FUNCTIONS,
   REWIRED_TRACKER_FUNCTIONS, residualMismatches, RESIDUAL_OLD_IDENTITY_NAMES, RESIDUAL_OLD_IDENTITY_USES, scanReexports, scanSource, scanTree, WATCHED,
 } from './guard';
 
@@ -50,7 +50,7 @@ describe('the scanner sees every way to reach an old function', () => {
   it('is not fooled the other way: the NEW providers directory, other names, and comments are not violations', () => {
     expect(scan(`import { reasoningFields } from '../providers/index';`)).toEqual([]);
     expect(scan(`import { reasoningParamsFor } from '../providers/reasoning';`)).toEqual([]); // not the old module
-    expect(scan(`import { getProvider, PROVIDERS, supportsNativeTools, getProviderBaseUrl } from '../config/providers';`)).toEqual([]); // counted or deferred, not forbidden
+    expect(scan(`import { getProvider, PROVIDERS, getProviderBaseUrl, getProviderAuthHeader } from '../config/providers';`)).toEqual([]); // counted or deferred to 3.3e, not forbidden
     expect(scan(`// reasoningParamsFor was here\nconst note = 'usesMaxCompletionTokens';`)).toEqual([]);
     expect(scan(`import { reasoningParamsFor } from 'some-package/providers';`)).toEqual([]);
   });
@@ -61,11 +61,12 @@ describe('the scanner sees every way to reach an old function', () => {
     expect(new Set(watchedNames).size).toBe(watchedNames.length);
     for (const w of WATCHED) {
       const source = readFileSync(`${root}${w.module}.ts`, 'utf8');
-      for (const name of w.names) expect(source, `${w.module}: ${name}`).toMatch(new RegExp(`export function ${name}\\b`));
+      // a watched name is a function, or (the switch's moved names) a type or a constant
+      for (const name of w.names) expect(source, `${w.module}: ${name}`).toMatch(new RegExp(`export (function|const|type) ${name}\\b`));
     }
     // and the deferred ones are still there, so a name that disappears from the old module is noticed
     const providers = readFileSync(`${root}src/config/providers.ts`, 'utf8');
-    for (const name of [...DEFERRED_TO_3_3D, ...KEPT_ON_THE_OLD_MODULE]) expect(providers, name).toMatch(new RegExp(`export function ${name}\\b`));
+    for (const name of [...DEFERRED_TO_3_3E, ...KEPT_ON_THE_OLD_MODULE]) expect(providers, name).toMatch(new RegExp(`export function ${name}\\b`));
     // the two residual identity names are still exported (a function and a constant)
     expect(providers).toMatch(/export function getProvider\b/);
     expect(providers).toMatch(/export const PROVIDERS\b/);
@@ -110,8 +111,20 @@ describe('the scanner does not let a namespace out of sight (review 3.3a, G-1)',
     ['a computed require', `const m = require(path); m.reasoningParamsFor('a', 'b', 'c');`],
     ['a template literal import with a hole', 'const m = await import(`../config/${name}`);'],
     ['a shorthand property', `${NS} const bag = { p };`],
+    // review 3.3d (F5): two spellings the scanner did not see
+    ['createRequire called on the spot', `import { createRequire } from 'node:module'; const m = createRequire(import.meta.url)('../config/providers');`],
+    ['a require function made by createRequire', `import { createRequire } from 'module'; const r = createRequire(import.meta.url); r('../config/providers');`],
+    ['a type-position import of a moved type', `type W = import('../config/providers').OpenAIWire;`],
+    ['typeof of a function in the position of a type', `type F = typeof import('../config/providers').reasoningParamsFor;`],
+    ['a qualified name in a type-position import', `type F = import('../config/providers').OpenAIWire.Inner;`],
+    ['the whole module in the position of a type', `type M = typeof import('../config/providers');`],
   ])('%s is a violation', (_name, text) => {
     expect(scan(text).length).toBeGreaterThan(0);
+  });
+
+  it('a type-position import of a name nobody watches is fine (a type of the old module may still be named)', () => {
+    expect(scan(`type P = import('../config/providers').ProviderConfig; type G = typeof import('../config/providers').getProviderBaseUrl;`)).toEqual([]);
+    expect(scan(`type X = import('./other').OpenAIWire;`)).toEqual([]);
   });
 
   it('a namespace used only for members nobody watches is fine, and so are names that merely look like it', () => {
@@ -344,6 +357,12 @@ describe('3.3c: countResidualUses counts the uses of getProvider and PROVIDERS',
     expect(count(`async function f() { const m = await import('../config/providers'); return m.getProvider('a'); }`)).toBe(1);
   });
 
+  it('a use in the position of a type counts (typeof import(...).getProvider), and a type nobody counts does not', () => {
+    expect(count(`type G = typeof import('../config/providers').getProvider;`)).toBe(1);
+    expect(count(`type G = typeof import('../config/providers.js').PROVIDERS; type H = typeof import('../config/providers').PROVIDERS;`)).toBe(2);
+    expect(count(`type P = import('../config/providers').ProviderConfig; type A = typeof import('./other').getProvider;`)).toBe(0);
+  });
+
   it('a re-export of the name counts once; a re-export of another name does not count', () => {
     expect(count(`export { PROVIDERS } from './providers';`, 'src/config/index.ts')).toBe(1);
     expect(count(`import { PROVIDERS } from './providers'; export { PROVIDERS } from './providers';`, 'src/config/index.ts')).toBe(1);
@@ -352,7 +371,7 @@ describe('3.3c: countResidualUses counts the uses of getProvider and PROVIDERS',
 
   it('the same names from another module, other names of the old module and comments do not count', () => {
     expect(count(`import { getProvider } from '../providers/index'; getProvider('a');`)).toBe(0);
-    expect(count(`import { getProviderBaseUrl, supportsNativeTools } from '../config/providers'; getProviderBaseUrl('a', 'openai');`)).toBe(0);
+    expect(count(`import { getProviderBaseUrl, getProviderAuthHeader } from '../config/providers'; getProviderBaseUrl('a', 'openai');`)).toBe(0);
     expect(count(`import { getProvider } from '../config/providers'; // getProvider('a') PROVIDERS\nconst note = 'getProvider';`)).toBe(0);
     expect(count(`const getProvider = (id: string) => id; getProvider('a');`)).toBe(0);
   });
@@ -423,5 +442,81 @@ describe('3.3c: the table of what is left must be exactly right (G5)', () => {
       expect(isOracle(file), file).toBe(false);
       expect(isHarness(file), file).toBe(false);
     }
+  });
+});
+
+
+// ---------------------------------------------------------------- step 3.3d (W5): the wire functions are forbidden, the addresses are the next step's
+
+describe('3.3d: the nine wire functions and the three moved names are forbidden in production, in every form', () => {
+  const scan = (text: string, file = 'src/utils/example.ts') => scanSource(root, file, text);
+  const NAMES = [
+    'supportsNativeTools', 'providerNoStreamWithTools', 'chatCompletionsCannotCallTools', 'toolsForceReasoningOff', 'openAIWireApi',
+    'openAIWireSetting', 'responsesDialectFor', 'agentTurnReasoningNote', 'agentToolsNote',
+  ] as const;
+
+  it('watches exactly these nine functions and the three names that moved, besides the earlier ones, and none is deferred any more', () => {
+    for (const name of NAMES) expect(REWIRED_FUNCTIONS, name).toContain(name);
+    expect([...MOVED_WITH_THE_SWITCH]).toEqual(['OpenAIWire', 'OpenAIWireSetting', 'DEFAULT_OPENAI_WIRE_API']);
+    const watched = WATCHED.find((w) => w.module === 'src/config/providers')!.names;
+    for (const name of [...NAMES, ...MOVED_WITH_THE_SWITCH]) expect(watched, name).toContain(name);
+    for (const name of [...NAMES, ...MOVED_WITH_THE_SWITCH]) expect(DEFERRED_TO_LATER_STEPS, name).not.toContain(name);
+    // what stays deferred is exactly the two address functions (3.3e) and the hosted-tools endpoints
+    expect([...DEFERRED_TO_3_3E]).toEqual(['getProviderBaseUrl', 'getProviderAuthHeader']);
+    expect([...KEPT_ON_THE_OLD_MODULE]).toEqual(['getProviderMcpEndpoints']);
+    // REASONING_TIERS and ReasoningTier are the next step's (3.3e) and are NOT watched yet
+    expect(watched).not.toContain('REASONING_TIERS');
+    expect(watched).not.toContain('ReasoningTier');
+  });
+
+  it.each([...NAMES, ...MOVED_WITH_THE_SWITCH])('%s: a named import, an alias, a namespace member, a re-export, a destructured dynamic import', (name) => {
+    expect(scan(`import { ${name} } from '../config/providers';`).map((v) => v.name)).toEqual([name]);
+    expect(scan(`import { type ${name} } from '../config/providers';`).map((v) => v.name)).toEqual([name]);
+    expect(scan(`import { ${name} as x } from '../config/providers.js';`).map((v) => v.name)).toEqual([name]);
+    expect(scan(`import * as p from '../config/providers'; p.${name};`).map((v) => v.name)).toEqual([name]);
+    expect(scan(`import * as p from '../config/providers'; p['${name}'];`).map((v) => v.name)).toEqual([name]);
+    expect(scan(`export { ${name} } from '../config/providers';`).map((v) => v.name)).toEqual([name]);
+    expect(scan(`const { ${name}: f } = await import('../config/providers');`).map((v) => v.name)).toEqual([name]);
+    expect(scan(`const { ${name}, getProvider } = await import('../config/providers');`).map((v) => v.name)).toEqual([name]);
+  });
+
+  it('a re-export of the old module in an oracle file does not hand them on', () => {
+    for (const name of [...NAMES, ...MOVED_WITH_THE_SWITCH]) {
+      expect(scanReexports(root, 'src/utils/catalogueExport.ts', `export { ${name} } from '../config/providers';`).map((v) => v.name)).toEqual([name]);
+    }
+  });
+
+  it('the new modules\' own names are fine: the switch file and the wire file', () => {
+    expect(scan(`import { openAIWireSetting, DEFAULT_OPENAI_WIRE_API, type OpenAIWire } from '../config/openaiWire';`)).toEqual([]);
+    expect(scan(`import { selectAgentWire, noStreamWithToolsFor, agentToolsNoteFor } from '../config/providerWire';`)).toEqual([]);
+    expect(scan(`import { offeredStoredProtocols, defaultStoredProtocol, storedProtocolId } from '../config/providerRegistry';`)).toEqual([]);
+  });
+
+  it('the two address functions are still allowed, and REASONING_TIERS / ReasoningTier too (3.3e)', () => {
+    expect(scan(`import { getProviderBaseUrl, getProviderAuthHeader, REASONING_TIERS, type ReasoningTier } from '../config/providers';`)).toEqual([]);
+  });
+
+  it('on the real tree no production file imports any of them (the table of residual uses is the only thing left of the old catalogue)', () => {
+    const { violations } = scanTree(root);
+    expect(violations.filter((v) => [...NAMES, ...MOVED_WITH_THE_SWITCH].includes(v.name))).toEqual([]);
+  });
+});
+
+describe('3.3d: the table of residual uses of the old identity names is updated EXACTLY', () => {
+  it('lists config/index.ts (keys, 2), api/index.ts (validateApiKey, 1) and mcpIntegration.ts (hosted tools, 4), and nothing else', () => {
+    expect(Object.fromEntries(Object.entries(RESIDUAL_OLD_IDENTITY_USES).map(([file, entry]) => [file, entry.uses]))).toEqual({
+      'src/config/index.ts': 2, 'src/api/index.ts': 1, 'src/utils/mcpIntegration.ts': 4,
+    });
+  });
+  it('the four files that used getProvider for the wire no longer do: setProvider, resolveDelegateModel, resolvePersonalityRuntimeModel, /protocol', () => {
+    const { residual } = scanTree(root);
+    for (const file of ['src/renderer/commands.ts', 'src/utils/agent.ts', 'src/utils/personalities.ts']) expect(residual, file).not.toHaveProperty([file]);
+    expect(residual['src/config/index.ts']).toBe(2);
+  });
+  it('the reasons of the three remaining entries say what is left and when it goes', () => {
+    expect(RESIDUAL_OLD_IDENTITY_USES['src/config/index.ts'].reason).toMatch(/envApiKey/);
+    expect(RESIDUAL_OLD_IDENTITY_USES['src/config/index.ts'].reason).toMatch(/3\.4/);
+    expect(RESIDUAL_OLD_IDENTITY_USES['src/api/index.ts'].reason).toMatch(/3\.3e/);
+    expect(RESIDUAL_OLD_IDENTITY_USES['src/utils/mcpIntegration.ts'].reason).toMatch(/phases 5 and 6/);
   });
 });

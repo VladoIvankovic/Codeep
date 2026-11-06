@@ -25,6 +25,21 @@ Last full review: **2026-10-14** (DeepSeek and MiniMax rechecked 2026-10-20)
 6. OpenRouter, ModelScope, and Ollama remain dynamic. Maintain only a small,
    current fallback list for the period before their live catalogue loads.
 
+## Where the CLI reads a model's rules (4.0, until step 3.7)
+
+The sections below name the functions of `src/config/providers.ts` (`toolsForceReasoningOff`, `openAIWireApi`,
+`chatCompletionsCannotCallTools`, `agentToolsNote`, `supportsNativeTools`, and the tables of `src/utils/tokenTracker.ts`).
+During the 4.0 work the CLI no longer calls them: it reads the provider templates in `src/config/legacyTemplates/*.json`
+(through `src/config/providerRegistry.ts` and `providerWire.ts`), which are **generated from those old functions and tables**.
+They stay the place to edit until step 3.7, with one more step: after the change, regenerate the templates and the bundle,
+and run the tests (a template that differs from its generator fails `legacyTemplates.test.ts`, and the golden test fails when
+the old answer and the template answer part ways):
+
+    python3 <evidence>/iso.py -- ./node_modules/.bin/tsx scripts/generate-legacy-templates.ts
+
+(Run it as a child whose HOME is a scratch directory; the script refuses the real home.) From 3.7 the 24 template files are
+the place to edit and the old functions are gone.
+
 ## Review cadence
 
 - Check release notes and lifecycle pages monthly.
@@ -216,7 +231,8 @@ Last full review: **2026-10-14** (DeepSeek and MiniMax rechecked 2026-10-20)
     `responses`, and so does a model id the catalogue does not list. There the
     old rules still apply, keyed to the wire: Sol/Luna agent turns send
     `reasoning_effort: "none"` (the CLI's `/thinking` says so), and Astra's
-    agent turns get a 400 on tools and fall back to the text tool format. The
+    agent turns use the text tool format from the first request (4.0; 3.x sent
+    the tools, got the 400 and fell back). The
     CLI says that once per process at the start of a run (`agentToolsNote`),
     and its picker description mentions it. The macOS app has no text-tool
     fallback: there Astra's tool turns fail, and the model's thinking/tools

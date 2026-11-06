@@ -450,19 +450,12 @@ vi.mock('../config/index', () => ({
   Message: {},
 }));
 
-vi.mock('../config/providers', () => ({
-  // personalities.ts and resolveDelegateModel read the WIRE of a bot's "provider/model" preference (the protocols a provider offers, the
-  // one it starts on) from here; whether the provider exists and lists the model is the registry's answer (step 3.3c), not mocked.
-  getProvider: vi.fn((id: string) =>
-    id === 'anthropic' || id === 'openai'
-      ? { id, defaultProtocol: id === 'anthropic' ? 'anthropic' : 'openai', protocols: { openai: id === 'openai' ? {} : undefined, anthropic: id === 'anthropic' ? {} : undefined } }
-      : undefined),
-  supportsNativeTools: vi.fn(() => true),
+vi.mock('../config/providers', async (importOriginal) => ({
+  // What is left of the old catalogue for a run: the addresses (step 3.3e) and the hosted tools. Whether a provider exists, lists a model,
+  // offers a protocol and sends native tools is the registry's answer (steps 3.3c and 3.3d), not mocked.
+  ...(await importOriginal<typeof import('../config/providers')>()),
   getProviderBaseUrl: vi.fn(() => 'https://api.example.com'),
   getProviderAuthHeader: vi.fn(() => 'Bearer sk-test'),
-  // The one-time Astra-over-Chat-Completions notice; none of these runs is one.
-  chatCompletionsCannotCallTools: vi.fn(() => false),
-  agentToolsNote: vi.fn(() => null),
 }));
 
 // recorded usage must not reach the ledger on disk
@@ -503,7 +496,7 @@ vi.mock('./taskPlanner', () => ({
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { readAuditRuns } from './auditLog';
-import { runAgent, getCurrentSessionActions } from './agent';
+import { runAgent, getCurrentSessionActions, agentRunToolsDecision, resetAgentToolsNoticeForTests } from './agent';
 import { executeTool } from './tools';
 
 describe('personalityOverride', () => {
@@ -1098,5 +1091,143 @@ describe('the context warning of a run', () => {
 
   it('an id the provider does not list has the default window of 128k', async () => {
     expect(await warnings('openai/claude-opus-5-5', 110_000)).toEqual(['⚠ Context at 86% of 128k window']);
+  });
+});
+
+
+// ─── Which tools a run uses, decided from the registry (step 3.3d) ───────────
+
+describe('the tools decision of a run (agentRunToolsDecision: native or text tools on the wire the turns use, and the notice)', () => {
+  let root: string;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockAgentChat.mockReset();
+    resetAgentToolsNoticeForTests();
+    root = mkdtempSync(join(tmpdir(), 'codeep-run-tools-'));
+    mockAgentChat.mockResolvedValue({ content: 'Done.', toolCalls: [], usedNativeTools: true });
+  });
+  afterEach(async () => {
+    rmSync(root, { recursive: true, force: true });
+    const { resetProviderSource } = await import('../config/providerRegistry');
+    resetProviderSource();
+  });
+
+  const entry = (protocol: string, baseUrl: string, extra: Record<string, unknown> = {}) => ({ protocol, baseUrl, ...extra });
+  async function inject(id: string, protocols: unknown[]): Promise<void> {
+    const { BUILT_IN_SOURCE, setProviderSource } = await import('../config/providerRegistry');
+    const template = BUILT_IN_SOURCE.get('openai')!;
+    setProviderSource({ ids: () => [id], get: (asked) => (asked === id ? ({ ...template, id, protocols } as never) : null) });
+  }
+
+  it('native tools follow the entry of the stored protocol, for a provider only the registry knows', async () => {
+    await inject('local-x', [entry('openai-chat', 'https://x.example.test/v1')]);
+    expect(agentRunToolsDecision('local-x', 'm', 'openai', 'https://x.example.test/v1').useNativeTools).toBe(true);
+    await inject('local-x', [entry('openai-chat', 'https://x.example.test/v1', { nativeTools: false })]);
+    expect(agentRunToolsDecision('local-x', 'm', 'openai', 'https://x.example.test/v1').useNativeTools).toBe(false);
+    // a stored protocol the provider does not offer: no native tools (H3)
+    await inject('local-x', [entry('openai-chat', 'https://x.example.test/v1')]);
+    for (const stored of ['anthropic', 'garbage', undefined, 'constructor']) {
+      expect(agentRunToolsDecision('local-x', 'm', stored as 'openai', 'https://x.example.test/v1').useNativeTools, String(stored)).toBe(false);
+    }
+  });
+
+  it('Astra and 6.1 Sol send no native tools on Chat Completions (a proxy, the switch on chat) and keep them over Responses (H6, SCHEMA 21 #5)', () => {
+    for (const model of ['gpt-6-astra', 'gpt-6.1-sol']) {
+      expect(agentRunToolsDecision('openai', model, 'openai', 'https://proxy.example.test/v1').useNativeTools, `${model} proxy`).toBe(false);
+      expect(agentRunToolsDecision('openai', model, 'openai', 'https://api.openai.com/v1').useNativeTools, `${model} official`).toBe(true);
+      // the same address the request will go to: the run's target, not a second guess
+      expect(agentRunToolsDecision('openai', model, 'openai', 'https://api.openai.com/v1/').useNativeTools, `${model} official/`).toBe(true);
+    }
+    expect(agentRunToolsDecision('openai', 'gpt-6-sol', 'openai', 'https://proxy.example.test/v1').useNativeTools).toBe(true);
+  });
+
+  it('a run of Astra, through a proxy or over Responses, hands agentChat a system prompt that does not hold the tool catalog', async () => {
+    const promptFor = async (baseUrl: string): Promise<string> => {
+      vi.mocked(resolveBaseUrl).mockImplementation((() => baseUrl) as never);
+      mockAgentChat.mockClear();
+      await runAgent('say hi', { root, name: 'p', type: 'node', structure: '' } as never, {
+        modelOverride: { providerId: 'openai', model: 'gpt-6-astra', protocol: 'openai' }, maxIterations: 2,
+      });
+      return String(mockAgentChat.mock.calls[0][1]);
+    };
+    try {
+      const proxy = await promptFor('https://proxy.example.test/v1');
+      const official = await promptFor('https://api.openai.com/v1');
+      // The text-tool format is agentChat's decision per turn, and agentChatFallback adds the catalog (once, from the tools the run holds
+      // then). A catalog already in this prompt would be in the request twice: responsesLoop.test.ts counts it in the request itself.
+      expect(proxy).not.toContain('### read_file');
+      expect(official).not.toContain('### read_file');
+    } finally {
+      vi.mocked(resolveBaseUrl).mockImplementation((() => 'https://api.example.com') as never);
+    }
+  });
+
+  it('the notice is for the Chat Completions wire only, and needs the stored protocol openai', async () => {
+    const proxy = 'https://proxy.example.test/v1';
+    const noticeOf = (model: string, base: string | null | undefined, protocol: 'openai' | 'anthropic' = 'openai') => agentRunToolsDecision('openai', model, protocol, base).notice;
+    expect(noticeOf('gpt-6-astra', proxy)).toContain('gpt-6-astra cannot call tools over Chat Completions');
+    expect(noticeOf('gpt-6.1-sol', proxy)).toContain('gpt-6.1-sol cannot call tools over Chat Completions');
+    expect(noticeOf('gpt-6-astra', 'https://api.openai.com/v1')).toBeNull(); // over Responses Astra calls tools
+    expect(noticeOf('gpt-6-sol', proxy)).toBeNull(); // Sol calls tools on chat (with reasoning off)
+    expect(noticeOf('gpt-6-astra', proxy, 'anthropic')).toBeNull();
+  });
+
+  it('the notice and the native-tools decision follow the DATA of the model, not the name `openai`: a provider only the registry knows with the Astra rule gets both', async () => {
+    await inject('local-x', [entry('openai-chat', 'https://x.example.test/v1')]);
+    const decision = agentRunToolsDecision('local-x', 'gpt-6-astra', 'openai', 'https://x.example.test/v1');
+    expect(decision.useNativeTools).toBe(false);
+    expect(decision.notice).toMatch(/^gpt-6-astra cannot call tools over Chat Completions/);
+    // and a model of that provider the file does not restrict gets neither
+    const plain = agentRunToolsDecision('local-x', 'gpt-6-sol', 'openai', 'https://x.example.test/v1');
+    expect(plain.useNativeTools).toBe(true);
+    expect(plain.notice).toBeNull();
+  });
+
+  it('asks for the address of the OpenAI chain only when the stored protocol is openai (the address matters to the Responses rule of that chain alone)', () => {
+    vi.mocked(resolveBaseUrl).mockClear();
+    // a provider the built-in source does not know, with a stored protocol that is not openai: no lookup, and nothing that can throw
+    for (const stored of ['anthropic', 'garbage', undefined, 'constructor']) {
+      expect(() => agentRunToolsDecision('constructor', 'm', stored as 'openai'), String(stored)).not.toThrow();
+    }
+    expect(resolveBaseUrl).not.toHaveBeenCalled();
+    agentRunToolsDecision('openai', 'gpt-6-sol', 'openai');
+    expect(resolveBaseUrl).toHaveBeenCalledTimes(1);
+    expect(resolveBaseUrl).toHaveBeenCalledWith('openai', 'openai');
+  });
+
+  it('with no address handed in the run\'s own is resolved (the proxy of the mocked config), so the proxy case gets its notice', () => {
+    expect(agentRunToolsDecision('openai', 'gpt-6-astra', 'openai').notice).toContain('cannot call tools over Chat Completions');
+  });
+
+  it('a run on a provider whose entry has no native tools hands agentChat a system prompt without the tool catalog, as one with native tools does', async () => {
+    const promptOf = async (nativeTools: boolean): Promise<string> => {
+      await inject('local-x', [entry('openai-chat', 'https://x.example.test/v1', { nativeTools })]);
+      mockAgentChat.mockClear();
+      await runAgent('say hi', { root, name: 'p', type: 'node', structure: '' } as never, {
+        modelOverride: { providerId: 'local-x', model: 'm', protocol: 'openai' }, maxIterations: 2,
+      });
+      return String(mockAgentChat.mock.calls[0][1]);
+    };
+    const withoutNative = await promptOf(false);
+    const withNative = await promptOf(true);
+    // the text-tool format is added by agentChatFallback to the prompt it is handed (responsesLoop.test.ts: exactly once in the request)
+    expect(withoutNative).not.toContain('### read_file');
+    expect(withNative).not.toContain('### read_file');
+  });
+
+  it('shows the Astra notice once per model to a run that can show it, and a run that cannot (no onIteration) does not use it up', async () => {
+    await inject('openai', [entry('openai-chat', 'https://proxy.example.test/v1')]);
+    // the registry now holds an `openai` whose only entry is a chat entry at a proxy: the wire is chat
+    const { BUILT_IN_SOURCE, setProviderSource } = await import('../config/providerRegistry');
+    const template = BUILT_IN_SOURCE.get('openai')!;
+    setProviderSource({ ids: () => ['openai'], get: (id) => (id === 'openai' ? template : null) });
+    const notices: string[] = [];
+    const run = (onIteration?: (i: number, m: string) => void) => runAgent('say hi', { root, name: 'p', type: 'node', structure: '' } as never, {
+      modelOverride: { providerId: 'openai', model: 'gpt-6-astra', protocol: 'openai' }, maxIterations: 2, onIteration,
+    });
+    await run(); // headless: nothing to show it to
+    await run((_i, m) => notices.push(m));
+    await run((_i, m) => notices.push(m));
+    expect(notices.filter((n) => n.includes('cannot call tools over Chat Completions'))).toHaveLength(1);
   });
 });

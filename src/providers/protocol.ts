@@ -82,6 +82,12 @@ export interface SelectContext {
   userChoice?: string;
   /** Client kill switch for Responses (CLI `openaiWireApi=chat`, Mac `OpenAIWireAPI=chat`). */
   noResponses?: boolean;
+  /**
+   * Client "force" for Responses (CLI `openaiWireApi=responses`, SCHEMA 5: a client MAY offer it): step 4 does not ask for
+   * `supports.responses`. EVERYTHING else of step 4 stays: the request carries tools, B is `openai-chat`, and an `openai-responses`
+   * entry exists on the same origin as B. `noResponses` wins over `force`.
+   */
+  force?: boolean;
 }
 
 /**
@@ -94,9 +100,10 @@ export interface SelectContext {
  * 3. B: `userChoice` if it names an entry of base, else the first base entry
  *    whose `preferredBy` has the client id, else the first base entry.
  * 4. Responses upgrade: `carriesTools`, B is `openai-chat`, an
- *    `openai-responses` entry exists, the model has `supports.responses`, and
- *    `noResponses` is not set: the first `openai-responses` entry on the SAME
- *    origin as B; none on that origin means no upgrade.
+ *    `openai-responses` entry exists, the model has `supports.responses` (or
+ *    the client forces it: `force`), and `noResponses` is not set: the first
+ *    `openai-responses` entry on the SAME origin as B; none on that origin
+ *    means no upgrade.
  */
 export function selectProtocol(
   provider: { readonly protocols: readonly ProtocolEntry[] },
@@ -116,7 +123,7 @@ export function selectProtocol(
     nonResponses.length > 0 &&
     ctx.carriesTools &&
     chosen.protocol === 'openai-chat' &&
-    model.supports.responses === true &&
+    (model.supports.responses === true || ctx.force === true) &&
     ctx.noResponses !== true
   ) {
     const upgrade = candidates.find((p) => p.protocol === 'openai-responses' && sameOrigin(p.baseUrl, chosen.baseUrl));

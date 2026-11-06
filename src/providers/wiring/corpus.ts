@@ -15,6 +15,9 @@
  *
  * Nothing here imports an old catalogue function. It does import PROVIDERS (to switch Grok to the xAI Responses
  * dialect for the `xai` variant: no provider declares it at HEAD) and `config` (to fake what the user configured).
+ *
+ * Step 3.3d: the wire of an agent turn is decided from the REGISTRY now, so the `xai` variants declare the dialect there too
+ * (declareGrokXaiResponses): the same fiction in both stores, which is what keeps the recorded cases comparable.
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -26,6 +29,7 @@ import { planTasks } from '../../utils/taskPlanner';
 import { handleCommand, type AppCommandContext } from '../../renderer/commands';
 import { config } from '../../config/index';
 import { PROVIDERS } from '../../config/providers';
+import { BUILT_IN_SOURCE, providerFor, setProviderSource } from '../../config/providerRegistry';
 import { familyPatterns, isHiddenEntry, parse, resolveModel } from '../index';
 import type { ProviderConfig } from '../index';
 import { fakeFetch, resetState, state, type FakeResponse, type RecordedRequest } from './corpusMocks';
@@ -169,6 +173,29 @@ function thinkingContext() {
 const STATIC_PARAGRAPH = /Sets how hard the model reasons\..*$/s;
 
 /** Runs one case against the fake network and returns what it put on the wire. */
+/**
+ * The fiction of the `xai` variants in the registry: Grok has a Responses entry (the address of its chat entry) with the xAI dialect, and
+ * the models it lists are the ones `supports.responses` is true for (the 3.x rule was "a model of the catalogue's list"). Built from the
+ * provider the registry holds NOW (a test may have patched it), and undone by putting that provider back.
+ */
+function declareGrokXaiResponses(): () => void {
+  const before = providerFor('grok');
+  const chat = before?.protocols.find((p) => p.protocol === 'openai-chat');
+  if (!before || !chat) return () => {};
+  const patched = {
+    ...before,
+    protocols: [...before.protocols, { protocol: 'openai-responses', baseUrl: chat.baseUrl, responsesDialect: 'xai' }],
+    models: { ...before.models, list: before.models.list.map((entry) => (isHiddenEntry(entry) ? entry : { ...entry, supports: { ...entry.supports, responses: true } })) },
+  } as unknown as ProviderConfig;
+  const install = (grok: ProviderConfig): void => setProviderSource({
+    ids: () => BUILT_IN_SOURCE.ids!(),
+    displayOrder: () => BUILT_IN_SOURCE.displayOrder!(),
+    get: (id) => (id === 'grok' ? grok : BUILT_IN_SOURCE.get(id)),
+  });
+  install(patched);
+  return () => install(before);
+}
+
 export async function runCase(spec: CaseSpec): Promise<Shape> {
   resetState();
   for (const k of Object.keys(overrides)) delete overrides[k];
@@ -189,14 +216,15 @@ export async function runCase(spec: CaseSpec): Promise<Shape> {
   const grok = PROVIDERS.grok?.protocols.openai;
   const savedGrok = grok?.responses;
   const variant = spec.variant;
+  let undoRegistry: () => void = () => {};
   if (variant === 'wire:chat') overrides.openaiWireApi = 'chat';
   if (variant === 'wire:responses') overrides.openaiWireApi = 'responses';
   if (variant === 'proxy') process.env.OPENAI_BASE_URL = 'https://proxy.example.test/v1';
-  if (variant === 'xai' && grok) grok.responses = { dialect: 'xai' };
+  if (variant === 'xai' && grok) { grok.responses = { dialect: 'xai' }; undoRegistry = declareGrokXaiResponses(); }
   if (variant === 'native') overrides.ollamaNativeApi = true;
   if (variant === 'xai-forced') {
     // The xAI dialect on the Responses API for ANY id (the switch forced to 'responses'); used by retry.test.ts, not in the matrix.
-    if (grok) grok.responses = { dialect: 'xai' };
+    if (grok) { grok.responses = { dialect: 'xai' }; undoRegistry = declareGrokXaiResponses(); }
     overrides.openaiWireApi = 'responses';
   }
   if (variant === 'err400-tools') {
@@ -243,6 +271,7 @@ export async function runCase(spec: CaseSpec): Promise<Shape> {
     if (savedBase === undefined) delete process.env.OPENAI_BASE_URL;
     else process.env.OPENAI_BASE_URL = savedBase;
     if ((variant === 'xai' || variant === 'xai-forced') && grok) grok.responses = savedGrok;
+    undoRegistry();
   }
 
   if (thinking) {

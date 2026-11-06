@@ -104,10 +104,11 @@ describe('GPT-6 Sol/Luna agent turns on Chat Completions', () => {
 describe('GPT-6.1 Sol agent turns on Chat Completions', () => {
   // "Use the Responses API for tool calling. Chat Completions is supported
   // without tool calling", and "The none and minimal reasoning efforts are not
-  // supported" (models/gpt-6.1-sol). Through a proxy the tools request is
-  // refused and the text-tool fallback answers — neither may carry "none",
-  // which is a 400 of its own. (The refusal's wording is assumed; the
-  // fallback keys on the 400.)
+  // supported" (models/gpt-6.1-sol). Through a proxy its agent turns use the
+  // text-tool format from the FIRST request (SCHEMA 21 #5, step 3.3d: the model
+  // has `supports.toolsOnChat: false`; 3.14.0 sent the tools, was refused with
+  // a 400 and fell back) — and neither may carry "none", which is a 400 of its
+  // own.
   function refuseToolsThenAnswer(): void {
     global.fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body));
@@ -122,19 +123,35 @@ describe('GPT-6.1 Sol agent turns on Chat Completions', () => {
     }) as typeof fetch;
   }
 
-  it('never sends GPT-6.1 Sol "none" — the tools request keeps the tier, and so does the fallback', async () => {
+  it('sends no tools at all (one request, in the text-tool format) and keeps the tier, never "none"', async () => {
     refuseToolsThenAnswer();
     for (const tier of REASONING_TIERS) {
       bodies = [];
       useModel('openai', 'gpt-6.1-sol', 'openai', { reasoningEffort: tier });
       await agentChat(messages, 'system');
-      expect(bodies, tier).toHaveLength(2);
-      expect(Array.isArray(bodies[0].tools) && (bodies[0].tools as unknown[]).length, tier).toBeTruthy();
-      expect(bodies[1].tools, tier).toBeUndefined();
+      expect(bodies, tier).toHaveLength(1); // no refused tools request first
+      expect(bodies[0].tools, tier).toBeUndefined();
+      expect(bodies[0].tool_choice, tier).toBeUndefined();
       const expected = tier === 'auto' ? undefined : tier;
-      expect(bodies.map(b => b.reasoning_effort), tier).toEqual([expected, expected]);
-      for (const b of bodies) expect(b, tier).not.toHaveProperty('temperature');
+      expect(bodies[0].reasoning_effort, tier).toEqual(expected);
+      expect(bodies[0], tier).not.toHaveProperty('temperature');
     }
+  });
+
+  it('GPT-6 Astra is the same: the text-tool request from the start', async () => {
+    refuseToolsThenAnswer();
+    useModel('openai', 'gpt-6-astra', 'openai');
+    await agentChat(messages, 'system');
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].tools).toBeUndefined();
+  });
+
+  it('GPT-6 Sol and Luna still send their tools on chat (they call tools there, with reasoning off)', async () => {
+    for (const model of ['gpt-6-sol', 'gpt-6-luna']) {
+      useModel('openai', model, 'openai');
+      await agentChat(messages, 'system');
+    }
+    expect(bodies.map((b) => Array.isArray(b.tools) && (b.tools as unknown[]).length > 0)).toEqual([true, true]);
   });
 });
 

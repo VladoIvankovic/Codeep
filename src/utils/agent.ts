@@ -18,7 +18,6 @@ const debug = (...args: unknown[]) => {
 import {
   agentChat,
   getAgentSystemPrompt,
-  getFallbackSystemPrompt,
   loadProjectRules,
   loadProgressLog,
   writeProgressLog,
@@ -73,9 +72,10 @@ import {
   ActionLog
 } from './tools';
 import { trustBearingWrite, forgetHooksDirectory, NO_CONFIRMER_REFUSAL, type TrustBearingWrite } from './toolExecution';
-import { config, Message, agentOpenAIWire, resolveBaseUrl } from '../config/index';
+import { config, Message, resolveBaseUrl } from '../config/index';
 import { snapshotRequestTarget } from '../api/requestTarget';
-import { supportsNativeTools, chatCompletionsCannotCallTools, agentToolsNote } from '../config/providers';
+import { agentToolsNoteFor, chatCompletionsCannotCallToolsFor, selectAgentWire } from '../config/providerWire';
+import { openAIWireSetting } from '../config/openaiWire';
 import { isMcpToolName, isVirtualMcpToolName } from './mcpRegistry';
 import { startSession, endSession, undoLastAction, undoAllActions, getCurrentSession, getRecentSessions, formatSession, ActionSession } from './history';
 import { runAllVerifications, formatErrorsForAgent, hasVerificationErrors, getVerificationSummary, failedChecks, checksNotRun, VerifyResult } from './verify';
@@ -92,7 +92,7 @@ import { alwaysAllowScope } from './permissionScope';
 
 /**
  * provider/model pairs already told, in this process, that their agent turns
- * cannot call tools natively on the wire they go to (agentToolsNote). Once is
+ * cannot call tools natively on the wire they go to (agentToolsNoteFor). Once is
  * enough: the notice is about a setting, and one repeated after every run is
  * one the user learns to scroll past.
  */
@@ -103,6 +103,34 @@ const agentToolsNoticeShown = new Set<string>();
  *  fails depending on which test ran before it. */
 export function resetAgentToolsNoticeForTests(): void {
   agentToolsNoticeShown.clear();
+}
+
+/**
+ * The two things a run knows about the wire its turns go over (step 3.3d): whether its turns go out with native tool definitions
+ * (`useNativeTools`), and the one-time notice for a model whose agent turns cannot call tools on the wire they use. Decided from
+ * the SAME selection agentChat makes for each turn (`selectAgentWire`, with the address the run's requests go to). `baseUrl` is the
+ * run's resolved address; absent, it is resolved here.
+ *
+ * `useNativeTools` no longer chooses the system prompt (it did until the 3.3d review: the text-tool prompt carried a catalog that
+ * agentChatFallback then added again). Nothing in production reads it; the `agentwire` cell of the wire corpus still pins it against
+ * 3.14.0's `supportsNativeTools`, and it goes with the oracle (step 3.7).
+ */
+export function agentRunToolsDecision(
+  providerId: string,
+  model: string,
+  protocol: 'openai' | 'anthropic',
+  baseUrl?: string | null,
+): { useNativeTools: boolean; notice: string | null } {
+  const selection = selectAgentWire(providerId, model, {
+    storedProtocol: protocol,
+    resolvedBaseUrl: baseUrl !== undefined ? baseUrl : protocol === 'openai' ? resolveBaseUrl(providerId, 'openai') : null,
+    setting: openAIWireSetting(config.get('openaiWireApi')),
+  });
+  // the pure model check first, so the note is only worked out for the models that can need it
+  const notice = protocol === 'openai' && chatCompletionsCannotCallToolsFor(providerId, model)
+    ? agentToolsNoteFor(providerId, model, selection.wire)
+    : null;
+  return { useNativeTools: selection.nativeTools, notice };
 }
 
 // ─── Tool result truncation ───────────────────────────────────────────────────
@@ -288,15 +316,14 @@ export async function resolveDelegateModel(spec: string, current: AgentModelRunt
   if (slash < 0) return { ...current, model: spec };
   const providerId = spec.slice(0, slash);
   const model = spec.slice(slash + 1);
-  // Whether the prefix names a provider is the registry's answer (step 3.3c); which protocols it offers is the wire and stays on
-  // the old catalogue until 3.3d, so a provider the old catalogue cannot serve is not switched to either.
-  const { providerInfo } = await import('../config/providerRegistry');
-  const { getProvider } = await import('../config/providers');
-  const provider = providerInfo(providerId) ? getProvider(providerId) : null;
-  if (!provider) return { ...current, model };
-  const protocol = providerId === current.providerId && provider.protocols[current.protocol]
+  // Whether the prefix names a provider, which protocols it offers and the one it starts on are all the registry's answer (steps 3.3c
+  // and 3.3d): a provider that offers no protocol the CLI can store is not switched to, like an unknown one.
+  const { defaultStoredProtocol, offeredStoredProtocols, providerInfo } = await import('../config/providerRegistry');
+  const start = providerInfo(providerId) ? defaultStoredProtocol(providerId) : undefined;
+  if (!start) return { ...current, model };
+  const protocol = providerId === current.providerId && offeredStoredProtocols(providerId).includes(current.protocol)
     ? current.protocol
-    : provider.defaultProtocol;
+    : start;
   // getApiKey() only reads the in-memory cache, so warm it for a provider the
   // parent run has not used. Reading a key changes no settings.
   try {
@@ -630,27 +657,27 @@ export async function runAgent(
   const smartContext = gatherSmartContext(targetFile, projectContext, prompt);
   const smartContextStr = formatSmartContext(smartContext);
   
-  // Check if provider supports native tools
+  // The system prompt is the same whether a turn goes out with native tools or in the text-tool format: agentChat decides that for
+  // each turn (the entry, the model, the wire) and agentChatFallback adds the tool catalog to the prompt when it is the text format.
   const protocol = chatRuntime.protocol ?? config.get('protocol');
   const providerId = chatRuntime.providerId ?? config.get('provider');
-  const useNativeTools = supportsNativeTools(providerId, protocol);
+  const toolsModel = String(chatRuntime.model ?? config.get('model'));
+  const toolsDecision = agentRunToolsDecision(providerId, toolsModel, protocol, chatRuntime.target?.baseUrl);
 
   // GPT-6 Astra or 6.1 Sol through a Chat Completions proxy, or with the switch
-  // forced to 'chat': its tools request comes back 400 and agentChat drops to
-  // the text tool format. That works, but it used to happen without a word —
-  // say so, once. The model the run talks to (a bot may have overridden it);
-  // the pure model check first, so the wire is only worked out for those two.
+  // forced to 'chat': its agent turns go out in the text tool format from the
+  // first request (SCHEMA 21 #5; the tools request used to come back 400 first).
+  // That works, but it happens without a word — say so, once. The model the run
+  // talks to (a bot may have overridden it).
   {
-    const model = String(chatRuntime.model ?? config.get('model'));
-    const key = `${providerId}/${model}`;
-    if (protocol === 'openai' && chatCompletionsCannotCallTools(providerId, model) && !agentToolsNoticeShown.has(key)) {
-      const note = agentToolsNote(providerId, model, agentOpenAIWire(providerId, model, protocol));
+    const key = `${providerId}/${toolsModel}`;
+    if (toolsDecision.notice && !agentToolsNoticeShown.has(key)) {
       // Recorded as told only when it was actually shown: a run with no
       // onIteration (a sub-agent, a headless review) must not use up the one
       // notice the user would have seen.
-      if (note && opts.onIteration) {
+      if (opts.onIteration) {
         agentToolsNoticeShown.add(key);
-        opts.onIteration(0, `⚠ ${note}`);
+        opts.onIteration(0, `⚠ ${toolsDecision.notice}`);
       }
     }
   }
@@ -658,8 +685,8 @@ export async function runAgent(
   // Fetch the MCP tool catalog once per agent run. The session id keys into
   // mcpRegistry; if no MCP servers are registered (or mcpSessionId is unset,
   // e.g. TUI mode) we get back an empty array and the agent behaves as
-  // before. We do this before building the system prompt so the fallback
-  // text path can include MCP tools in its catalog too.
+  // before. The text-tool path puts these tools in its catalog too (agentChat
+  // is handed the list on every turn).
   //
   // We also append per-server "virtual" tools that wrap resource_list /
   // resource_read / prompt_list / prompt_get so the agent can discover and
@@ -760,10 +787,9 @@ export async function runAgent(
   };
   updateRuntimeToolAllowlist();
 
-  // Build system prompt - use fallback format if native tools not supported
-  let systemPrompt = useNativeTools
-    ? getAgentSystemPrompt(projectContext, chatRuntime)
-    : getFallbackSystemPrompt(projectContext, mcpToolDefs, chatRuntime);
+  // Build the system prompt. It never holds the tool catalog: a text-tool turn gets it from agentChatFallback, from the tools the run
+  // holds at that moment (see the note there).
+  let systemPrompt = getAgentSystemPrompt(projectContext, chatRuntime);
 
   // Delegated sub-agent role — its defining instruction. Injected right after
   // the base prompt so it frames everything that follows. Empty for normal runs.

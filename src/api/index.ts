@@ -5,7 +5,7 @@ import { withRetry, isNetworkError } from '../utils/retry';
 import { checkApiRateLimit } from '../utils/ratelimit';
 import { ProjectContext } from '../utils/project';
 import { getProvider, getProviderBaseUrl, getProviderAuthHeader } from '../config/providers';
-import { outputLimitFor, protocolIdOf, providerFor, resolveFor } from '../config/providerRegistry';
+import { defaultStoredProtocol, outputLimitFor, protocolIdOf, providerFor, resolveFor } from '../config/providerRegistry';
 import { reasoningFields, requestTimeoutMs } from '../providers/index';
 import type { TierRequest } from '../providers/index';
 import { logApiRequest, logApiResponse } from '../utils/logger';
@@ -1019,13 +1019,15 @@ async function handleAnthropicStream(
 export async function validateApiKey(apiKey: string, providerId?: string): Promise<{ valid: boolean; error?: string }> {
   const provider = providerId || config.get('provider');
   const providerConfig = getProvider(provider);
-  
-  if (!providerConfig) {
+  // The protocol the request goes over is the one the provider starts on (the registry, step 3.3d); a provider that offers none the
+  // CLI can store (and a name like `constructor`, which is no provider) is unknown here. The address, the auth header and the model
+  // still come from the old entry together (step 3.3e).
+  const protocol = defaultStoredProtocol(provider);
+
+  if (!providerConfig || !protocol) {
     return { valid: false, error: `Unknown provider: ${provider}` };
   }
 
-  // Determine which protocol to use for validation
-  const protocol = providerConfig.defaultProtocol;
   const baseUrl = resolveBaseUrl(provider, protocol);
   const authHeader = getProviderAuthHeader(provider, protocol);
   const model = providerConfig.defaultModel;

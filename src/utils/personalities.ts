@@ -40,8 +40,7 @@ import { basename, join } from 'path';
 import { homedir } from 'os';
 import { listProjectDir, readProjectFile } from './projectPaths.js';
 import { config } from '../config/index.js';
-import { getProvider } from '../config/providers.js';
-import { providerInfo, replacementFor } from '../config/providerRegistry.js';
+import { defaultStoredProtocol, offeredStoredProtocols, providerInfo, replacementFor } from '../config/providerRegistry.js';
 import type { ToolCall } from './tools.js';
 
 export type PersonalityScope = 'builtin' | 'project' | 'global';
@@ -727,13 +726,13 @@ export function resolvePersonalityRuntimeModel(
   const exact = exactModelPreference(preference);
   if (!exact) return null;
   const { providerId, model } = exact;
-  // The validity check above already asked the registry whether the provider exists. What is left is the WIRE: which protocols
-  // it offers and the one it starts on, which stay on the old catalogue until the protocol moves (3.3d, spec G3).
-  const provider = getProvider(providerId);
-  if (!provider) return null;
-  const protocol = providerId === current.providerId && provider.protocols[current.protocol]
+  // The validity check above already asked the registry whether the provider exists; so does the wire: which protocols it offers and the
+  // one it starts on (step 3.3d). A provider that offers none the CLI can store gives no runtime.
+  const start = defaultStoredProtocol(providerId);
+  if (!start) return null;
+  const protocol = providerId === current.providerId && offeredStoredProtocols(providerId).includes(current.protocol)
     ? current.protocol
-    : provider.defaultProtocol;
+    : start;
   return { providerId, model, protocol };
 }
 

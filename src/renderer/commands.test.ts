@@ -1743,3 +1743,167 @@ describe('provider identity in the slash commands comes from the registry', () =
     });
   });
 });
+
+
+// ─── the protocol and the notes come from the registry (step 3.3d) ───────────
+
+describe('/protocol, /thinking, /login and /rewind ask the registry for the protocol and the notes (step 3.3d)', () => {
+  const SAVED = ['provider', 'model', 'protocol', 'openaiWireApi', 'reasoningEffort'] as const;
+  const saved: Record<string, unknown> = {};
+  beforeEach(() => {
+    for (const k of SAVED) saved[k] = config.get(k);
+    delete process.env.CODEEP_OPENAI_WIRE_API;
+    delete process.env.OPENAI_BASE_URL;
+  });
+  afterEach(() => {
+    resetProviderSource();
+    for (const k of SAVED) {
+      if (saved[k] === undefined) config.delete(k as 'openaiWireApi');
+      else config.set(k, saved[k] as never);
+    }
+  });
+
+  const chatEntry = { protocol: 'openai-chat', baseUrl: 'https://x.example.test/v1' };
+  const claudeEntry = { protocol: 'anthropic', baseUrl: 'https://x.example.test' };
+  /** A provider only the registry knows: the `openai` template's models and families (Sol: offWithTools, Astra: toolsOnChat false) with these entries. */
+  const providerOnly = (id: string, protocols: unknown[]): ProviderConfig => ({ ...(BUILT_IN_SOURCE.get('openai') as ProviderConfig), id, name: `Name of ${id}`, protocols } as unknown as ProviderConfig);
+  const sourceWith = (extra: ProviderConfig[]): ProviderSource => {
+    const added = new Map(extra.map((p) => [p.id, p]));
+    return { get: (id) => added.get(id) ?? BUILT_IN_SOURCE.get(id), ids: () => [...BUILT_IN_SOURCE.ids!(), ...added.keys()], displayOrder: () => BUILT_IN_SOURCE.displayOrder!() };
+  };
+  function pickers(projectPath: string) {
+    const base = makeCtx(projectPath);
+    const shown: Array<{ what: string; args: unknown[] }> = [];
+    const app = base.ctx.app as unknown as Record<string, unknown>;
+    for (const what of ['showSelect', 'showLogin']) app[what] = vi.fn((...args: unknown[]) => { shown.push({ what, args }); });
+    return { ...base, shown };
+  }
+
+  describe('/protocol', () => {
+    it('lists the protocols the registry says a provider offers, in the order of its own table (OpenAI first), whatever the order of the file', async () => {
+      setProviderSource(sourceWith([providerOnly('claude-first', [claudeEntry, chatEntry])]));
+      config.set('provider', 'claude-first');
+      config.set('protocol', 'anthropic');
+      const { ctx, shown } = pickers(projectDir);
+      await handleCommand('protocol', [], ctx);
+      expect(shown).toHaveLength(1);
+      expect(shown[0].args[0]).toBe('Select Protocol');
+      expect(shown[0].args[1]).toEqual([{ key: 'openai', label: 'OpenAI Compatible' }, { key: 'anthropic', label: 'Anthropic Protocol' }]);
+      expect(shown[0].args[2]).toBe('anthropic');
+    });
+
+    it('MiniMax (whose file lists anthropic first) still lists OpenAI first', async () => {
+      config.set('provider', 'minimax');
+      const { ctx, shown } = pickers(projectDir);
+      await handleCommand('protocol', [], ctx);
+      expect((shown[0].args[1] as Array<{ key: string }>).map((i) => i.key)).toEqual(['openai', 'anthropic']);
+    });
+
+    it('says a provider only supports one protocol when it offers one, and names it', async () => {
+      setProviderSource(sourceWith([providerOnly('chat-only', [chatEntry])]));
+      for (const [id, label] of [['chat-only', 'OpenAI Compatible'], ['anthropic', 'Anthropic Protocol'], ['openai', 'OpenAI Compatible']] as const) {
+        config.set('provider', id);
+        const { ctx, notices, shown } = pickers(projectDir);
+        await handleCommand('protocol', [], ctx);
+        expect(shown, id).toHaveLength(0);
+        expect(notices.at(-1), id).toMatch(new RegExp(`only supports ${label} protocol$`));
+      }
+    });
+
+    it('Responses and Gemini are not protocols a user can store: a provider with them offers only what has a stored name', async () => {
+      setProviderSource(sourceWith([providerOnly('resp-chat', [chatEntry, { protocol: 'openai-responses', baseUrl: 'https://x.example.test/v1' }, { protocol: 'gemini', baseUrl: 'https://x.example.test/g' }])]));
+      config.set('provider', 'resp-chat');
+      const { ctx, notices } = pickers(projectDir);
+      await handleCommand('protocol', [], ctx);
+      expect(notices.at(-1)).toBe('Name of resp-chat only supports OpenAI Compatible protocol');
+    });
+  });
+
+  describe('/thinking: the note about agent turns is decided by the model the registry resolves', () => {
+    it('GPT-6 Sol on a provider only the registry knows, with the switch on chat, tells the user that agent turns send reasoning off', async () => {
+      setProviderSource(sourceWith([providerOnly('gw-x', [chatEntry])]));
+      config.set('provider', 'gw-x');
+      config.set('model', 'gpt-6-sol');
+      config.set('protocol', 'openai');
+      config.set('openaiWireApi', 'chat');
+      const { ctx, notices, messages } = makeCtx(projectDir);
+      await handleCommand('thinking', ['high'], ctx);
+      expect(notices.at(-1)).toContain('Agent turns on gpt-6-sol send reasoning_effort "none" whatever the tier');
+      await handleCommand('thinking', [], ctx);
+      expect(messages.at(-1)!.content).toContain('**Agent turns**  reasoning off — Agent turns on gpt-6-sol send reasoning_effort "none"');
+    });
+
+    it('no note when the model needs none, or when the agent turn goes over Responses (the switch forces it)', async () => {
+      setProviderSource(sourceWith([providerOnly('gw-x', [chatEntry, { protocol: 'openai-responses', baseUrl: 'https://x.example.test/v1' }])]));
+      config.set('provider', 'gw-x');
+      config.set('protocol', 'openai');
+      config.set('model', 'gpt-5.6-sol');
+      config.set('openaiWireApi', 'chat');
+      let run = makeCtx(projectDir);
+      await handleCommand('thinking', ['high'], run.ctx);
+      expect(run.notices.at(-1)).not.toContain('Agent turns');
+      config.set('model', 'gpt-6-sol');
+      config.set('openaiWireApi', 'responses');
+      run = makeCtx(projectDir);
+      await handleCommand('thinking', ['high'], run.ctx);
+      expect(run.notices.at(-1)).not.toContain('Agent turns on');
+      expect(run.notices.at(-1)).toContain('(Responses API)');
+    });
+  });
+
+  describe('/login: the typed key is saved under the provider that was selected, or not at all', () => {
+    it('a provider the CLI cannot select (it offers no protocol it can store) leaves the active provider in place, says so and saves nothing', async () => {
+      setProviderSource(sourceWith([providerOnly('resp-only', [{ protocol: 'openai-responses', baseUrl: 'https://x.example.test/v1' }])]));
+      config.set('provider', 'anthropic');
+      config.set('model', 'before');
+      const { ctx, notices, shown } = pickers(projectDir);
+      await handleCommand('login', [], ctx);
+      expect(shown[0].what).toBe('showLogin');
+      const callback = shown[0].args[1] as (r: { providerId: string; apiKey: string } | null) => Promise<void>;
+      await callback({ providerId: 'resp-only', apiKey: 'sk-test-0123456789' });
+      expect(notices).toEqual(['Could not switch to resp-only: the CLI cannot use that provider. Nothing was saved.']);
+      expect(config.get('provider')).toBe('anthropic');
+      expect(config.get('model')).toBe('before');
+      expect(notices).not.toContain('Logged in successfully');
+    });
+
+    it('a provider it can select is logged in as before', async () => {
+      config.set('provider', 'anthropic');
+      const { ctx, notices, shown } = pickers(projectDir);
+      await handleCommand('login', [], ctx);
+      const callback = shown[0].args[1] as (r: { providerId: string; apiKey: string } | null) => Promise<void>;
+      await callback({ providerId: 'z.ai', apiKey: 'sk-test-0123456789' });
+      expect(config.get('provider')).toBe('z.ai');
+      expect(notices.some((n) => n.startsWith('Could not switch'))).toBe(false);
+      await clearApiKey('z.ai');
+    });
+  });
+
+  describe('/rewind: a checkpoint whose provider cannot be selected says so', () => {
+    const checkpoint = (provider: string, model: string) => createCheckpoint({
+      workspaceRoot: projectDir, sessionId: 'test-session', provider, model, messages: [{ role: 'user', content: 'earlier' }], filesTouched: [],
+    });
+
+    it('names the provider that stays, and still restores the messages and the model on it, as before', async () => {
+      config.set('provider', 'z.ai');
+      config.set('model', 'glm-5.3');
+      const gone = checkpoint('retired-provider', 'glm-5.2');
+      const { ctx, notices } = makeCtx(projectDir);
+      await handleCommand('rewind', [gone.id], ctx);
+      expect(notices).toEqual(["The checkpoint's provider `retired-provider` cannot be selected; staying on Z.AI (ZhipuAI)."]);
+      expect(config.get('provider')).toBe('z.ai');
+      expect(config.get('model')).toBe('glm-5.3');
+    });
+
+    it('says nothing when the provider can be selected, or is the active one already', async () => {
+      config.set('provider', 'z.ai');
+      config.set('model', 'glm-5.3');
+      for (const provider of ['anthropic', 'z.ai']) {
+        const cp = checkpoint(provider, 'claude-opus-5');
+        const { ctx, notices } = makeCtx(projectDir);
+        await handleCommand('rewind', [cp.id], ctx);
+        expect(notices.some((n) => n.startsWith("The checkpoint's provider")), provider).toBe(false);
+      }
+    });
+  });
+});

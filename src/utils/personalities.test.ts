@@ -769,10 +769,30 @@ describe('a bot\'s "provider/model" preference is checked against the registry',
     }
   });
 
-  it('the protocol of the runtime is still the old catalogue\'s (3.3d): the same provider keeps its protocol, another one gets its default', () => {
+  it('the protocol of the runtime is the registry\'s (3.3d): the same provider keeps its protocol, another one gets its default', () => {
     expect(resolvePersonalityRuntimeModel(bot('anthropic/claude-opus-5-5'), { providerId: 'anthropic', model: 'x', protocol: 'anthropic' }))
       .toEqual({ providerId: 'anthropic', model: 'claude-opus-5-5', protocol: 'anthropic' });
     expect(resolvePersonalityRuntimeModel(bot('anthropic/claude-opus-5-5'), { providerId: 'z.ai', model: 'x', protocol: 'openai' }))
       .toEqual({ providerId: 'anthropic', model: 'claude-opus-5-5', protocol: 'anthropic' });
+  });
+
+  it('a provider only the registry knows gets the protocol its file starts with; the current protocol is kept only when that provider offers it', () => {
+    const claude = { protocol: 'anthropic', baseUrl: 'https://x.example.test' };
+    const chat = { protocol: 'openai-chat', baseUrl: 'https://x.example.test/v1' };
+    source({ 'claude-x': provider('claude-x', { protocols: [claude, chat] as never, models: { list: [{ id: 'm1' }], endpoint: null } }), 'chat-x': provider('chat-x', { protocols: [chat] as never, models: { list: [{ id: 'm1' }], endpoint: null } }) });
+    // another provider: the first entry of its file
+    expect(resolvePersonalityRuntimeModel(bot('claude-x/m1'), { providerId: 'z.ai', model: 'x', protocol: 'openai' })).toEqual({ providerId: 'claude-x', model: 'm1', protocol: 'anthropic' });
+    expect(resolvePersonalityRuntimeModel(bot('chat-x/m1'), { providerId: 'z.ai', model: 'x', protocol: 'anthropic' })).toEqual({ providerId: 'chat-x', model: 'm1', protocol: 'openai' });
+    // the same provider: the current protocol when it is offered, else the first
+    expect(resolvePersonalityRuntimeModel(bot('claude-x/m1'), { providerId: 'claude-x', model: 'x', protocol: 'openai' })).toEqual({ providerId: 'claude-x', model: 'm1', protocol: 'openai' });
+    expect(resolvePersonalityRuntimeModel(bot('chat-x/m1'), { providerId: 'chat-x', model: 'x', protocol: 'anthropic' })).toEqual({ providerId: 'chat-x', model: 'm1', protocol: 'openai' });
+    // a protocol that is no stored name is not kept
+    expect(resolvePersonalityRuntimeModel(bot('claude-x/m1'), { providerId: 'claude-x', model: 'x', protocol: 'constructor' as never })).toEqual({ providerId: 'claude-x', model: 'm1', protocol: 'anthropic' });
+  });
+
+  it('a provider that offers no protocol the CLI can store (Responses only) gives no runtime', () => {
+    source({ 'resp-x': provider('resp-x', { protocols: [{ protocol: 'openai-responses', baseUrl: 'https://x.example.test/v1' }] as never, models: { list: [{ id: 'm1' }], endpoint: null } }) });
+    expect(isPersonalityModelPreferenceValid(bot('resp-x/m1'))).toBe(true);
+    expect(resolvePersonalityRuntimeModel(bot('resp-x/m1'), { providerId: 'z.ai', model: 'x', protocol: 'openai' })).toBeNull();
   });
 });

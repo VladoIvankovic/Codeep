@@ -6,9 +6,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  BUILT_IN_SOURCE, contextWindowFor, DECLARATION_ORDER, declaredProviders, DISPLAY_ORDER, isFlatFee, listProviders, MAX_CACHED_PROVIDERS,
-  MAX_RESOLUTIONS_PER_PROVIDER, outputLimitFor, protocolIdOf, providerFor, providerIds, providerInfo, registryStats,
-  replacementFor, resetProviderSource, resolveFor, setProviderSource,
+  BUILT_IN_SOURCE, contextWindowFor, DECLARATION_ORDER, declaredProviders, defaultStoredProtocol, DISPLAY_ORDER, isFlatFee, listProviders,
+  MAX_CACHED_PROVIDERS, MAX_RESOLUTIONS_PER_PROVIDER, offeredStoredProtocols, outputLimitFor, protocolIdOf, providerFor, providerIds,
+  providerInfo, registryStats, replacementFor, resetProviderSource, resolveFor, setProviderSource, storedProtocolId,
 } from './providerRegistry';
 import type { ProviderSource } from './providerRegistry';
 import { LEGACY_PROVIDER_IDS } from './legacyTemplates/generate';
@@ -601,5 +601,73 @@ describe('the order of the providers of a source (G1)', () => {
     expect(listProviders()).toHaveLength(24);
     expect(BUILT_IN_SOURCE.ids()).toBe(DECLARATION_ORDER);
     expect(BUILT_IN_SOURCE.displayOrder!()).toBe(DISPLAY_ORDER);
+  });
+});
+
+
+// ─── the stored protocol (step 3.3d, H3 and H9) ───────────────────────────────
+
+describe('storedProtocolId: the 3.x name of the stored protocol, STRICT (H3, review 3.3a N-2)', () => {
+  it('maps the two stored names to their entries', () => {
+    expect(storedProtocolId('openai')).toBe('openai-chat');
+    expect(storedProtocolId('anthropic')).toBe('anthropic');
+  });
+  it('everything else is no protocol: protocolIdOf would have said openai-chat for it', () => {
+    for (const value of [undefined, null, '', 'garbage', 'openai-chat', 'openai-responses', 'responses', 'gemini', 'OPENAI', ' openai', 'openai ', 'constructor', '__proto__', 'toString', 0, 5, true, {}, [], ['openai']]) {
+      expect(storedProtocolId(value), String(value)).toBeNull();
+    }
+    // the trap: the lenient mapping accepts the same values
+    expect(protocolIdOf('garbage' as unknown as 'openai')).toBe('openai-chat');
+    expect(protocolIdOf('responses')).toBe('openai-responses');
+  });
+});
+
+describe('offeredStoredProtocols and defaultStoredProtocol against the seed (H9)', () => {
+  const cat = legacyCatalogueForGolden();
+  it.each(LEGACY_PROVIDER_IDS)('%s: the same protocols and the same one to start on as the 3.x entry', (id) => {
+    const old = cat.providers[id];
+    expect([...offeredStoredProtocols(id)].sort()).toEqual(Object.keys(old.protocols).sort());
+    expect(defaultStoredProtocol(id)).toBe(old.defaultProtocol);
+    // the start protocol is the first the CLI offers
+    expect(offeredStoredProtocols(id)[0]).toBe(old.defaultProtocol);
+  });
+  it('the order is the order of the FILE: MiniMax lists anthropic first (the first entry is what the CLI starts on), while the 3.x keys said openai first', () => {
+    expect(offeredStoredProtocols('minimax')).toEqual(['anthropic', 'openai']);
+    expect(offeredStoredProtocols('minimax-cn')).toEqual(['anthropic', 'openai']);
+    expect(Object.keys(cat.providers.minimax.protocols)).toEqual(['openai', 'anthropic']);
+    expect(defaultStoredProtocol('minimax')).toBe('anthropic');
+    expect(offeredStoredProtocols('z.ai')).toEqual(['openai', 'anthropic']);
+    expect(offeredStoredProtocols('deepseek')).toEqual(['openai', 'anthropic']);
+    expect(offeredStoredProtocols('anthropic')).toEqual(['anthropic']);
+  });
+  it('openai-responses is not a stored protocol and is never offered; neither is gemini (the CLI does not implement it)', () => {
+    expect(offeredStoredProtocols('openai')).toEqual(['openai']);
+    expect(offeredStoredProtocols('google')).toEqual(['openai']);
+    for (const id of LEGACY_PROVIDER_IDS) for (const name of offeredStoredProtocols(id)) expect(['openai', 'anthropic']).toContain(name);
+  });
+  it('an unknown provider and the names of Object.prototype members offer nothing and start on nothing (H10)', () => {
+    for (const id of ['nope', '', ' ', 'Z.AI', 'constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) {
+      expect(offeredStoredProtocols(id), id).toEqual([]);
+      expect(defaultStoredProtocol(id), id).toBeUndefined();
+    }
+    expect(() => offeredStoredProtocols(undefined as unknown as string)).not.toThrow();
+  });
+  it('a provider of a source follows ITS entries: a duplicate counts once, Responses-only and Gemini-only offer nothing, the first entry is the start', () => {
+    const base = providerFor('z.ai')!;
+    const chat = base.protocols.find((p) => p.protocol === 'openai-chat')!;
+    const claude = base.protocols.find((p) => p.protocol === 'anthropic')!;
+    const make = (id: string, protocols: ProviderConfig['protocols']): ProviderSource => ({ ids: () => [id], get: (asked) => (asked === id ? ({ ...base, id, protocols } as ProviderConfig) : null) });
+    setProviderSource(make('dup', [chat, { ...chat, baseUrl: 'https://other.example.test/v1' }, claude]));
+    expect(offeredStoredProtocols('dup')).toEqual(['openai', 'anthropic']);
+    setProviderSource(make('claude-first', [claude, chat]));
+    expect(offeredStoredProtocols('claude-first')).toEqual(['anthropic', 'openai']);
+    expect(defaultStoredProtocol('claude-first')).toBe('anthropic');
+    setProviderSource(make('resp-only', [{ ...chat, protocol: 'openai-responses' }]));
+    expect(offeredStoredProtocols('resp-only')).toEqual([]);
+    expect(defaultStoredProtocol('resp-only')).toBeUndefined();
+    setProviderSource(make('gem-only', [{ ...chat, protocol: 'gemini' }]));
+    expect(offeredStoredProtocols('gem-only')).toEqual([]);
+    setProviderSource(make('resp-then-chat', [{ ...chat, protocol: 'openai-responses' }, chat]));
+    expect(offeredStoredProtocols('resp-then-chat')).toEqual(['openai']);
   });
 });

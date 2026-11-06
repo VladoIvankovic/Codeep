@@ -158,6 +158,10 @@ if (RECORD_TO) {
     }
 
     it('every allowance names real differences (every provider and model it lists occurs), and every difference has exactly one allowance', () => {
+      // CORPUS_DUMP=<path> writes every difference (before any allowance is applied) for analysis
+      if (process.env.CORPUS_DUMP) {
+        writeFileSync(process.env.CORPUS_DUMP, JSON.stringify(found.map((d) => ({ key: d.key, field: d.field, old: d.old, new: d.new, allowance: classify(d) }))));
+      }
       const used = new Map<string, FieldDifference[]>();
       for (const d of found) {
         const id = classify(d);
