@@ -37,8 +37,8 @@ import { pinAgentConfirmation } from './agentConfirmation';
 import { moveSessionPermissions } from '../utils/permissionScope';
 import { getProjectContext } from '../utils/project';
 import { getCurrentVersion } from '../utils/update';
-import { getProviderList, getProvider, agentTurnReasoningNote, replacementModelFor, REASONING_TIERS, type ReasoningTier, type OpenAIWire } from '../config/providers';
-import { protocolIdOf, resolveFor } from '../config/providerRegistry';
+import { getProviderList, getProvider, agentTurnReasoningNote, REASONING_TIERS, type ReasoningTier, type OpenAIWire } from '../config/providers';
+import { protocolIdOf, replacementFor, resolveFor } from '../config/providerRegistry';
 import { availableTiers, displayTier, reasoningFields, selectableTiers } from '../providers/index';
 import { setProjectContext } from '../api/index';
 import { AppExecutionContext, runSkill, runCommandChain } from './agentExecution';
@@ -1301,7 +1301,8 @@ Format: use headers per category, only include categories where you found issues
         role: 'system',
         content: '```\n' + formatUsageReport(report, { daysListed: parsed.daysGiven }) + '\n```',
       });
-      const { formatCostReport, getCostBreakdown, getSessionStats, formatTokenCount, getPricingTable, getCacheStats } = await import('../utils/tokenTracker');
+      const { formatTokenCount } = await import('../utils/tokenTracker');
+      const { formatCostReport, getCostBreakdown, getSessionStats, getPricingTable, getCacheStats } = await import('../utils/costReport');
       ctx.app.addMessage({ role: 'system', content: formatCostReport() });
       if (detail) {
         const { formatResourceImpactReport } = await import('../utils/resourceImpact');
@@ -1312,7 +1313,9 @@ Format: use headers per category, only include categories where you found issues
             totals: stats,
             breakdown: getCostBreakdown(),
             cache: getCacheStats(),
-            pricing: getPricingTable(),
+            // the prices of the models of the ACTIVE provider (SCHEMA 21 #1): a table of every provider's rows would price a model
+            // under a provider that does not sell it
+            pricing: getPricingTable(config.get('provider')),
             currentProvider: config.get('provider'),
             fmt: formatTokenCount,
             impactLines: formatResourceImpactReport(stats.totalTokens),
@@ -1482,7 +1485,7 @@ Format: use headers per category, only include categories where you found issues
       // same map as a stored config (`gpt-5.5` comes back as `gpt-5.6-sol`),
       // looked up on the provider actually active after the switch.
       if (cp.provider && cp.provider !== getCurrentProvider().id) setProvider(cp.provider);
-      const cpModel = cp.model && (replacementModelFor(config.get('provider'), cp.model) ?? cp.model);
+      const cpModel = cp.model && (replacementFor(config.get('provider'), cp.model) ?? cp.model);
       if (cpModel && cpModel !== (config.get('model') as string)) config.set('model', cpModel);
       const movedNote = cpModel !== cp.model ? ` (the checkpoint's \`${cp.model}\` is no longer offered)` : '';
 

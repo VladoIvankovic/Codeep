@@ -316,7 +316,9 @@ describe('golden comparison: old 3.14.0 code against src/providers over the lega
     expect(r.pairs).toBeGreaterThan(8000);
     expect(r.cells).toBeGreaterThan(600000);
     expect(r.perProvider.size).toBe(24);
-  });
+    // the first test to ask computes the whole comparison (about 5 s alone, more under load: it failed twice in the 3.3b review
+    // with the default 5 s), so it gets room
+  }, 60_000);
 
   it('has no difference outside the allowance list', () => {
     expect(result().unexplained).toEqual([]);

@@ -42,7 +42,8 @@ import { getProvider, getProviderList, isNoApiKeyProvider } from '../config/prov
 import { resolveFor } from '../config/providerRegistry';
 import { onLearnedNotice } from '../api/selfCorrection';
 import { displayTier } from '../providers/index';
-import { getSessionStats, getCostBreakdown, getRecordCount } from '../utils/tokenTracker';
+import { getRecordCount } from '../utils/tokenTracker';
+import { getSessionStats, getCostBreakdown } from '../utils/costReport';
 import { getGitStatus, isGitRepository, type GitStatus } from '../utils/git';
 import { reportStats, syncSession, syncSessionAsync, generateProjectId, ensureDeviceRegistered } from '../utils/codeepCloud';
 import { expandPromptMentions } from '../utils/promptMentions';

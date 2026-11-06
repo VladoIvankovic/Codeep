@@ -6,12 +6,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  BUILT_IN_SOURCE, MAX_CACHED_PROVIDERS, MAX_RESOLUTIONS_PER_PROVIDER, outputLimitFor, protocolIdOf, providerFor, registryStats, resetProviderSource,
-  resolveFor, setProviderSource,
+  BUILT_IN_SOURCE, contextWindowFor, isFlatFee, MAX_CACHED_PROVIDERS, MAX_RESOLUTIONS_PER_PROVIDER, outputLimitFor, protocolIdOf, providerFor, registryStats,
+  replacementFor, resetProviderSource, resolveFor, setProviderSource,
 } from './providerRegistry';
 import type { ProviderSource } from './providerRegistry';
 import { LEGACY_PROVIDER_IDS } from './legacyTemplates/generate';
 import { parse, resolveModel } from '../providers';
+import type { ProviderConfig } from '../providers';
 
 const dir = fileURLToPath(new URL('./legacyTemplates/', import.meta.url));
 const fileText = (id: string): string => readFileSync(`${dir}${id}.json`, 'utf8');
@@ -201,5 +202,114 @@ describe('outputLimitFor (SCHEMA 13, 21 #7 and #2)', () => {
     expect(limit('anthropic', 'claude-haiku-5-5', { protocol: 'anthropic', requested: 200000 })).toBe(128000);
     expect(limit('anthropic', 'claude-sonnet-4-6', { protocol: 'anthropic', requested: 200000 })).toBe(200000);
     expect(limit('kimi', 'kimi-for-coding', { requested: 200000, clientMinimums: [16384] })).toBe(32768);
+  });
+});
+
+// ---------------------------------------------------------------- what the CLI knows about a model (step 3.3b)
+
+/** A provider with the given model entries, for tests that need a source the templates do not give. */
+function injected(id: string, list: object[], flatFee = false): ProviderSource {
+  const provider = {
+    id, name: id, kind: 'generic', envKey: [], flatFee, protocols: [], quirks: {}, families: [], request: {}, models: { list, endpoint: null },
+  } as unknown as ProviderConfig;
+  return { get: (wanted) => (wanted === id ? provider : null) };
+}
+
+describe('contextWindowFor: the window is a fact of the (provider, model) pair', () => {
+  it('reads the window of the entry under the provider that lists it', () => {
+    expect(contextWindowFor('anthropic', 'claude-opus-5-5')).toBe(1_000_000);
+    expect(contextWindowFor('openai', 'gpt-6-sol')).toBe(1_050_000);
+    expect(contextWindowFor('z.ai', 'glm-5.3')).toBe(1_000_000);
+    expect(contextWindowFor('kimi-api', 'kimi-k3')).toBe(1_048_576);
+  });
+
+  it('is the default 128,000 for an id the provider does not list, though another provider sells it (SCHEMA 21 #1)', () => {
+    expect(contextWindowFor('z.ai', 'claude-opus-5-5')).toBe(128_000);
+    expect(contextWindowFor('ollama', 'claude-opus-5-5')).toBe(128_000);
+    expect(contextWindowFor('anthropic', 'zzz-no-such-model')).toBe(128_000);
+    expect(contextWindowFor('no-such-provider', 'claude-opus-5-5')).toBe(128_000);
+  });
+
+  it('reaches an entry through its canonical form (context is not a raw-only field), but not a dated id', () => {
+    expect(contextWindowFor('anthropic', 'CLAUDE-OPUS-5-5')).toBe(1_000_000);
+    expect(contextWindowFor('openrouter', 'anthropic/claude-opus-5.5')).toBe(1_000_000);
+    expect(contextWindowFor('anthropic', 'claude-opus-5-5-20261001')).toBe(128_000);
+  });
+
+  it('answers a number for names of Object.prototype members and for odd input, and never throws', () => {
+    for (const id of ['constructor', '__proto__', 'toString', 'hasOwnProperty', '', 'a'.repeat(4000)]) {
+      expect(contextWindowFor('anthropic', id), id).toBe(128_000);
+      expect(contextWindowFor(id, 'claude-opus-5-5'), id).toBe(128_000);
+    }
+    expect(() => contextWindowFor(undefined as unknown as string, null as unknown as string)).not.toThrow();
+  });
+
+  it('follows the source: an injected window is read, and a family window applies to every id it matches', () => {
+    setProviderSource(injected('x', [{ id: 'big', contextWindow: 2_000_000 }]));
+    expect(contextWindowFor('x', 'big')).toBe(2_000_000);
+    expect(contextWindowFor('x', 'other')).toBe(128_000);
+  });
+});
+
+describe('isFlatFee', () => {
+  it('is true for the nine providers that bill a plan or nothing, false for the others', () => {
+    const flat = LEGACY_PROVIDER_IDS.filter((id) => isFlatFee(id));
+    expect(flat.sort()).toEqual(['kimi', 'minimax', 'minimax-cn', 'modelscope', 'qwen', 'qwen-cn', 'qwen-token-plan', 'z.ai', 'z.ai-cn']);
+    expect(isFlatFee('anthropic')).toBe(false);
+    expect(isFlatFee('ollama')).toBe(false);
+  });
+
+  it('is false for a provider the source does not know, and for names of Object.prototype members', () => {
+    for (const id of ['no-such-provider', '', 'constructor', '__proto__', 'toString', 'Z.AI']) expect(isFlatFee(id), id).toBe(false);
+    expect(() => isFlatFee(undefined as unknown as string)).not.toThrow();
+  });
+
+  it('follows the flatFee field of the source\'s provider', () => {
+    setProviderSource(injected('plan', [], true));
+    expect(isFlatFee('plan')).toBe(true);
+    setProviderSource(injected('plan', [], false));
+    expect(isFlatFee('plan')).toBe(false);
+  });
+});
+
+describe('replacementFor: the retired id and what replaced it, on this provider, in one step', () => {
+  it('replaces the retired ids of the old map and nothing else', () => {
+    expect(replacementFor('z.ai', 'glm-5.2')).toBe('glm-5.3');
+    expect(replacementFor('z.ai', 'glm-5-turbo')).toBe('glm-5.3-flash');
+    expect(replacementFor('openai', 'gpt-5.5')).toBe('gpt-5.6-sol');
+    expect(replacementFor('google', 'gemini-3.7-flash')).toBe('gemini-3.8-flash');
+    expect(replacementFor('modelscope', 'Qwen/Qwen3-Coder-480B-A35B-Instruct')).toBe('Qwen/Qwen3.5-397B-A17B');
+    expect(replacementFor('z.ai', 'glm-5.3')).toBeUndefined();
+    expect(replacementFor('anthropic', 'claude-opus-5-5')).toBeUndefined();
+  });
+
+  it('is decided on this provider: the same id under another provider is not replaced', () => {
+    expect(replacementFor('z.ai', 'glm-5.2')).toBe('glm-5.3');
+    expect(replacementFor('z.ai-api', 'glm-5.2')).toBeUndefined(); // pay-per-use still sells 5.2
+    expect(replacementFor('anthropic', 'glm-5.2')).toBeUndefined();
+    expect(replacementFor('no-such-provider', 'glm-5.2')).toBeUndefined();
+  });
+
+  it('is decided by the RAW id: a canonical spelling, a prefix or a date does not match (SCHEMA 9.2, 21 #9)', () => {
+    for (const id of ['GLM-5.2', 'z-ai/glm-5.2', 'glm-5-2', 'glm-5.2-20261001', ' glm-5.2']) expect(replacementFor('z.ai', id), id).toBeUndefined();
+  });
+
+  it('follows ONE step, never the chain: a -> b -> c replaces a by b and b by c', () => {
+    setProviderSource(injected('x', [
+      { id: 'a', hidden: true, replacedBy: 'b' },
+      { id: 'b', hidden: true, replacedBy: 'c' },
+      { id: 'c' },
+    ]));
+    expect(replacementFor('x', 'a')).toBe('b');
+    expect(replacementFor('x', 'b')).toBe('c');
+    expect(replacementFor('x', 'c')).toBeUndefined();
+  });
+
+  it('is undefined, not a function, for names of Object.prototype members as model or provider (SCHEMA 21 #15)', () => {
+    for (const id of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'name', 'length', '']) {
+      expect(replacementFor('z.ai', id), id).toBeUndefined();
+      expect(replacementFor(id, 'name'), id).toBeUndefined();
+    }
+    expect(() => replacementFor(undefined as unknown as string, undefined as unknown as string)).not.toThrow();
   });
 });

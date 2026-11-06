@@ -8,7 +8,7 @@
  * coverage.
  */
 
-import { isFlatFeeProvider } from '../../config/providers';
+import { isFlatFee } from '../../config/providerRegistry';
 import { formatCacheReadRates, formatTokenThreshold, type LongPromptPrice } from '../../utils/tokenTracker';
 import type { SyncFailure, SyncResult } from '../../utils/codeepCloud';
 
@@ -165,7 +165,7 @@ export function formatModelCost(provider: string, estimatedCost: number): string
   if (provider === 'ollama') return 'free';
   // Flat-fee providers meter real tokens but charge nothing per token — the
   // dollar figure our pricing table computes for them is invented.
-  if (isFlatFeeProvider(provider)) return 'included in plan';
+  if (isFlatFee(provider)) return 'included in plan';
   return estimatedCost > 0 ? `~$${estimatedCost.toFixed(4)}` : '(no pricing data)';
 }
 
@@ -199,9 +199,9 @@ export function formatStatsReport(args: {
       lines.push('');
       // The total prices only pay-per-use rows; flat-fee rows are called out
       // rather than folded in (or quietly dropped) — see formatModelCost.
-      const planRows = breakdown.filter(b => isFlatFeeProvider(b.provider));
+      const planRows = breakdown.filter(b => isFlatFee(b.provider));
       const billable = breakdown
-        .filter(b => !isFlatFeeProvider(b.provider))
+        .filter(b => !isFlatFee(b.provider))
         .reduce((s, b) => s + b.estimatedCost, 0);
       if (currentProvider === 'ollama') {
         lines.push(`**Total: free · ${fmt(totals.totalTokens)} tokens**`);

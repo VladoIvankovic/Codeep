@@ -7,6 +7,12 @@ import { isFlatFeeProvider } from '../config/providers';
 import { formatResourceImpactReport } from './resourceImpact';
 import { recordUsageInLedger } from './usageLedger';
 
+// Step 3.3b: the record store below (recordTokenUsage, getTokenRecords, getRecordCount, runWithTokenScope) and the formatters
+// are shared. The tables and the functions that read them (getModelContextWindow, getPricingTable, cacheReadRateFor,
+// cacheWriteRateFor, getCostBreakdown, getCacheStats, getSessionStats' cost fields, formatCostReport) are the independent
+// oracle of the golden test until step 3.7 and are NOT called by production code: price, cost, cache and the report come from
+// src/utils/costReport.ts, the context window from src/config/providerRegistry.ts (src/providers/wiring/guard.ts enforces it).
+
 export interface TokenUsage {
   promptTokens: number;
   completionTokens: number;
@@ -1049,6 +1055,19 @@ export function formatTokenCount(tokens: number): string {
  */
 export function getRecordCount(): number {
   return currentRecords().length;
+}
+
+/** A usage record as the scope holds it (step 3.3b: readers outside this module, src/utils/costReport.ts). */
+export type UsageRecord = TokenRecord;
+
+/**
+ * The records of the current scope from `startIndex` on, in a NEW array (the record objects themselves are the live ones; do
+ * not mutate them). Same meaning as in getCostBreakdown: the scope the current async flow is in, `slice` semantics. The reader of src/utils/costReport.ts, which prices them per provider
+ * from the resolver; this module's own aggregation below prices them from the global tables and stays as the oracle
+ * of the golden test until step 3.7.
+ */
+export function getTokenRecords(startIndex = 0): readonly UsageRecord[] {
+  return currentRecords().slice(startIndex);
 }
 
 /**

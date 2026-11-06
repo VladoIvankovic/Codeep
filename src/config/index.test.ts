@@ -164,6 +164,21 @@ describe('applyProfile', () => {
     expect(config.get('model')).toBe('qwen3.6-flash');
   });
 
+  // The lookup is on the provider the profile names (applyProfile has set it by then), by the raw id, in one step; a model
+  // named like a member of Object.prototype is no retired id (SCHEMA 21 #15: 3.x stored a function).
+  it('replaces per provider and by the raw id only, and never turns a prototype name into a function', () => {
+    applyProfile(profileWith('z.ai', 'glm-5.2'));
+    expect(config.get('model')).toBe('glm-5.3');
+    applyProfile(profileWith('z.ai-api', 'glm-5.2')); // pay-per-use still sells 5.2
+    expect(config.get('model')).toBe('glm-5.2');
+    applyProfile(profileWith('z.ai', 'GLM-5.2'));
+    expect(config.get('model')).toBe('GLM-5.2');
+    for (const model of ['constructor', '__proto__', 'toString']) {
+      applyProfile(profileWith('z.ai', model));
+      expect(config.get('model'), model).toBe(model);
+    }
+  });
+
   it('leaves current and dynamic model ids untouched', () => {
     applyProfile(profileWith('openai', 'gpt-5.6-terra'));
     expect(config.get('model')).toBe('gpt-5.6-terra');

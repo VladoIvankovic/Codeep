@@ -102,4 +102,13 @@ describe('stored model migration at startup', () => {
       expect(config.get('model'), `${provider}/${model}`).toBe(model);
     }
   });
+
+  // Decided on the stored provider, by the raw id, in one step (registry, step 3.3b). 3.x looked the id up in a plain object:
+  // `constructor` found Object, and conf refused to store a function, so the whole module failed to load.
+  it('does not take a name of Object.prototype for a retired id, and does not rewrite a canonical spelling', async () => {
+    for (const [provider, model] of [['z.ai', 'constructor'], ['z.ai', '__proto__'], ['modelscope', 'toString'], ['z.ai', 'GLM-5.2'], ['z.ai', 'z-ai/glm-5.2']]) {
+      const { config } = await loadWith({ migrationVersion: 4, provider, model });
+      expect(config.get('model'), `${provider}/${model}`).toBe(model);
+    }
+  });
 });

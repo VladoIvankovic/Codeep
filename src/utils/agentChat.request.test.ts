@@ -31,7 +31,8 @@ vi.mock('./codeepCloud', () => ({ syncProgress: vi.fn(), generateProjectId: vi.f
 
 import { agentChat, agentChatFallback } from './agentChat';
 import { REASONING_TIERS } from '../config/providers';
-import { getSessionStats, resetTokenTracking } from './tokenTracker';
+import { resetTokenTracking } from './tokenTracker';
+import { getSessionStats } from './costReport';
 
 const originalFetch = global.fetch;
 let bodies: Record<string, unknown>[] = [];

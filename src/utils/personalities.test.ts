@@ -658,6 +658,21 @@ model: openai/gpt-5.5
     bot.modelPreference = 'qwen-token-plan/qwen3.8-max-preview';
     expect(resolvePersonalityRuntimeModel(bot, current)?.model).toBe('qwen3.8-max');
   });
+
+  // The replacement is looked up on the provider the bot names (registry, step 3.3b), by the raw id, in one step; an id
+  // that is no retired id of that provider is left as the bot wrote it.
+  it('maps on the provider the bot names, by the raw id, and leaves a prototype-named model alone', () => {
+    const current = { providerId: 'openai', model: 'gpt-6-sol', protocol: 'openai' as const };
+    const pinned = (preference: string) => parsePersonalityMarkdown(`---\ncodeep: custom-bot/v1\nmodel: ${preference}\n---\n# Pinned\n`, 'pinned', 'global');
+    // glm-5.2 is retired on z.ai, still sold on z.ai-api, and not an id of openai
+    expect(resolvePersonalityRuntimeModel(pinned('z.ai/glm-5.2'), current)?.model).toBe('glm-5.3');
+    expect(resolvePersonalityRuntimeModel(pinned('z.ai-api/glm-5.2'), current)?.model).toBe('glm-5.2');
+    expect(resolvePersonalityRuntimeModel(pinned('modelscope/GLM-5.2'), current)?.model).toBe('GLM-5.2');
+    // SCHEMA 21 #15: 3.x returned a function for these
+    for (const model of ['constructor', 'toString', '__proto__']) {
+      expect(resolvePersonalityRuntimeModel(pinned(`modelscope/${model}`), current)?.model, model).toBe(model);
+    }
+  });
 });
 
 describe('capability disclosure', () => {

@@ -1,0 +1,298 @@
+/**
+ * Negative controls for knowledgeAllowlist.ts (the lesson of review 3.3a, T-1): the real corpus holds no difference that a
+ * WIDER predicate would newly accept, so widening one survives every test that only runs the corpus. These synthetic
+ * differences must NOT be explained, and the few that must be are pinned so the controls cannot pass on a predicate that
+ * accepts nothing.
+ */
+import { describe, expect, it } from 'vitest';
+import { classify, expectedPricingLines, isNotOwn, isOwnId, isPrototypePair } from './knowledgeAllowlist';
+import type { Allowance } from './knowledgeAllowlist';
+import type { CellDifference, Cells, KSpec } from './knowledge';
+import { keyOf } from './knowledge';
+
+const spec = (kind: KSpec['kind'], provider: string, model: string, scenario = '', cls = 'x', full: 0 | 1 = 0): KSpec => ({ kind, provider, model, cls, scenario, full });
+const diff = (s: KSpec, field: string, old: unknown, now: unknown, oldCells: Cells = {}, newCells: Cells = {}): CellDifference =>
+  ({ key: keyOf(s), spec: s, field, old, new: now, oldCells, newCells });
+const live = (entries: Array<[KSpec, Cells]> = []): ReadonlyMap<string, Cells> => new Map(entries.map(([s, c]) => [keyOf(s), c]));
+
+/** The cells of a case that moved from a price to none: old cost, new cost 0. */
+const moved = (cost: number): { oldCells: Cells; newCells: Cells } => ({
+  oldCells: { session: { cost, billable: cost }, bd0: [['p', 'm', 1, 1, 0, 0, cost, '<absent>']] },
+  newCells: { session: { cost: 0, billable: 0 }, bd0: [['p', 'm', 1, 1, 0, 0, 0, '<absent>']], 'report$': [0], 'detail$': [0] },
+});
+
+describe('the knowledge of the old catalogue the predicates stand on', () => {
+  it('knows which ids a provider owns', () => {
+    expect(isOwnId('anthropic', 'claude-opus-5-5')).toBe(true);
+    expect(isOwnId('z.ai', 'glm-5.2')).toBe(true); // retired, still an own id
+    expect(isOwnId('anthropic', 'claude-sonnet-4-6')).toBe(true); // the orphan row parked on anthropic
+    expect(isOwnId('z.ai', 'claude-opus-5-5')).toBe(false);
+    expect(isOwnId('ollama', 'llama3.2')).toBe(true); // the placeholder of the 3.x list (SCHEMA 21 #12 drops it; it had no price or window)
+    expect(isOwnId('ollama', 'gpt-5.5')).toBe(false);
+    expect(isNotOwn('openrouter', 'claude-opus-5-5')).toBe(false); // a forwarding provider carries every row
+    expect(isNotOwn('no-such-provider', 'gpt-5.5')).toBe(true);
+    expect(isPrototypePair('z.ai', 'constructor')).toBe(true);
+    expect(isPrototypePair('toString', 'glm-5.3')).toBe(true);
+    expect(isPrototypePair('z.ai', 'glm-5.3')).toBe(false);
+  });
+});
+
+describe('1-not-own stays narrow', () => {
+  const foreign = spec('cost', 'z.ai-api', 'claude-opus-5-5', 'plain');
+
+  it('explains the cost of another vendor\'s id going to zero (pinned, so the controls below mean something)', () => {
+    const { oldCells, newCells } = moved(0.24);
+    expect(classify(diff(foreign, 'bd0[0][6]', 0.24, 0, oldCells, newCells), live())).toBe('1-not-own');
+    expect(classify(diff(foreign, 'session.cost', 0.24, 0, oldCells, newCells), live())).toBe('1-not-own');
+  });
+
+  it('does not explain an OWN id losing its price, or a forwarding provider doing so', () => {
+    const { oldCells, newCells } = moved(0.24);
+    expect(classify(diff(spec('cost', 'anthropic', 'claude-opus-5-5', 'plain'), 'bd0[0][6]', 0.24, 0, oldCells, newCells), live())).toBeNull();
+    expect(classify(diff(spec('cost', 'openrouter', 'claude-opus-5-5', 'plain'), 'bd0[0][6]', 0.24, 0, oldCells, newCells), live())).toBeNull();
+    expect(classify(diff(spec('cost', 'modelscope', 'glm-5.3', 'plain'), 'bd0[0][6]', 0.24, 0, oldCells, newCells), live())).toBeNull();
+  });
+
+  it('explains only a fall to zero from a positive cost', () => {
+    const { oldCells, newCells } = moved(0.24);
+    expect(classify(diff(foreign, 'bd0[0][6]', 0.24, 0.1, oldCells, newCells), live())).toBeNull();
+    expect(classify(diff(foreign, 'bd0[0][6]', 0.24, 0.24 * 1.5, oldCells, newCells), live())).toBeNull();
+    expect(classify(diff(foreign, 'bd0[0][6]', 0, 0.24, oldCells, newCells), live())).toBeNull();
+    expect(classify(diff(foreign, 'session.cost', 0.24, 0.0001, oldCells, newCells), live())).toBeNull();
+  });
+
+  it('explains a changed report only when nothing was priced any more and the numbers moved', () => {
+    const { oldCells, newCells } = moved(0.24);
+    expect(classify(diff(foreign, 'report.h', 'aaaa', 'bbbb', oldCells, newCells), live())).toBe('1-not-own');
+    expect(classify(diff(foreign, 'report$[0]', 0.24, 0, oldCells, newCells), live())).toBe('1-not-own');
+    // money is still printed: the numbers did not explain it
+    expect(classify(diff(foreign, 'report.h', 'aaaa', 'bbbb', oldCells, { ...newCells, 'report$': [0.24] }), live())).toBeNull();
+    // the cost did not move: a text that changed alone is a text bug
+    const still = { oldCells: { session: { cost: 0.24 } }, newCells: { session: { cost: 0.24 }, 'report$': [0.24] } };
+    expect(classify(diff(foreign, 'report.h', 'aaaa', 'bbbb', still.oldCells, still.newCells), live())).toBeNull();
+  });
+
+  it('never explains a change of the command, the message count or the layout flags of a case with no 3.x defect', () => {
+    const { oldCells, newCells } = moved(0.24);
+    for (const field of ['command', 'messages', 'directIsReport', 'hasPricingHeader']) {
+      expect(classify(diff(foreign, field, 'ok', 'throw: x', oldCells, newCells), live()), field).toBeNull();
+    }
+  });
+
+  it('explains the window of another vendor\'s id only when it falls to what the provider answers for an unknown id', () => {
+    const s = spec('context', 'z.ai', 'claude-opus-5-5');
+    const baselineKey = spec('context', 'z.ai', 'zzz-no-such-model', '', 'unknown');
+    expect(classify(diff(s, 'ctx', 1_000_000, 128_000), live([[baselineKey, { ctx: 128_000 }]]))).toBe('1-not-own');
+    expect(classify(diff(s, 'ctx', 1_000_000, 200_000), live([[baselineKey, { ctx: 128_000 }]]))).toBeNull();
+    expect(classify(diff(s, 'ctx', 1_000_000, 128_000), live())).toBeNull();
+    // an own id, and a forwarding provider
+    expect(classify(diff(spec('context', 'anthropic', 'claude-opus-5-5'), 'ctx', 1_000_000, 128_000), live([[spec('context', 'anthropic', 'zzz-no-such-model', '', 'unknown'), { ctx: 128_000 }]]))).toBeNull();
+    expect(classify(diff(spec('context', 'openrouter', 'claude-opus-5-5'), 'ctx', 1_000_000, 128_000), live([[spec('context', 'openrouter', 'zzz-no-such-model', '', 'unknown'), { ctx: 128_000 }]]))).toBeNull();
+  });
+
+  it('a mixed scope: only the rows of ids the provider does not list, and the totals fall by exactly their old cost', () => {
+    const s = spec('mixed', 'anthropic', '', 'mix1', 'mix', 1);
+    const oldCells: Cells = {
+      bd0: [
+        ['anthropic', 'claude-opus-5-5', 1, 1, 0, 0, 0.3, '<absent>'],
+        ['no-such-provider', 'gpt-5.5', 1, 1, 0, 0, 0.06, '<absent>'],
+      ],
+      session: { cost: 0.36, billable: 0.36 },
+    };
+    const newCells: Cells = { ...oldCells, session: { cost: 0.3, billable: 0.3 }, report: 'x have no pricing entry', bd0: [oldCells.bd0 && (oldCells.bd0 as unknown[][])[0], ['no-such-provider', 'gpt-5.5', 1, 1, 0, 0, 0, '<absent>']] };
+    expect(classify(diff(s, 'bd0[1][6]', 0.06, 0, oldCells, newCells), live())).toBe('1-not-own');
+    expect(classify(diff(s, 'session.cost', 0.36, 0.3, oldCells, newCells), live())).toBe('1-not-own');
+    // the row of an own id, a total that fell by more, and a row that went somewhere else
+    expect(classify(diff(s, 'bd0[0][6]', 0.3, 0, oldCells, newCells), live())).toBeNull();
+    expect(classify(diff(s, 'session.cost', 0.36, 0.2, oldCells, newCells), live())).toBeNull();
+    expect(classify(diff(s, 'bd0[1][6]', 0.06, 0.01, oldCells, newCells), live())).toBeNull();
+    expect(classify(diff(s, 'bd0[1][0]', 'no-such-provider', 'other', oldCells, newCells), live())).toBeNull();
+  });
+});
+
+describe('15-prototype-names stays narrow', () => {
+  const defective: Cells = { session: { cost: 'NaN' }, command: 'throw: r.toFixed is not a function' };
+  const clean: Cells = { session: { cost: 0 }, command: 'ok' };
+
+  it('explains the old defect gone: a NaN cost to zero, a function window to the default, a function "replacement" to the model itself (pinned)', () => {
+    const s = spec('cost', 'z.ai', 'constructor', 'plain');
+    expect(classify(diff(s, 'session.cost', 'NaN', 0, defective, clean), live())).toBe('15-prototype-names');
+    const c = spec('context', 'z.ai', 'constructor');
+    expect(classify(diff(c, 'ctx', '<function>', 128_000), live([[spec('context', 'z.ai', 'zzz-no-such-model', '', 'unknown'), { ctx: 128_000 }]]))).toBe('15-prototype-names');
+    expect(classify(diff(spec('profile', 'z.ai', 'constructor'), 'model', '<function>', 'constructor'), live())).toBe('15-prototype-names');
+    expect(classify(diff(spec('persona', 'modelscope', 'toString'), 'runtime[1]', '<function>', 'toString'), live())).toBe('15-prototype-names');
+    expect(classify(diff(spec('startup', 'constructor', 'name'), 'model', 'Object', 'name'), live())).toBe('15-prototype-names');
+  });
+
+  it('does not explain an ordinary pair, or a defect that is still there', () => {
+    expect(classify(diff(spec('cost', 'z.ai', 'glm-5.3', 'plain'), 'session.cost', 'NaN', 0, defective, clean), live())).toBeNull();
+    const still: Cells = { session: { cost: 'NaN' }, command: 'throw: still' };
+    expect(classify(diff(spec('cost', 'z.ai', 'constructor', 'plain'), 'session.cost', 'NaN', 0, defective, still), live())).toBeNull();
+    // a cost that went to something other than zero
+    expect(classify(diff(spec('cost', 'z.ai', 'constructor', 'plain'), 'session.cost', 'NaN', 0.5, defective, { ...clean, session: { cost: 0.5 } }), live())).toBeNull();
+    // a window that did not become the provider's answer for an unknown id
+    expect(classify(diff(spec('context', 'z.ai', 'constructor'), 'ctx', '<function>', 999, {}, {}), live([[spec('context', 'z.ai', 'zzz-no-such-model', '', 'unknown'), { ctx: 128_000 }]]))).toBeNull();
+  });
+
+  it('does not explain a replacement of an id that IS a retired id, or one that did not become the model itself', () => {
+    expect(classify(diff(spec('profile', 'z.ai', 'glm-5.2'), 'model', 'glm-5.3', 'glm-5.2'), live())).toBeNull();
+    expect(classify(diff(spec('profile', 'z.ai', 'constructor'), 'model', '<function>', 'something else'), live())).toBeNull();
+    expect(classify(diff(spec('rewind', 'z.ai', 'glm-5.2'), 'model', 'glm-5.3', 'glm-5.2'), live())).toBeNull();
+    expect(classify(diff(spec('startup', 'z.ai', 'glm-5.2'), 'model', 'glm-5.3', 'glm-5.2'), live())).toBeNull();
+    // a retired id of a provider named like a prototype member would still be a retired id: none exists, so the controls use a real one
+    expect(classify(diff(spec('persona', 'z.ai', 'glm-5.2'), 'runtime[1]', 'glm-5.3', 'glm-5.2'), live())).toBeNull();
+  });
+
+  it('explains the shown text only when the model is printed as it is and no "no longer offered" remains', () => {
+    const s = spec('rewind', 'z.ai', 'constructor', 'switch');
+    expect(classify(diff(s, 'shown', 'Provider: `z.ai` · Model: `function Object() {}` (the checkpoint\'s `constructor` is no longer offered)', 'Provider: `z.ai` · Model: `constructor`'), live())).toBe('15-prototype-names');
+    expect(classify(diff(s, 'shown', 'a', 'Provider: `z.ai` · Model: `constructor` (the checkpoint\'s `constructor` is no longer offered)'), live())).toBeNull();
+    expect(classify(diff(s, 'shown', 'a', 'Provider: `z.ai` · Model: `other`'), live())).toBeNull();
+  });
+});
+
+describe('15-prototype-names: a changed text or layout flag is the unknown id\'s, nothing else (review 3.3b, R3b-4)', () => {
+  const s = spec('cost', 'z.ai', 'constructor', 'plain');
+  const unknown = spec('cost', 'z.ai', 'zzz-no-such-model', 'plain', 'unknown');
+  const baseline: Cells = { command: 'ok', messages: 3, directIsReport: true, hasPricingHeader: false, report: 'Cost of zzz-no-such-model: $0.0000', 'report$': [0], detail: 'detail of zzz-no-such-model', 'detail$': [0] };
+  const was: Cells = { session: { cost: 'NaN' }, command: 'throw: x', report: 'r', 'report$': ['NaN'], detail: 'd', 'detail$': ['NaN'] };
+  const now: Cells = { ...baseline, report: 'Cost of constructor: $0.0000', detail: 'detail of constructor' };
+  const withBaseline = live([[unknown, baseline]]);
+
+  it('explains a report, a detail, the command and the layout flags that equal the unknown id\'s (pinned)', () => {
+    expect(classify(diff(s, 'report', 'r', now.report, was, now), withBaseline)).toBe('15-prototype-names');
+    expect(classify(diff(s, 'detail', 'd', now.detail, was, now), withBaseline)).toBe('15-prototype-names');
+    expect(classify(diff(s, 'report$[0]', 'NaN', 0, was, now), withBaseline)).toBe('15-prototype-names');
+    expect(classify(diff(s, 'command', 'throw: x', 'ok', was, now), withBaseline)).toBe('15-prototype-names');
+    expect(classify(diff(s, 'messages', 1, 3, was, now), withBaseline)).toBe('15-prototype-names');
+    expect(classify(diff(s, 'directIsReport', false, true, was, now), withBaseline)).toBe('15-prototype-names');
+    expect(classify(diff(s, 'hasPricingHeader', true, false, was, now), withBaseline)).toBe('15-prototype-names');
+  });
+
+  it('does not explain a text, flag or count that is NOT the unknown id\'s, nor any of them without an unknown-id case to compare with', () => {
+    expect(classify(diff(s, 'report', 'r', 'Cost of constructor: $0.1000', was, { ...now, report: 'Cost of constructor: $0.1000' }), withBaseline)).toBeNull();
+    expect(classify(diff(s, 'report', 'r', now.report, was, { ...now, 'report$': [0.5] }), withBaseline)).toBeNull();
+    expect(classify(diff(s, 'detail', 'd', 'another text', was, { ...now, detail: 'another text' }), withBaseline)).toBeNull();
+    expect(classify(diff(s, 'messages', 1, 4, was, { ...now, messages: 4 }), withBaseline)).toBeNull();
+    expect(classify(diff(s, 'directIsReport', false, false, was, { ...now, directIsReport: false }), withBaseline)).toBeNull();
+    expect(classify(diff(s, 'hasPricingHeader', false, true, was, { ...now, hasPricingHeader: true }), withBaseline)).toBeNull();
+    expect(classify(diff(s, 'command', 'throw: x', 'throw: y', was, { ...now, command: 'throw: y' }), withBaseline)).toBeNull();
+    for (const field of ['report', 'detail', 'command', 'messages', 'directIsReport', 'hasPricingHeader']) {
+      expect(classify(diff(s, field, 'x', now[field], was, now), live()), field).toBeNull();
+    }
+  });
+});
+
+describe('15.4-negative-reported stays narrow', () => {
+  const s = spec('cost', 'anthropic', 'claude-opus-5-5', 'rep-neg');
+  const plain = spec('cost', 'anthropic', 'claude-opus-5-5', 'plain');
+  const plainCells: Cells = { bd0: [['anthropic', 'claude-opus-5-5', 50000, 2000, 0, 0, 0.24, '<absent>']], session: { cost: 0.24, billable: 0.24 } };
+  const oldCells: Cells = { bd0: [['anthropic', 'claude-opus-5-5', 50000, 2000, 0, 0, -0.5, '<absent>']], session: { cost: -0.5, billable: -0.5 } };
+
+  it('explains a negative reported amount giving way to the cost `plain` gives (pinned)', () => {
+    expect(classify(diff(s, 'bd0[0][6]', -0.5, 0.24, oldCells, plainCells), live([[plain, plainCells]]))).toBe('15.4-negative-reported');
+    expect(classify(diff(s, 'session.cost', -0.5, 0.24, oldCells, plainCells), live([[plain, plainCells]]))).toBe('15.4-negative-reported');
+  });
+
+  it('does not explain any other scenario, any other old figure, or a cost that is not the plain one', () => {
+    expect(classify(diff({ ...s, scenario: 'rep-pos' }, 'bd0[0][6]', -0.5, 0.24, oldCells, plainCells), live([[plain, plainCells]]))).toBeNull();
+    expect(classify(diff(s, 'bd0[0][6]', 0.5, 0.24, oldCells, plainCells), live([[plain, plainCells]]))).toBeNull();
+    expect(classify(diff(s, 'bd0[0][6]', -0.5, 0.25, oldCells, plainCells), live([[plain, plainCells]]))).toBeNull();
+    expect(classify(diff(s, 'bd0[0][6]', -0.5, 0.24, oldCells, plainCells), live())).toBeNull(); // no plain case to compare with
+  });
+
+  it('explains a text only if it is the plain text, and not for a case with a 3.x defect', () => {
+    const texts: Cells = { ...plainCells, report: 'r', 'report$': [0.24] };
+    const was: Cells = { ...oldCells, report: 'r', 'report$': [-0.5] };
+    expect(classify(diff(s, 'report$[0]', -0.5, 0.24, was, texts), live([[plain, texts]]))).toBe('15.4-negative-reported');
+    expect(classify(diff(s, 'report$[0]', -0.5, 0.24, was, { ...texts, 'report$': [0.25] }), live([[plain, texts]]))).toBeNull();
+    expect(classify(diff(s, 'report$[0]', -0.5, 0.24, { ...was, command: 'throw: x' }, texts), live([[plain, texts]]))).toBeNull();
+  });
+});
+
+describe('15.4-negative-reported: the billable total and the text, and the way it meets 1-not-own (review 3.3b, R3b-4)', () => {
+  const s = spec('cost', 'anthropic', 'claude-opus-5-5', 'rep-neg');
+  const plain = spec('cost', 'anthropic', 'claude-opus-5-5', 'plain');
+  const plainCells: Cells = { bd0: [['anthropic', 'claude-opus-5-5', 50000, 2000, 0, 0, 0.24, '<absent>']], session: { cost: 0.24, billable: 0.24 }, report: 'r', 'report$': [0.24] };
+  const was: Cells = { bd0: [['anthropic', 'claude-opus-5-5', 50000, 2000, 0, 0, -0.5, '<absent>']], session: { cost: -0.5, billable: -0.5 }, report: 'r', 'report$': [-0.5] };
+  const withPlain = live([[plain, plainCells]]);
+
+  it('explains the billable total only when the OLD cost was the negative amount and the new one is the plain one (pinned)', () => {
+    expect(classify(diff(s, 'session.billable', -0.5, 0.24, was, plainCells), withPlain)).toBe('15.4-negative-reported');
+    expect(classify(diff(s, 'session.billable', -0.5, 0.24, { ...was, session: { cost: 0.3, billable: -0.5 } }, plainCells), withPlain)).toBeNull();
+    expect(classify(diff(s, 'session.billable', -0.5, 0.25, was, plainCells), withPlain)).toBeNull();
+  });
+
+  it('explains the text only when the OLD cost was the negative amount', () => {
+    expect(classify(diff(s, 'report$[0]', -0.5, 0.24, was, plainCells), withPlain)).toBe('15.4-negative-reported');
+    expect(classify(diff(s, 'report$[0]', -0.5, 0.24, { ...was, session: { cost: 0.1, billable: 0.1 } }, plainCells), withPlain)).toBeNull();
+  });
+
+  it('a negative amount on another vendor\'s id falls to zero: exactly ONE allowance explains it, and a plain 0 to 0 is no difference to explain', () => {
+    const foreign = spec('cost', 'z.ai-api', 'claude-opus-5-5', 'rep-neg');
+    const zeroPlain: Cells = { bd0: [['z.ai-api', 'claude-opus-5-5', 50000, 2000, 0, 0, 0, '<absent>']], session: { cost: 0, billable: 0 } };
+    const foreignWas: Cells = { bd0: [['z.ai-api', 'claude-opus-5-5', 50000, 2000, 0, 0, -0.5, '<absent>']], session: { cost: -0.5, billable: -0.5 } };
+    const withZero = live([[spec('cost', 'z.ai-api', 'claude-opus-5-5', 'plain'), zeroPlain]]);
+    expect(classify(diff(foreign, 'bd0[0][6]', -0.5, 0, foreignWas, zeroPlain), withZero)).toBe('15.4-negative-reported');
+    expect(classify(diff(foreign, 'bd0[0][6]', 0, 0, foreignWas, zeroPlain), withZero)).toBeNull();
+  });
+});
+
+describe('classify demands exactly one allowance (review 3.3b, R3b-4: the overlap control the real list cannot give)', () => {
+  const yes = (id: string): Allowance => ({ id, schema: 'x', reason: 'x', accepts: () => true, mustHitProviders: [] });
+  const no = (id: string): Allowance => ({ id, schema: 'x', reason: 'x', accepts: () => false, mustHitProviders: [] });
+  const d = diff(spec('cost', 'p', 'm', 's'), 'session.cost', 1, 0);
+
+  it('one match is its id; none and two or more are null', () => {
+    expect(classify(d, live(), [no('a'), yes('b')])).toBe('b');
+    expect(classify(d, live(), [no('a'), no('b')])).toBeNull();
+    expect(classify(d, live(), [yes('a'), yes('b')])).toBeNull();
+    expect(classify(d, live(), [yes('a'), no('b'), yes('c')])).toBeNull();
+  });
+});
+
+describe('e4-pricing-per-provider stays narrow', () => {
+  const global = Array.from({ length: 62 }, (_, i) => `| model-${i} | $1.000 | $2.000 |`);
+  const s = spec('pricing', 'z.ai', '');
+  const expected = expectedPricingLines('z.ai');
+  const newWith = (lines: string[], command = 'ok'): Cells => ({ command, pricing: lines });
+
+  it('knows the table: the header and the visible, priced models of the old list, in its order, with the long-prompt row', () => {
+    expect(expected).toEqual(['| Model | Input | Output |', '|---|---|---|', '| glm-5.3 | $1.400 | $4.400 |', '| glm-5.3-flash | $0.150 | $0.500 |']);
+    expect(expectedPricingLines('anthropic').slice(-3)).toEqual([
+      '| claude-haiku-5-5 | $0.100 | $0.500 |', '| claude-haiku-5-5 · prompt over 100K tokens | $0.500 | $2.500 |', '| claude-haiku-4-5-20251001 | $1.000 | $5.000 |',
+    ]);
+    for (const none of ['openrouter', 'custom', 'ollama', 'no-such-provider', 'constructor']) expect(expectedPricingLines(none), none).toHaveLength(2);
+  });
+
+  it('explains exactly the provider\'s own table (pinned)', () => {
+    expect(classify(diff(s, 'pricing[2]', global[0], expected[2], { pricing: global }, newWith(expected)), live())).toBe('e4-pricing-per-provider');
+  });
+
+  it('does not explain the global table, a row too many, a row too few, rows in another order, another provider\'s table, or a table printed after a failure', () => {
+    const old = { pricing: global };
+    const check = (lines: string[], command = 'ok') => classify(diff(s, 'pricing[2]', global[0], lines[2] ?? '<absent>', old, newWith(lines, command)), live());
+    expect(check(global)).toBeNull();
+    expect(check([...expected, '| extra | $1.000 | $2.000 |'])).toBeNull();
+    expect(check(expected.slice(0, -1))).toBeNull();
+    expect(check([expected[0], expected[1], expected[3], expected[2]])).toBeNull();
+    expect(check(expectedPricingLines('anthropic'))).toBeNull();
+    expect(check(expected, 'throw: x')).toBeNull();
+    // the old side must have been the long global table
+    expect(classify(diff(s, 'pricing[2]', 'x', expected[2], { pricing: expected }, newWith(expected)), live())).toBeNull();
+  });
+});
+
+describe('every difference needs exactly one allowance', () => {
+  it('two allowances never accept the same difference of the shapes above', () => {
+    // a cost difference of a prototype-named model on a provider the catalogue does not list: the defect decides, not both
+    const s = spec('cost', 'no-such-provider', 'constructor', 'plain');
+    const oldCells: Cells = { session: { cost: 'NaN' }, command: 'throw: x', bd0: [['no-such-provider', 'constructor', 1, 1, 0, 0, 'NaN', '<absent>']] };
+    const newCells: Cells = { session: { cost: 0 }, command: 'ok', bd0: [['no-such-provider', 'constructor', 1, 1, 0, 0, 0, '<absent>']] };
+    expect(classify(diff(s, 'session.cost', 'NaN', 0, oldCells, newCells), live())).toBe('15-prototype-names');
+    // and the same pair with a model that has a price in 3.x and no defect: the other allowance
+    const t = spec('cost', 'no-such-provider', 'gpt-5.5', 'plain');
+    const moved55 = moved(0.5);
+    expect(classify(diff(t, 'session.cost', 0.5, 0, moved55.oldCells, moved55.newCells), live())).toBe('1-not-own');
+  });
+});

@@ -383,7 +383,7 @@ describe('the outcome of a run', () => {
 describe('the Telegram message at the end of a terminal run', () => {
   // Long enough to be worth a notice (NOTIFY_AFTER_MS is one minute): the run
   // "takes" 61 seconds by moving the clock while it runs.
-  async function sentTexts(terminalAnswers: boolean | undefined): Promise<string[]> {
+  async function sentTexts(terminalAnswers: boolean | undefined, during?: () => void): Promise<string[]> {
     const texts: string[] = [];
     const before = config.get('telegramTerminalAnswers');
     const realNow = Date.now.bind(Date);
@@ -396,6 +396,7 @@ describe('the Telegram message at the end of a terminal run', () => {
     vi.mocked(loadTelegramCredentials).mockResolvedValue({ botToken: 'bot', chatID: '42' });
     vi.mocked(runAgent).mockImplementationOnce(async () => {
       offset = 61_000;
+      during?.();
       return { success: true, iterations: 1, actions: [], finalResponse: 'The answer: 140 files.' } as Awaited<ReturnType<typeof runAgent>>;
     });
     try {
@@ -415,6 +416,42 @@ describe('the Telegram message at the end of a terminal run', () => {
     const texts = await sentTexts(undefined);
     expect(texts.join('\n')).toContain('Codeep finished');
     expect(texts.join('\n')).not.toContain('The answer: 140 files.');
+  });
+
+  // Step 3.3b: the cost in the message is that of the pay-per-use rows only (isFlatFee of the registry), priced under the
+  // provider each record names. A plan row (z.ai) would add its notional $1.40; Opus 5.5 under a provider that does not
+  // list it is not priced.
+  it('states the cost of the pay-per-use rows of the run, not the notional cost of a plan', async () => {
+    const texts = await sentTexts(undefined, () => {
+      recordTokenUsage({ promptTokens: 50000, completionTokens: 2000, totalTokens: 52000 }, 'claude-opus-5-5', 'anthropic'); // $0.24
+      recordTokenUsage({ promptTokens: 1_000_000, completionTokens: 0, totalTokens: 1_000_000 }, 'glm-5.3', 'z.ai'); // a plan
+      recordTokenUsage({ promptTokens: 50000, completionTokens: 2000, totalTokens: 52000 }, 'claude-opus-5-5', 'z.ai-api'); // no price there
+    });
+    const text = texts.join('\n');
+    expect(text).toContain('$0.24');
+    expect(text).not.toContain('$1.64');
+    expect(text).not.toContain('$0.48');
+  });
+
+  // The registry decides, not the old catalogue: a provider that only a source of providers declares flat-fee is a plan too.
+  it('leaves out the cost of a provider the registry declares a plan', async () => {
+    const { setProviderSource, resetProviderSource, BUILT_IN_SOURCE } = await import('../config/providerRegistry');
+    const plan = {
+      id: 'plan-x', name: 'x', kind: 'generic', envKey: [], flatFee: true, protocols: [], quirks: {}, families: [], request: {},
+      models: { list: [{ id: 'm', price: { in: 1000, out: 0 } }], endpoint: null },
+    };
+    setProviderSource({ get: (id) => (id === 'plan-x' ? (plan as never) : BUILT_IN_SOURCE.get(id)) });
+    try {
+      const texts = await sentTexts(undefined, () => {
+        recordTokenUsage({ promptTokens: 50000, completionTokens: 2000, totalTokens: 52000 }, 'claude-opus-5-5', 'anthropic'); // $0.24
+        recordTokenUsage({ promptTokens: 1_000_000, completionTokens: 0, totalTokens: 1_000_000 }, 'm', 'plan-x'); // $1000 notional
+      });
+      const text = texts.join('\n');
+      expect(text).toContain('$0.24');
+      expect(text).not.toContain('1000');
+    } finally {
+      resetProviderSource();
+    }
   });
 
   it('carries the answer once "Send terminal answers to Telegram" is on', async () => {

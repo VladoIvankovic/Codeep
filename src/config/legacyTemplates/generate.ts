@@ -46,23 +46,29 @@
  *     groupLabel, the display order of getProviderList().
  *
  * RECIPES FOR LATER STEPS
- *   3.3 (wire the callers; 3.3a DID the request values, 3.3b and 3.3c do the rest): a caller that asked `modelRejectsSamplingParams(model) || requiresDefaultTemperature(p)`
+ *   3.3 (wire the callers, in four rounds: 3.3a DID the request values, 3.3b DID the knowledge about a model (below), 3.3c does the
+ *     identity of a provider and 3.3d the wire and the meta): a caller that asked `modelRejectsSamplingParams(model) || requiresDefaultTemperature(p)`
  *     asks `!resolveModel(provider, model).supports.temperature`; `minResponseTokensFor(model, tier)` is
  *     `outputFloor(resolved, tier)`; `getEffectiveMaxTokens(p, n)` is `applyOutputCaps(n, { providerMax: quirks.maxOutputTokens,
  *     modelMax: resolved.maxOutputTokens })`; the chat() limit is `outputLimit({ requested, protocol, tier, providerMax, model })`
  *     (this applies the cap, SCHEMA 21 #7); the Responses limit is the same call with protocol `openai-responses`;
  *     `reasoningParamsFor(p, m, tier, { tools, protocol })` is `reasoningFields(resolved, protocol, kind, tier, tools)`;
- *     `openAIWireApi(...)` is `selectProtocol(provider, resolved, 'cli', { carriesTools: true, noResponses })`.
+ *     `openAIWireApi(...)` is `selectProtocol(provider, resolved, 'cli', { carriesTools: true, noResponses })` (3.3d).
  *     Two things 3.x does that nothing here expresses: the setting `openaiWireApi: 'responses'` FORCES Responses for unlisted
- *     ids and proxies, and `selectProtocol` has no such input (SCHEMA 5 allows a client to force one), so 3.3 must decide; and
+ *     ids and proxies, and `selectProtocol` has no such input (SCHEMA 5 allows a client to force one), so 3.3d must decide; and
  *     the planner (taskPlanner.ts) always sends `max_tokens`, also for openai and grok, so once `quirks.useMaxCompletionTokens`
  *     applies to every openai-chat request the planner changes (probably a fix, but a behaviour change nobody listed).
  *     `supportsNativeTools(p, protocol)` becomes `usesNativeTools(entry, resolved)` and is MODEL dependent (SCHEMA 21 #5).
- *     Pass the entry that `selectProtocol` returned, not the chat entry, or Astra will lose native tools on Responses.
- *   3.3b (price and cost; PHASE-3-SPEC numbers this part under 3.3, step 3.4 is the keys): price and cache ratios live on RAW entries only (`findEntry` step 1); an id reached only
- *     canonically (`GLM-5.2`, `z-ai/glm-5.2`) has the context window of the entry but no price and no `replacedBy`
- *     (SCHEMA 9.2). Cache rates are stored as ratios (`cacheReadRatio`, `cacheWriteRatio`), copied from
- *     `cacheReadRateFor` / `cacheWriteRateFor` per provider so that the surface-specific Z.AI rows survive.
+ *     Pass the entry that `selectProtocol` returned, not the chat entry, or Astra will lose native tools on Responses. The stored
+ *     protocol of the config is the old name (`openai`), the entry id is `openai-chat`: map it before it is used as a user choice
+ *     (3.3a protocolIdOf does this for the request paths; /thinking for a protocol the provider does not offer prints another shape).
+ *   3.3b (price, cost, cache, context, flat fee, replacement; PHASE-3-SPEC numbers this part under 3.3, step 3.4 is the keys): DONE in
+ *     src/utils/costReport.ts (cost, cache stats, session stats, report, the pricing table of the active provider) and in
+ *     src/config/providerRegistry.ts (`contextWindowFor`, `isFlatFee`, `replacementFor`). Price and cache ratios live on RAW entries
+ *     only (`findEntry` step 1); an id reached only canonically (`GLM-5.2`, `z-ai/glm-5.2`) has the context window of the entry but
+ *     no price and no `replacedBy` (SCHEMA 9.2). Cache rates are stored as ratios (`cacheReadRatio`, `cacheWriteRatio`), copied from
+ *     `cacheReadRateFor` / `cacheWriteRateFor` per provider so that the surface-specific Z.AI rows survive; the report prints the
+ *     ratio (`effectiveRates().readRatio`), never the dollar rate. The old functions stay as the oracle until 3.7.
  *   3.6 (migration): the file order of `protocols` is the CLI default (old `defaultProtocol` first); `preferredBy`
  *     carries the Mac choice. Model entries are in the order: visible (old list order), retired (old map order),
  *     orphan rows. openrouter and modelscope carry EVERY row of the legacy tables as hidden entries in table

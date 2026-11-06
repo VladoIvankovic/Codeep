@@ -14,7 +14,7 @@ import { TelegramApproval, outcomeForAnswer, describePermissionOutcome } from '.
 import { loadTelegramCredentials } from '../utils/telegramCredentials';
 import { composeRunMessages, noticeAnswer, sendTelegramNotice, shortLabel, shouldNotify, validNoticeDelaySeconds } from '../utils/telegramNotify';
 import { takeRunFromPhone } from '../utils/telegramInbox';
-import { isFlatFeeProvider } from '../config/providers';
+import { isFlatFee } from '../config/providerRegistry';
 import { raceApproval, type RaceParticipant } from '../utils/approvalRace';
 import { describeAuditTarget } from '../utils/auditLog';
 import { trustBearingWrite, forgetHooksDirectory, type TrustBearingWrite } from '../utils/toolExecution';
@@ -27,7 +27,8 @@ import { config, autoSaveSession, getCurrentSessionId } from '../config/index';
 import { agentConfirmationMode, agentInteractiveMode } from './agentConfirmation';
 import { reportStats, syncSession, generateProjectId } from '../utils/codeepCloud';
 import { getGitStatus, isGitRepository } from '../utils/git';
-import { getCostBreakdown, getRecordCount } from '../utils/tokenTracker';
+import { getRecordCount } from '../utils/tokenTracker';
+import { getCostBreakdown } from '../utils/costReport';
 import { recordPromptInLedger } from '../utils/usageLedger';
 import { createFileDiff, createEditDiff, formatDiffForDisplay } from '../utils/diffPreview';
 import * as desktopAttention from './desktopAttention';
@@ -752,7 +753,7 @@ export async function executeAgentTask(
       // asked for: that answer was wanted whether it took ten seconds or ten
       // minutes, and withholding it leaves "Started —" as the last word.
       if (fromPhone || shouldNotify(elapsedMs, true, validNoticeDelaySeconds(config.get('telegramNoticeAfter')) * 1000)) {
-        const payPerUse = costBreakdown.filter(entry => !isFlatFeeProvider(entry.provider));
+        const payPerUse = costBreakdown.filter(entry => !isFlatFee(entry.provider));
         // Usually one message. An answer past Telegram's limit continues into
         // further ones rather than being cut at the first — awaited in turn so
         // they arrive in the order they were written.

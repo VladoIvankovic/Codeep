@@ -82,7 +82,8 @@ import { runAllVerifications, formatErrorsForAgent, hasVerificationErrors, getVe
 import { gatherSmartContext, formatSmartContext, extractTargetFile } from './smartContext';
 import { planTasks, formatTaskPlan, TaskPlan, SubTask } from './taskPlanner';
 import { getTaskContextPrompt } from './taskContext';
-import { getLastUsage, getModelContextWindow } from './tokenTracker';
+import { getLastUsage } from './tokenTracker';
+import { contextWindowFor } from '../config/providerRegistry';
 import { looksUnfinished } from './unfinishedReply';
 import { NO_REPLY, isNotAnAnswer, toolTurnPlaceholder, withoutPlaceholderLines, withoutToolTurnPlaceholders } from './toolTurnPlaceholder';
 import { alwaysAllowScope } from './permissionScope';
@@ -1422,8 +1423,9 @@ export async function runAgent(
         const lastUsage = getLastUsage();
         const inputTokens = lastUsage?.promptTokens ?? 0;
         if (inputTokens > 0) {
-          // The model this run talks to, which a sub-agent may have overridden.
-          const contextWindow = getModelContextWindow(String(chatRuntime.model ?? config.get('model')));
+          // The model this run talks to, which a sub-agent may have overridden, and the provider it belongs to (the
+          // window is a fact of the pair, not of the active provider: SCHEMA 21 #1).
+          const contextWindow = contextWindowFor(providerId, String(chatRuntime.model ?? config.get('model')));
           const pct = Math.round(inputTokens / contextWindow * 100);
           const threshold = pct >= 95 ? 95 : pct >= 80 ? 80 : 0;
           if (threshold > 0 && threshold > lastBudgetWarning) {

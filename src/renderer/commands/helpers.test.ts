@@ -269,6 +269,35 @@ describe('formatModelCost', () => {
     // The pay-per-use twins keep their price.
     expect(formatModelCost('z.ai-api', 0.0031)).toBe('~$0.0031');
   });
+
+  // The flat-fee flag is the provider's (registry, step 3.3b): an id that is no provider, or only looks like a key of an
+  // object, is not a plan.
+  // Only the registry can say this: the old catalogue does not know a provider called `plan-x`.
+  it('takes a provider the source declares flat-fee for a plan, in the line and in the totals of the detail', async () => {
+    const { setProviderSource, resetProviderSource } = await import('../../config/providerRegistry');
+    const plan = { id: 'plan-x', name: 'x', kind: 'generic', envKey: [], flatFee: true, protocols: [], quirks: {}, families: [], request: {}, models: { list: [], endpoint: null } };
+    setProviderSource({ get: (id) => (id === 'plan-x' ? (plan as never) : null) });
+    try {
+      expect(formatModelCost('plan-x', 0.0031)).toBe('included in plan');
+      const text = formatStatsReport({
+        totals: { requestCount: 1, totalTokens: 10, totalPromptTokens: 5, totalCompletionTokens: 5, estimatedCost: 1 },
+        breakdown: [{ model: 'm', provider: 'plan-x', promptTokens: 5, completionTokens: 5, estimatedCost: 1 }],
+        cache: { cacheReadTokens: 0, cacheCreationTokens: 0, estimatedSavingsUsd: 0 },
+        pricing: [], currentProvider: 'plan-x', fmt: (n) => String(n),
+      });
+      expect(text).toContain('**Total: included in plan · 10 tokens**');
+    } finally {
+      resetProviderSource();
+    }
+    expect(formatModelCost('plan-x', 0.0031)).toBe('~$0.0031');
+  });
+
+  it('does not take an unknown provider, or a name of Object.prototype, for a plan', () => {
+    for (const id of ['no-such-provider', 'Z.AI', '', 'constructor', '__proto__', 'toString']) {
+      expect(formatModelCost(id, 0.0031), id).toBe('~$0.0031');
+      expect(formatModelCost(id, 0), id).toBe('(no pricing data)');
+    }
+  });
 });
 
 // ─── formatStatsReport ────────────────────────────────────────────────────────

@@ -206,7 +206,7 @@ describe('/usage', () => {
 
   it('shows this session after the ledger — the short cost report of 3.x', async () => {
     const { recordTokenUsage, resetTokenTracking } = await import('../utils/tokenTracker');
-    const { formatCostReport } = await import('../utils/tokenTracker');
+    const { formatCostReport } = await import('../utils/costReport');
     resetTokenTracking();
     try {
       recordTokenUsage({ promptTokens: 2000, completionTokens: 300, totalTokens: 2300 }, 'glm-5.3', 'z.ai');
@@ -252,6 +252,55 @@ describe('/usage', () => {
       expect(plain.messages).toHaveLength(2);
     } finally {
       resetTokenTracking();
+    }
+  });
+
+  // Step 3.3b: the session is priced under the provider each record names (costReport.ts), in the short report and in the
+  // detail. Opus 5.5 under z.ai-api is not sold there: 3.14.0 priced it from one global table.
+  it('prices the session per provider: a model the provider does not list has no price in either view', async () => {
+    const { recordTokenUsage, resetTokenTracking } = await import('../utils/tokenTracker');
+    resetTokenTracking();
+    try {
+      recordTokenUsage({ promptTokens: 50000, completionTokens: 2000, totalTokens: 52000 }, 'claude-opus-5-5', 'z.ai-api');
+      recordTokenUsage({ promptTokens: 50000, completionTokens: 2000, totalTokens: 52000 }, 'claude-opus-5-5', 'anthropic');
+      const { ctx, messages } = makeCtx(projectDir);
+      await handleCommand('usage', ['--detail'], ctx);
+      expect(messages[1].content).toContain('**Estimated cost:** $0.2400');
+      expect(messages[1].content).toContain('| `z.ai-api` / `claude-opus-5-5` | 50.0K | 2.0K | $0.0000 |');
+      expect(messages[1].content).toContain('_Note: 1 model (`claude-opus-5-5`) have no pricing entry');
+      expect(messages[2].content).toContain('- **claude-opus-5-5** (z.ai-api): 50.0K in / 2.0K out — (no pricing data)');
+      expect(messages[2].content).toContain('- **claude-opus-5-5** (anthropic): 50.0K in / 2.0K out — ~$0.2400');
+      expect(messages[2].content).toContain('**Total: ~$0.2400**');
+    } finally {
+      resetTokenTracking();
+    }
+  });
+
+  // Step 3.3b, E4 (SCHEMA 21 #1): the table is the ACTIVE provider's visible, priced models, in the order of its list; 3.x
+  // listed every row of every provider.
+  it('--detail prints the pricing table of the active provider only', async () => {
+    const saved = config.get('provider');
+    const pricing = async (provider: string): Promise<string> => {
+      config.set('provider', provider);
+      const { ctx, messages } = makeCtx(projectDir);
+      await handleCommand('usage', ['--detail'], ctx);
+      const detail = messages[2].content;
+      return detail.slice(detail.indexOf('### Pricing (per 1M tokens)'));
+    };
+    try {
+      const anthropic = await pricing('anthropic');
+      expect(anthropic).toContain('| claude-opus-5-5 | $4.000 | $20.000 |');
+      expect(anthropic).toContain('| claude-haiku-5-5 · prompt over 100K tokens | $0.500 | $2.500 |');
+      expect(anthropic).not.toContain('| glm-5.3 |');
+      expect(anthropic).not.toContain('| gpt-');
+      const zai = await pricing('z.ai');
+      expect(zai.split('\n')).toEqual([
+        '### Pricing (per 1M tokens)', '| Model | Input | Output |', '|---|---|---|', '| glm-5.3 | $1.400 | $4.400 |', '| glm-5.3-flash | $0.150 | $0.500 |',
+      ]);
+      // a provider with no price at all: the heading and the empty table, not an error
+      expect((await pricing('openrouter')).split('\n')).toEqual(['### Pricing (per 1M tokens)', '| Model | Input | Output |', '|---|---|---|']);
+    } finally {
+      config.set('provider', saved);
     }
   });
 
@@ -1123,6 +1172,36 @@ describe('/rewind to a checkpoint on a model that is no longer offered', () => {
     expect(config.get('model')).toBe('gpt-5.6-sol');
     expect(messages.map(m => m.content).join('\n'))
       .toContain("Model: `gpt-5.6-sol` (the checkpoint's `gpt-5.5` is no longer offered)");
+  });
+
+  // The lookup runs on the provider active AFTER the switch, and a checkpoint of a provider that no longer exists leaves the
+  // active one in place: the replacement is then looked up on that one.
+  it('looks the replacement up on the provider the checkpoint switches to, or on the one still active when the switch fails', async () => {
+    const same = createCheckpoint({
+      workspaceRoot: projectDir, sessionId: 'test-session', provider: 'anthropic', model: 'gpt-5.5', messages: [{ role: 'user', content: 'earlier' }], filesTouched: [],
+    });
+    await handleCommand('rewind', [same.id], makeCtx(projectDir).ctx);
+    expect(config.get('model')).toBe('gpt-5.5'); // anthropic has no such mapping
+    config.set('provider', 'z.ai');
+    const gone = createCheckpoint({
+      workspaceRoot: projectDir, sessionId: 'test-session', provider: 'no-such-provider', model: 'glm-5.2', messages: [{ role: 'user', content: 'earlier' }], filesTouched: [],
+    });
+    await handleCommand('rewind', [gone.id], makeCtx(projectDir).ctx);
+    expect(config.get('provider')).toBe('z.ai');
+    expect(config.get('model')).toBe('glm-5.3');
+  });
+
+  // SCHEMA 21 #15: 3.x looked the id up in a plain object, so a model named like a member of Object.prototype "was replaced"
+  // by a function, and the message printed its source.
+  it('leaves a model named like a member of Object.prototype alone', async () => {
+    const cp = createCheckpoint({
+      workspaceRoot: projectDir, sessionId: 'test-session', provider: 'z.ai', model: 'constructor', messages: [{ role: 'user', content: 'earlier' }], filesTouched: [],
+    });
+    const { ctx, messages } = makeCtx(projectDir);
+    await handleCommand('rewind', [cp.id], ctx);
+    expect(config.get('model')).toBe('constructor');
+    expect(messages.map(m => m.content).join('\n')).toContain('Model: `constructor`');
+    expect(messages.map(m => m.content).join('\n')).not.toContain('no longer offered');
   });
 
   // Offered again since agent turns go over the Responses API (2026-09-26).

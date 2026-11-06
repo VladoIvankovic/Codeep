@@ -25,6 +25,7 @@ import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { loadProjectRules, formatAgentResult, formatChatHistoryForAgent, buildPausedResult, classifyPermissionOutcome, AgentResult } from './agent';
 import { getApiKey, resolveBaseUrl } from '../config/index';
+import { recordTokenUsage } from './tokenTracker';
 
 // Cast mocked functions for convenience
 const mockExistsSync = existsSync as ReturnType<typeof vi.fn>;
@@ -455,13 +456,18 @@ vi.mock('../config/providers', () => ({
     id === 'anthropic' || id === 'openai'
       ? { id, dynamicModels: true, models: [], defaultProtocol: id === 'anthropic' ? 'anthropic' : 'openai', protocols: { openai: id === 'openai' ? {} : undefined, anthropic: id === 'anthropic' ? {} : undefined } }
       : undefined),
-  replacementModelFor: vi.fn(() => undefined),
   supportsNativeTools: vi.fn(() => true),
   getProviderBaseUrl: vi.fn(() => 'https://api.example.com'),
   getProviderAuthHeader: vi.fn(() => 'Bearer sk-test'),
   // The one-time Astra-over-Chat-Completions notice; none of these runs is one.
   chatCompletionsCannotCallTools: vi.fn(() => false),
   agentToolsNote: vi.fn(() => null),
+}));
+
+// recorded usage must not reach the ledger on disk
+vi.mock('./usageLedger', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./usageLedger')>()),
+  recordUsageInLedger: () => {},
 }));
 
 vi.mock('./history', () => ({
@@ -1037,5 +1043,59 @@ describe('the request target of a run', () => {
     // Nothing of the runtime's own provider is in it.
     expect(JSON.stringify(runtimes[0].target)).not.toContain('key-for-openai-0001');
     expect(JSON.stringify(runtimes[0].target)).not.toContain('openai.example.test');
+  });
+});
+
+// ─── The context warning of a run (step 3.3b, B1) ────────────────────────────
+
+describe('the context warning of a run', () => {
+  let root: string;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockAgentChat.mockReset();
+    root = mkdtempSync(join(tmpdir(), 'codeep-run-context-'));
+  });
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  /** Runs a bot pinned to `preference`; the model "answers" after using `promptTokens` of input. Returns what the run told the user. */
+  async function warnings(preference: string, promptTokens: number): Promise<string[]> {
+    const told: string[] = [];
+    mockAgentChat
+      .mockImplementationOnce(async () => {
+        const [provider, ...rest] = preference.split('/');
+        recordTokenUsage({ promptTokens, completionTokens: 10, totalTokens: promptTokens + 10 }, rest.join('/'), provider);
+        return { content: '', toolCalls: [{ tool: 'execute_command', parameters: { command: 'npm', args: ['test'] } }], usedNativeTools: true };
+      })
+      .mockResolvedValueOnce({ content: 'Done.', toolCalls: [], usedNativeTools: true });
+    await runAgent('run the tests', { root, name: 'p', type: 'node', structure: '' } as never, {
+      onExecuteCommand: vi.fn().mockResolvedValue({ stdout: 'ok', stderr: '', exitCode: 0 }),
+      onIteration: (_i: number, message: string) => { told.push(message); },
+      personalityOverride: {
+        name: 'pinned', displayName: 'Pinned', description: '', prompt: '', scope: 'project', structured: true, restrictTools: false,
+        tools: [], declaredTools: [], projectScope: 'all', modelPreference: preference,
+      } as never,
+      maxIterations: 5,
+    });
+    return told.filter((m) => m.includes('Context at'));
+  }
+
+  // The window is a fact of the PAIR the run talks to. The active provider of this file's config is openai, which does not
+  // sell Opus 5.5: sized by the active provider (or by one global table) the same 850,000 tokens would read as 664% of 128k.
+  it('is sized by the provider the run talks to: 85% of the 1000k window of Opus 5.5 on the bot\'s own provider', async () => {
+    expect(await warnings('anthropic/claude-opus-5-5', 850_000)).toEqual(['⚠ Context at 85% of 1000k window']);
+  });
+
+  it('warns at 95% with the stronger text, once per threshold', async () => {
+    expect(await warnings('anthropic/claude-opus-5-5', 960_000)).toEqual(['⚠ Context at 96% of 1000k window — agent may stop soon']);
+  });
+
+  it('is silent below 80% of the window', async () => {
+    expect(await warnings('anthropic/claude-opus-5-5', 700_000)).toEqual([]);
+  });
+
+  it('an id the provider does not list has the default window of 128k', async () => {
+    expect(await warnings('openai/claude-opus-5-5', 110_000)).toEqual(['⚠ Context at 86% of 128k window']);
   });
 });

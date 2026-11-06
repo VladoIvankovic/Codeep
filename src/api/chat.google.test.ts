@@ -34,7 +34,8 @@ vi.mock('../utils/agent', () => ({ loadProjectRules: vi.fn(() => '') }));
 vi.mock('../utils/openrouterPrefs', () => ({ readOpenRouterPreferences: vi.fn(() => null) }));
 
 import { chat } from './index';
-import { getSessionStats, getCostBreakdown, resetTokenTracking } from '../utils/tokenTracker';
+import { resetTokenTracking } from '../utils/tokenTracker';
+import { getSessionStats, getCostBreakdown } from '../utils/costReport';
 
 const originalFetch = global.fetch;
 

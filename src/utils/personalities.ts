@@ -40,7 +40,8 @@ import { basename, join } from 'path';
 import { homedir } from 'os';
 import { listProjectDir, readProjectFile } from './projectPaths.js';
 import { config } from '../config/index.js';
-import { getProvider, replacementModelFor } from '../config/providers.js';
+import { getProvider } from '../config/providers.js';
+import { replacementFor } from '../config/providerRegistry.js';
 import type { ToolCall } from './tools.js';
 
 export type PersonalityScope = 'builtin' | 'project' | 'global';
@@ -182,7 +183,7 @@ function exactModelPreference(preference: string | undefined): { providerId: str
   // names an id the picker no longer has, and the exact check below would make
   // the whole bot unavailable. Map it the way the startup migration and
   // applyProfile map a stored id.
-  return { providerId, model: replacementModelFor(providerId, model) ?? model };
+  return { providerId, model: replacementFor(providerId, model) ?? model };
 }
 
 /** Whether a structured bot's model field satisfies the portable v1 contract. */

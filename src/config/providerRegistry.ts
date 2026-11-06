@@ -1,8 +1,9 @@
 /**
  * Where the CLI gets its providers from (Codeep 4.0, phase 3, step 3.3a).
  *
- * Every caller that builds a request, prints `/thinking` or draws the status bar asks THIS module for the provider
- * and the resolved model, and then uses the pure functions of src/providers (limits, sampling, reasoning). Nothing
+ * Every caller that builds a request, prints `/thinking`, draws the status bar, sizes the context, prices a session or replaces a
+ * retired model id asks THIS module for the provider and the resolved model, and then uses the pure functions of src/providers
+ * (limits, sampling, reasoning, price) or one of the small answers at the end of this file. Nothing
  * outside this file knows where the providers come from. Today the source is the built-in set of 24 templates (the
  * 3.14.0 catalogue written as providers.json v1 documents, src/config/legacyTemplates/bundle.ts); steps 3.5 and 3.6
  * replace the source by the user's providers.json with `setProviderSource`, and no caller changes.
@@ -188,4 +189,32 @@ export function outputLimitFor(
     providerMax: resolution.provider.quirks.maxOutputTokens,
     model: resolution.model,
   });
+}
+
+// ---------------------------------------------------------------- what the CLI knows about a model (step 3.3b)
+
+/**
+ * The context window of the model under this provider, in tokens (SCHEMA 10 and 11; 128000 when nothing says otherwise).
+ * Resolution is per provider (SCHEMA 21 #1): the same id under two providers answers independently, and an id that
+ * only the vendor's other surfaces list gets the default, where 3.14.0 read one global table.
+ */
+export function contextWindowFor(providerId: string, modelId: string): number {
+  return resolveFor(providerId, modelId).model.contextWindow;
+}
+
+/**
+ * Whether the provider bills a flat subscription (or is free): its tokens are real, a per-token dollar figure would be
+ * invented. False for a provider the source does not know.
+ */
+export function isFlatFee(providerId: string): boolean {
+  return providerFor(providerId)?.flatFee === true;
+}
+
+/**
+ * The model a retired id was replaced by on this provider, or undefined. One step, never followed further (SCHEMA 8.2):
+ * a chain a -> b -> c replaces a by b. Decided by the RAW match of the id only (SCHEMA 9.2, 21 #9), so an id that
+ * reached its entry only through its canonical form (`GLM-5.2`) is not replaced, exactly like 3.14.0's exact lookup.
+ */
+export function replacementFor(providerId: string, modelId: string): string | undefined {
+  return resolveFor(providerId, modelId).model.replacedBy;
 }

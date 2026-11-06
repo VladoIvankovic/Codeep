@@ -3,7 +3,8 @@ import { existsSync, readdirSync, readFileSync, unlinkSync, statSync, renameSync
 import { join, dirname, relative, resolve, sep, isAbsolute } from 'path';
 import { randomUUID } from 'crypto';
 
-import { PROVIDERS, getProvider, getProviderBaseUrl, replacementModelFor, openAIWireApi, openAIWireSetting, type OpenAIWire } from './providers';
+import { PROVIDERS, getProvider, getProviderBaseUrl, openAIWireApi, openAIWireSetting, type OpenAIWire } from './providers';
+import { replacementFor } from './providerRegistry';
 import { logSession } from '../utils/logger';
 import { createSecureStorage, type SecureStorage } from '../utils/keychain';
 import { isSafeProjectDir, readProjectFile, writeFileNoFollow, writeProjectFile } from '../utils/projectPaths';
@@ -484,7 +485,7 @@ if (currentMigrationVersion < 1) {
 {
   const provider = config.get('provider');
   const model = config.get('model');
-  const replacement = replacementModelFor(provider, model);
+  const replacement = replacementFor(provider, model);
   if (replacement) config.set('model', replacement);
 }
 
@@ -1658,7 +1659,7 @@ export function applyProfile(profile: Profile): void {
   // A profile saved before a vendor retired a model would otherwise restore an
   // id the picker no longer offers. Normalize it exactly like the startup
   // migration does — dynamic OpenRouter/Ollama/custom ids are never rewritten.
-  config.set('model', replacementModelFor(profile.provider, profile.model) ?? profile.model);
+  config.set('model', replacementFor(profile.provider, profile.model) ?? profile.model);
   config.set('protocol', profile.protocol);
   config.set('temperature', profile.temperature);
   config.set('maxTokens', profile.maxTokens);

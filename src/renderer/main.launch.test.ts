@@ -632,6 +632,27 @@ describe('the welcome block', () => {
       }
     });
 
+    // The totals of the status bar are priced per provider (costReport.ts, step 3.3b): Opus 5.5 recorded under a provider that
+    // does not list it is not priced (3.14.0 priced it from one global table), and a flat-fee provider keeps its notional
+    // cost in `estimatedCost` but not in `billableCost`.
+    it('in the status bar: the cost of the session, priced under the provider each record names', async () => {
+      await launch('--yolo');
+      const { recordTokenUsage, createTokenScope, runWithTokenScope } = await import('../utils/tokenTracker');
+      type Stats = { requestCount: number; estimatedCost: number; billableCost: number; hasFlatFeeUsage: boolean };
+      const status = () => (ui.options?.getStatus as () => { tokenStats: Stats })().tokenStats;
+      const usage = (prompt: number, completion: number) => ({ promptTokens: prompt, completionTokens: completion, totalTokens: prompt + completion });
+      const stats = runWithTokenScope(createTokenScope(), () => {
+        recordTokenUsage(usage(50000, 2000), 'claude-opus-5-5', 'anthropic'); // $0.24
+        recordTokenUsage(usage(50000, 2000), 'claude-opus-5-5', 'z.ai-api'); // not listed there: no price
+        recordTokenUsage(usage(1_000_000, 0), 'glm-5.3', 'z.ai'); // a plan: $1.40 notional
+        return status();
+      });
+      expect(stats.requestCount).toBe(3);
+      expect(stats.estimatedCost).toBeCloseTo(0.24 + 1.4, 9);
+      expect(stats.billableCost).toBeCloseTo(0.24, 9);
+      expect(stats.hasFlatFeeUsage).toBe(true);
+    });
+
     it('shows the notice a corrected request leaves (selfCorrection -> notifyWarn), review 3.3a T-2', async () => {
       await launch('--yolo');
       const { bodyForRetry, newCorrectionRun, forgetLearned } = await import('../api/selfCorrection');
