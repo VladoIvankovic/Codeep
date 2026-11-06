@@ -18,6 +18,9 @@
  *   12-ollama-placeholder   SCHEMA 21 #12                 the picker model list of Ollama has no placeholder
  *   20q11-key-link          SCHEMA 20 Q11 (spec G4)       a link to get a key has no referral or tracking query (exactly z.ai and minimax)
  *   login-flag-absent       (representation)              `noApiKey` of a login item is false where it was absent
+ * Step 3.3e. Entries:
+ *   12-target-stand-in-key  SCHEMA 21 #12 (3.3e spec E4)  the snapshot of Ollama and of the custom endpoint carries no stand-in key (`ollama`) any more
+ *   3-target-no-entry-auth  (3.3e spec E3/H3)             the OpenAI-protocol snapshot of `anthropic`, which has no such entry, carries the auth mode of the entry it starts on
  */
 import type { CellDifference, Cells, ISpec, Kind } from './identity';
 
@@ -119,6 +122,20 @@ function acceptsLoginFlag(d: CellDifference): boolean {
   return at !== null && at[3] === 'noApiKey' && loginItemId(d) !== null && d.old === '<undefined>' && d.new === false;
 }
 
+/** The snapshot cells of a provider that needs no key: `apiKey` was the literal `ollama`, and is empty now. Nothing else of the case moves. */
+export function acceptsTargetStandInKey(d: CellDifference): boolean {
+  if (d.spec.kind !== 'target' || !['ollama', 'custom'].includes(d.spec.provider)) return false;
+  if (d.field !== 'apiKey' || d.old !== 'ollama' || d.new !== '') return false;
+  return d.oldCells.authHeader === d.newCells.authHeader && Object.keys(d.newCells).sort().join(',') === 'apiKey,authHeader';
+}
+
+/** `anthropic` (the only provider without an OpenAI-protocol entry): its snapshot's header style is the Anthropic one, not the Bearer default. */
+export function acceptsTargetNoEntryAuth(d: CellDifference): boolean {
+  if (d.spec.kind !== 'target' || d.spec.provider !== 'anthropic') return false;
+  if (d.field !== 'authHeader' || d.old !== 'Bearer' || d.new !== 'x-api-key') return false;
+  return d.oldCells.apiKey === d.newCells.apiKey && Object.keys(d.newCells).sort().join(',') === 'apiKey,authHeader';
+}
+
 export const ALLOWANCES: readonly Allowance[] = [
   {
     id: '15-prototype-providers',
@@ -153,6 +170,22 @@ export const ALLOWANCES: readonly Allowance[] = [
     mustHitKinds: ['login'],
     label: loginItemId,
     expectLabels: ['z.ai', 'minimax'],
+  },
+  {
+    id: '12-target-stand-in-key',
+    schema: '12 (3.3e, spec E4)',
+    reason: 'A provider that needs no key (Ollama, the custom endpoint) has no stand-in key: the snapshot of a request carries the stored key or nothing. 3.14.0 put the literal `ollama` there so that a Bearer header was valid',
+    accepts: (d) => acceptsTargetStandInKey(d),
+    mustHitProviders: ['ollama', 'custom'],
+    mustHitKinds: ['target'],
+  },
+  {
+    id: '3-target-no-entry-auth',
+    schema: '3.3e spec E3/H3',
+    reason: 'The Anthropic provider has no OpenAI-protocol entry; the snapshot of such a target carries the auth mode of the entry the provider starts on (x-api-key) where 3.14.0 defaulted to Bearer. No request is ever built from it (the address is missing); it only decides whether a key is needed, as before',
+    accepts: (d) => acceptsTargetNoEntryAuth(d),
+    mustHitProviders: ['anthropic'],
+    mustHitKinds: ['target'],
   },
   {
     id: 'login-flag-absent',

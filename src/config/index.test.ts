@@ -5,6 +5,7 @@ import { tmpdir } from 'os';
 import {
   agentOpenAIWire,
   applyProfile,
+  resolveBaseUrl,
   config,
   getConfiguredProviders,
   getCurrentProvider,
@@ -17,7 +18,7 @@ import {
   type Profile,
   describeUnsendableKey,
 } from './index';
-import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from './providerRegistry';
+import { BUILT_IN_SOURCE, listProviders, offeredStoredProtocols, resetProviderSource, setProviderSource } from './providerRegistry';
 import type { ProviderSource } from './providerRegistry';
 import type { ProviderConfig } from '../providers';
 import { legacyCatalogueForGolden } from './providers';
@@ -587,9 +588,108 @@ describe('agentOpenAIWire: the endpoint an agent turn goes to, decided by the re
     const base = BUILT_IN_SOURCE.get('openai') as ProviderConfig;
     const gw = { ...base, id: 'gw-x', protocols: [{ protocol: 'openai-chat', baseUrl: 'https://gw.example.test/v1' }, { protocol: 'openai-responses', baseUrl: 'https://gw.example.test/v1' }] } as unknown as ProviderConfig;
     setProviderSource({ ids: () => ['gw-x'], get: (id) => (id === 'gw-x' ? gw : null) });
-    // resolveBaseUrl asks the old catalogue for the address (3.3e), which has no gw-x: no official address matches, so chat; forcing takes Responses
-    expect(agentOpenAIWire('gw-x', 'gpt-6-sol')).toBe('chat');
-    config.set('openaiWireApi', 'responses');
+    // resolveBaseUrl asks the registry for the address since 3.3e: for gw-x it is the address of its own chat entry, which IS the official one for it, so the
+    // Responses upgrade of a model that supports it applies (3.3d, while the address still came from the old catalogue, this said `chat`)
     expect(agentOpenAIWire('gw-x', 'gpt-6-sol')).toBe('responses');
+    config.set('openaiWireApi', 'chat');
+    expect(agentOpenAIWire('gw-x', 'gpt-6-sol')).toBe('chat');
+  });
+});
+
+// ─── Step 3.3e: the default address is the registry's, the user's overrides are untouched ───────────────────────────────
+
+describe('resolveBaseUrl: the address of the entry, with the overrides of 3.14.0 on top (step 3.3e, E3)', () => {
+  const SAVED = ['ollamaUrl', 'customBaseUrl'] as const;
+  const saved: Record<string, unknown> = {};
+  let savedEnv: string | undefined;
+  beforeEach(() => {
+    for (const k of SAVED) saved[k] = config.get(k);
+    savedEnv = process.env.OPENAI_BASE_URL;
+    delete process.env.OPENAI_BASE_URL;
+  });
+  afterEach(() => {
+    resetProviderSource();
+    for (const k of SAVED) config.set(k, saved[k] as never);
+    if (savedEnv === undefined) delete process.env.OPENAI_BASE_URL;
+    else process.env.OPENAI_BASE_URL = savedEnv;
+  });
+  const legacy = legacyCatalogueForGolden();
+
+  it('is the address of the entry for all 24 providers on both stored protocols (what getProviderBaseUrl said), where no override applies', () => {
+    for (const id of Object.keys(legacy.providers)) {
+      for (const protocol of ['openai', 'anthropic'] as const) {
+        const expected = legacy.providers[id].protocols[protocol]?.baseUrl || null;
+        if (id === 'ollama' || id === 'custom' || id === 'openai') continue; // the three overrides are below
+        expect(resolveBaseUrl(id, protocol), `${id} ${protocol}`).toBe(expected);
+      }
+    }
+  });
+
+  it('Ollama: ollamaUrl + /v1 with its trailing slashes removed, the default when empty; the Anthropic protocol is not Ollama\'s', () => {
+    config.set('ollamaUrl', 'http://h:1/');
+    expect(resolveBaseUrl('ollama', 'openai')).toBe('http://h:1/v1');
+    config.set('ollamaUrl', 'http://h:1/v1');
+    expect(resolveBaseUrl('ollama', 'openai')).toBe('http://h:1/v1/v1');
+    config.set('ollamaUrl', '');
+    expect(resolveBaseUrl('ollama', 'openai')).toBe('http://localhost:11434/v1');
+    expect(resolveBaseUrl('ollama', 'anthropic')).toBeNull();
+  });
+
+  it('custom: customBaseUrl trimmed without trailing slashes, the entry\'s address when blank', () => {
+    config.set('customBaseUrl', 'http://h:1/v1/');
+    expect(resolveBaseUrl('custom', 'openai')).toBe('http://h:1/v1');
+    config.set('customBaseUrl', '   ');
+    expect(resolveBaseUrl('custom', 'openai')).toBe(legacy.providers.custom.protocols.openai?.baseUrl);
+    config.set('customBaseUrl', '');
+    expect(resolveBaseUrl('custom', 'openai')).toBe('http://localhost:8000/v1');
+    expect(resolveBaseUrl('custom', 'anthropic')).toBeNull();
+  });
+
+  it('openai: OPENAI_BASE_URL trimmed without trailing slashes, the entry\'s address when empty or blank; no other provider takes it; the Anthropic protocol never does', () => {
+    process.env.OPENAI_BASE_URL = ' http://p/v1// ';
+    expect(resolveBaseUrl('openai', 'openai')).toBe('http://p/v1');
+    for (const id of ['z.ai', 'anthropic', 'openrouter', 'ollama', 'custom']) expect(resolveBaseUrl(id, 'openai')).not.toBe('http://p/v1');
+    expect(resolveBaseUrl('anthropic', 'anthropic')).toBe('https://api.anthropic.com');
+    expect(resolveBaseUrl('openai', 'anthropic')).toBeNull();
+    for (const empty of ['', '   ']) {
+      process.env.OPENAI_BASE_URL = empty;
+      expect(resolveBaseUrl('openai', 'openai')).toBe('https://api.openai.com/v1');
+    }
+  });
+
+  it('is null for an unknown provider, for a protocol that is not a stored protocol, and for a name from Object.prototype, which 3.x threw on (SCHEMA 21 #15)', () => {
+    for (const id of ['no-such-provider', '', ' ', 'Z.AI', 'constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) {
+      expect(resolveBaseUrl(id, 'openai'), id).toBeNull();
+      expect(resolveBaseUrl(id, 'anthropic'), id).toBeNull();
+    }
+    expect(resolveBaseUrl('z.ai', 'garbage' as never)).toBeNull();
+    expect(resolveBaseUrl('z.ai', undefined as never)).toBeNull();
+    expect(resolveBaseUrl('z.ai', 'constructor' as never)).toBeNull();
+  });
+
+  it('takes the default from the REGISTRY: a provider only the registry knows has its own address; a protocol it does not offer has none', () => {
+    const base = BUILT_IN_SOURCE.get('anthropic') as ProviderConfig;
+    const only = { ...base, id: 'gw-y', protocols: [{ protocol: 'openai-chat', baseUrl: 'https://gw-y.example.test/v1' }] } as unknown as ProviderConfig;
+    setProviderSource({ ids: () => ['gw-y'], get: (id) => (id === 'gw-y' ? only : null) });
+    expect(resolveBaseUrl('gw-y', 'openai')).toBe('https://gw-y.example.test/v1');
+    expect(resolveBaseUrl('gw-y', 'anthropic')).toBeNull();
+    expect(resolveBaseUrl('z.ai', 'openai')).toBeNull(); // not in this source
+  });
+});
+
+describe('setProvider answers true for every provider the CLI lists (step 3.3e, E12)', () => {
+  // The three callers that used to ignore the answer (the first-run screen, /logout, the provider chosen after an account sync) cannot be wrong
+  // about a built-in provider. If this ever fails, a provider is LISTED that setProvider refuses, and step 3.5 (provider files) must decide how
+  // the picker shows it before it adds one.
+  const saved = { provider: config.get('provider'), model: config.get('model'), protocol: config.get('protocol') };
+  afterEach(() => { for (const [k, v] of Object.entries(saved)) config.set(k as never, v as never); });
+
+  it('every id of listProviders() is selectable and offers a stored protocol', () => {
+    const listed = listProviders();
+    expect(listed.length).toBe(24);
+    for (const { id } of listed) {
+      expect(offeredStoredProtocols(id).length, id).toBeGreaterThan(0);
+      expect(setProvider(id), id).toBe(true);
+    }
   });
 });

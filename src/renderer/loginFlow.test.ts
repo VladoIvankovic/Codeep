@@ -13,7 +13,18 @@ import { resetPalette, setPalette } from './palette';
 
 const TEAL = '38;2;0;128;128';
 
-function startFlow(save: (key: string) => Promise<void> = async () => {}, hint?: string) {
+type TestProvider = { id: string; name: string; description: string; noApiKey?: boolean };
+const DEFAULT_PROVIDERS: TestProvider[] = [
+  { id: 'alpha', name: 'Alpha', description: 'The first provider' },
+  { id: 'beta', name: 'Beta', description: 'The second provider' },
+];
+
+function startFlow(
+  save: (key: string) => Promise<void> = async () => {},
+  hint?: string,
+  select: (id: string) => boolean = () => true,
+  providers: TestProvider[] = DEFAULT_PROVIDERS,
+) {
   const writes: string[] = [];
   vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => { writes.push(String(chunk)); return true; });
   const screen = new Screen();
@@ -21,12 +32,10 @@ function startFlow(save: (key: string) => Promise<void> = async () => {}, hint?:
   vi.spyOn(input, 'start').mockImplementation(() => {});
   vi.spyOn(input, 'stop').mockImplementation(() => {});
   const setApiKey = vi.fn(save);
+  const setProvider = vi.fn(select);
   const result = runLoginFlow({
-    providers: [
-      { id: 'alpha', name: 'Alpha', description: 'The first provider' },
-      { id: 'beta', name: 'Beta', description: 'The second provider' },
-    ],
-    setProvider: vi.fn(),
+    providers,
+    setProvider,
     setApiKey,
     hint,
     screen,
@@ -34,7 +43,7 @@ function startFlow(save: (key: string) => Promise<void> = async () => {}, hint?:
   });
   const frame = () => writes.join('');
   const fresh = () => { writes.length = 0; };
-  return { result, input, frame, fresh, setApiKey };
+  return { result, input, frame, fresh, setApiKey, setProvider };
 }
 
 afterEach(() => {
@@ -208,5 +217,68 @@ describe('after a key is refused', () => {
 
     input.feed('test-key-1234567890\r');
     await expect(result).resolves.toBe('test-key-1234567890');
+  });
+});
+
+// Step 3.3e (F2, E12): setProvider says whether the provider could be selected
+describe('a provider the CLI cannot select', () => {
+  it('leaves the screen on the provider choice: nothing is selected, no key is asked for, no key is saved', async () => {
+    let selectable = false;
+    const { result, input, frame, fresh, setApiKey, setProvider } = startFlow(undefined, undefined, () => selectable);
+    fresh();
+    input.feed('\r');
+    expect(setProvider).toHaveBeenCalledTimes(1);
+    expect(setProvider).toHaveBeenLastCalledWith('alpha');
+    expect(frame()).not.toContain('API'); // still no API key screen
+    input.feed('test-key-1234567890\r'); // typed on the picker: not a key
+    expect(setApiKey).not.toHaveBeenCalled();
+    // the same screen goes on once the provider can be selected: down to Beta, Enter
+    selectable = true;
+    input.feed('\x1b[B');
+    input.feed('\r');
+    expect(setProvider).toHaveBeenLastCalledWith('beta');
+    expect(frame()).toContain('API');
+    input.feed('test-key-1234567890\r');
+    await expect(result).resolves.toBe('test-key-1234567890');
+    expect(setApiKey).toHaveBeenCalledTimes(1);
+  });
+
+  it('a provider that can be selected goes on to the key screen as before', async () => {
+    const { result, input, frame, setProvider } = startFlow();
+    input.feed('\r');
+    expect(setProvider).toHaveBeenCalledWith('alpha');
+    expect(frame()).toContain('API');
+    input.feed('\x03');
+    await expect(result).resolves.toBeNull();
+  });
+});
+
+// Step 3.3e (review D-1): a provider that needs no key (Ollama, a custom endpoint) skips the key screen and the flow still ends with a
+// NON-null result: the caller treats null as "setup cancelled". Until now only a static scan pinned it; this runs the picker.
+describe('a provider that needs no key', () => {
+  it('skips the key screen, saves no key, and ends setup with a value (null would mean the user cancelled)', async () => {
+    const { result, input, frame, setApiKey, setProvider } = startFlow(undefined, undefined, undefined, [
+      { id: 'local', name: 'Local', description: 'Runs on this machine', noApiKey: true },
+      ...DEFAULT_PROVIDERS,
+    ]);
+    input.feed('\r');
+    expect(setProvider).toHaveBeenCalledWith('local');
+    expect(frame()).not.toContain('API key');
+    const value = await result;
+    expect(value).not.toBeNull();
+    expect(typeof value).toBe('string');
+    expect(setApiKey).not.toHaveBeenCalled();
+  });
+
+  it('a provider that needs a key still asks for it (the control of the test above)', async () => {
+    const { result, input, setApiKey } = startFlow(undefined, undefined, undefined, [
+      { id: 'local', name: 'Local', description: 'Runs on this machine', noApiKey: true },
+      ...DEFAULT_PROVIDERS,
+    ]);
+    input.feed('\x1b[B'); // down to Alpha
+    input.feed('\r');
+    input.feed('test-key-1234567890\r');
+    await expect(result).resolves.toBe('test-key-1234567890');
+    expect(setApiKey).toHaveBeenCalledTimes(1);
   });
 });

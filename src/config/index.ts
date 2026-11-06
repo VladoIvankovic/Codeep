@@ -3,7 +3,8 @@ import { existsSync, readdirSync, readFileSync, unlinkSync, statSync, renameSync
 import { join, dirname, relative, resolve, sep, isAbsolute } from 'path';
 import { randomUUID } from 'crypto';
 
-import { PROVIDERS, getProvider, getProviderBaseUrl } from './providers';
+import { PROVIDERS, getProvider } from './providers';
+import { defaultBaseUrlFor } from './providerRequest';
 import { defaultStoredProtocol, providerIds, providerInfo, replacementFor } from './providerRegistry';
 import { openAIWireSetting, type OpenAIWire } from './openaiWire';
 import { selectAgentWire } from './providerWire';
@@ -1015,11 +1016,14 @@ export async function fetchOpenAiCompatibleModels(baseUrl: string, apiKey?: stri
  *   - ollama  → configured `ollamaUrl` + /v1
  *   - custom  → configured `customBaseUrl` (full base, e.g. http://host:8000/v1)
  *   - openai  → the OPENAI_BASE_URL env var, if set (OpenAI-SDK convention)
- * Falls back to the provider's hardcoded base URL. Only the `openai`
- * protocol takes overrides; the anthropic protocol uses the static table.
+ * Falls back to the address of the provider's entry for the stored protocol
+ * (the registry, src/config/providerRequest.ts; null for a provider it does not
+ * know, a protocol the provider does not offer, and a name like `constructor`).
+ * Only the `openai` protocol takes overrides; the anthropic protocol takes the
+ * entry's address as it is.
  */
 export function resolveBaseUrl(providerId: string, protocol: 'openai' | 'anthropic'): string | null {
-  const fallback = getProviderBaseUrl(providerId, protocol);
+  const fallback = defaultBaseUrlFor(providerId, protocol);
   if (protocol !== 'openai') return fallback;
   if (providerId === 'ollama') {
     const u = (config.get('ollamaUrl') || 'http://localhost:11434').replace(/\/+$/, '');

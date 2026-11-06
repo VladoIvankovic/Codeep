@@ -4,8 +4,8 @@ import { Message, config, resolveBaseUrl, describeUnsendableKey } from '../confi
 import { withRetry, isNetworkError } from '../utils/retry';
 import { checkApiRateLimit } from '../utils/ratelimit';
 import { ProjectContext } from '../utils/project';
-import { getProvider, getProviderBaseUrl, getProviderAuthHeader } from '../config/providers';
-import { defaultStoredProtocol, outputLimitFor, protocolIdOf, providerFor, resolveFor } from '../config/providerRegistry';
+import { defaultStoredProtocol, outputLimitFor, protocolIdOf, providerFor, providerInfo, resolveFor } from '../config/providerRegistry';
+import { keyRequired, requestHeadersFor } from '../config/providerRequest';
 import { reasoningFields, requestTimeoutMs } from '../providers/index';
 import type { TierRequest } from '../providers/index';
 import { logApiRequest, logApiResponse } from '../utils/logger';
@@ -13,7 +13,8 @@ import { loadProjectIntelligence, generateContextFromIntelligence, ProjectIntell
 import { loadProjectRules } from '../utils/agent';
 import { recordTokenUsage, extractOpenAIUsage, extractAnthropicUsage } from '../utils/tokenTracker';
 import { anthropicText, anthropicRefusalNotice } from './anthropicContent';
-import { snapshotRequestTarget, ollamaNativeBase, type RequestTarget } from './requestTarget';
+import { assertAuthHeaderSent, keyNotConfigured, snapshotRequestTarget, ollamaNativeBase, requestHeaders, type RequestTarget } from './requestTarget';
+import { ApiError } from './apiError';
 import { bodyForRetry, learnedOmissions, newCorrectionRun, type CorrectionRun } from './selfCorrection';
 
 /**
@@ -130,12 +131,8 @@ interface AnthropicResponse {
   };
 }
 
-export class ApiError extends Error {
-  constructor(message: string, public readonly status: number) {
-    super(message);
-    this.name = 'ApiError';
-  }
-}
+// Its own file (apiError.ts) so that requestTarget.ts can throw it; every importer keeps this path.
+export { ApiError };
 
 export class TimeoutError extends Error {
   constructor(message: string) {
@@ -180,7 +177,7 @@ function parseApiError(status: number, body: string): string {
 }
 
 /**
- * Put the key in the right header, refusing early if it cannot be sent.
+ * Refuse early a key that cannot be sent.
  *
  * `fetch` throws "Cannot convert argument to a ByteString because the character
  * at index N…" for a header value outside Latin-1, counting from the start of
@@ -188,20 +185,15 @@ function parseApiError(status: number, body: string): string {
  * would look, and the message never mentions the key at all. Worse, the caller
  * treats it as a transient API error and retries twice more, which cannot
  * possibly help.
+ *
+ * The header itself is not built here any more: the snapshot of the request carries
+ * the headers (src/api/requestTarget.ts, built once by buildRequestHeaders), and
+ * `requestHeaders(target)` hands them over.
  */
-function applyAuthHeader(
-  headers: Record<string, string>,
-  apiKey: string,
-  authHeader: string,
-): void {
+function refuseUnsendableKey(apiKey: string): void {
   const problem = describeUnsendableKey(apiKey);
   if (problem) {
     throw new ApiError(`This API key cannot be used: ${problem}. Re-copy it and run /login to set it again.`, 400);
-  }
-  if (authHeader === 'Bearer') {
-    headers['Authorization'] = `Bearer ${apiKey}`;
-  } else {
-    headers['x-api-key'] = apiKey;
   }
 }
 
@@ -237,14 +229,15 @@ export async function chat(
 
   // resolveBaseUrl applies the user's overrides (Ollama's ollamaUrl, Custom's
   // customBaseUrl, OPENAI_BASE_URL) on the OpenAI protocol; the Anthropic
-  // protocol uses the provider table.
-  const baseUrl = protocol === 'anthropic'
-    ? getProviderBaseUrl(providerId, 'anthropic')
-    : resolveBaseUrl(providerId, 'openai');
-  const target = snapshotRequestTarget(providerId, protocol === 'anthropic' ? 'anthropic' : 'openai', baseUrl ?? '');
+  // protocol takes the address of the provider's entry. Anything that is not
+  // `anthropic` is the OpenAI protocol (a stray value in the settings).
+  const stored = protocol === 'anthropic' ? 'anthropic' : 'openai';
+  const baseUrl = resolveBaseUrl(providerId, stored);
+  const target = snapshotRequestTarget(providerId, stored, baseUrl ?? '');
 
-  if (!target.apiKey) {
-    throw new Error('API key not configured');
+  // A key is needed only where the entry asks for one (Ollama and a custom endpoint send none: SCHEMA 21 #12)
+  if (keyRequired(target.auth) && !target.apiKey) {
+    throw keyNotConfigured();
   }
   if (!baseUrl) {
     throw new Error(`Provider ${providerId} does not support ${protocol === 'anthropic' ? 'Anthropic' : 'OpenAI'} protocol`);
@@ -460,7 +453,7 @@ async function chatOpenAI(
   // when chat() began (resolveBaseUrl applied the user's overrides there:
   // Ollama, Custom, OPENAI_BASE_URL) — nothing here asks the configuration
   // which provider is active now.
-  const { providerId, baseUrl, authHeader, apiKey } = target;
+  const { providerId, baseUrl, apiKey } = target;
   // What the provider's entry and the model's rules say (src/config/providerRegistry.ts): sampling, floor, timeout,
   // token field name, thinking field. One resolution per request.
   const resolution = resolveFor(providerId, model);
@@ -479,6 +472,12 @@ async function chatOpenAI(
   // A 400 once told this (provider, origin, model) it does not take a temperature: leave it out from the start.
   const omitTemperature = !resolved.supports.temperature || learnedOmissions(providerId, baseUrl, model).has('temperature');
 
+  // The headers are the snapshot's: the auth header, and whatever the entry adds (OpenRouter's attribution headers are the entry's, not
+  // a behaviour of the provider kind: SCHEMA 6). A key that cannot be sent is refused here, before any request AND before the request
+  // timer and the abort listener exist: a refusal after them leaves both armed (3.3e review A-2).
+  refuseUnsendableKey(apiKey);
+  const headers = requestHeaders(target);
+
   // Create abort controller with timeout flag to distinguish from user cancel
   const controller = new AbortController();
   let timedOut = false;
@@ -490,20 +489,6 @@ async function chatOpenAI(
   const onExternalAbort = () => controller.abort();
   if (abortSignal) {
     abortSignal.addEventListener('abort', onExternalAbort, { once: true });
-  }
-
-  // Build headers based on auth type
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  applyAuthHeader(headers, apiKey, authHeader);
-  // OpenRouter: branding headers + opt in to `usage.cost` so the
-  // chat path reports authoritative per-call cost just like agentChat
-  // does. Kept identical to the agentChat block so the two paths stay
-  // in lockstep.
-  if (providerId === 'openrouter') {
-    headers['HTTP-Referer'] = 'https://codeep.dev';
-    headers['X-Title'] = 'Codeep';
   }
 
   // Lazy-loaded preferences object — only attached for openrouter so we
@@ -802,7 +787,7 @@ async function chatAnthropic(
   correction: CorrectionRun = newCorrectionRun(),
 ): Promise<string> {
   // From the snapshot taken when chat() began (see chatOpenAI).
-  const { providerId, baseUrl, authHeader, apiKey } = target;
+  const { providerId, baseUrl, apiKey } = target;
   
   // Use native system parameter for Anthropic, fake turns for other providers
   const useNativeSystem = providerId === 'anthropic';
@@ -826,6 +811,11 @@ async function chatAnthropic(
   // thinking spends the same limit as the answer.
   const maxTokens = outputLimitFor(resolution, { requested: config.get('maxTokens'), protocol: 'anthropic', tier });
 
+  // The snapshot's headers: x-api-key (or the bearer of an entry that says so) and anthropic-version (see chatOpenAI). Refused here, before
+  // the request timer and the abort listener exist (3.3e review A-2).
+  refuseUnsendableKey(apiKey);
+  const headers = requestHeaders(target);
+
   // Create abort controller with timeout flag to distinguish from user cancel
   const controller = new AbortController();
   let timedOut = false;
@@ -838,13 +828,6 @@ async function chatAnthropic(
   if (abortSignal) {
     abortSignal.addEventListener('abort', onExternalAbort, { once: true });
   }
-
-  // Build headers based on auth type
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'anthropic-version': '2023-06-01',
-  };
-  applyAuthHeader(headers, apiKey, authHeader);
 
   try {
     // Anthropic prompt caching: wrap system as an array with a
@@ -1016,34 +999,38 @@ async function handleAnthropicStream(
   return stripThinkTags(chunks.join(''));
 }
 
+/**
+ * Check a CANDIDATE key against the provider's own endpoint with one tiny request (E8). The key is the argument, never the stored one: the
+ * headers are built from it through `requestHeadersFor` (the same builder every request uses), and the snapshot of a request (which looks up
+ * the stored key) is not used. Everything else comes from the registry: the protocol the provider starts on, its address (with the user's
+ * overrides, `resolveBaseUrl`), the default model, the token field name.
+ */
 export async function validateApiKey(apiKey: string, providerId?: string): Promise<{ valid: boolean; error?: string }> {
   const provider = providerId || config.get('provider');
-  const providerConfig = getProvider(provider);
-  // The protocol the request goes over is the one the provider starts on (the registry, step 3.3d); a provider that offers none the
-  // CLI can store (and a name like `constructor`, which is no provider) is unknown here. The address, the auth header and the model
-  // still come from the old entry together (step 3.3e).
+  const info = providerInfo(provider);
+  // The protocol the request goes over is the one the provider starts on; a provider that offers none the CLI can store (and a name like
+  // `constructor`, which is no provider) is unknown here.
   const protocol = defaultStoredProtocol(provider);
 
-  if (!providerConfig || !protocol) {
+  if (!info || !protocol) {
     return { valid: false, error: `Unknown provider: ${provider}` };
   }
 
   const baseUrl = resolveBaseUrl(provider, protocol);
-  const authHeader = getProviderAuthHeader(provider, protocol);
-  const model = providerConfig.defaultModel;
+  const model = info.defaultModel;
 
   if (!baseUrl) {
     return { valid: false, error: `No endpoint configured for ${provider}` };
   }
 
-  // Build headers
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  applyAuthHeader(headers, apiKey, authHeader);
-  if (protocol === 'anthropic') {
-    headers['anthropic-version'] = '2023-06-01';
+  // Build headers: the key the caller wants checked, refused early if it cannot be sent
+  refuseUnsendableKey(apiKey);
+  const signed = requestHeadersFor(provider, protocol, apiKey);
+  if (keyRequired(signed.auth) && apiKey === '') {
+    return { valid: false, error: 'API key not configured' };
   }
+  assertAuthHeaderSent(signed);
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...signed.headers };
 
   // Build request based on protocol
   const endpoint = protocol === 'openai' ? '/chat/completions' : '/v1/messages';

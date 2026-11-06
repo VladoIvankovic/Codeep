@@ -402,7 +402,7 @@ export async function runCase(spec: ISpec): Promise<Cells> {
       reset({ provider }, {});
       keyState.on = true; // no key anywhere: the sentinel a keyless provider gets shows
       const target = attempt(() => snapshotRequestTarget(provider, 'openai', 'https://x.example.test/v1'));
-      return typeof target === 'string' ? { ret: target } : { apiKey: norm(target.apiKey), authHeader: norm(target.authHeader) };
+      return typeof target === 'string' ? { ret: target } : { apiKey: norm(target.apiKey), authHeader: norm(target.auth === 'x-api-key' ? 'x-api-key' : 'Bearer') };
     }
     case 'cost': {
       const row = { provider: 'anthropic', model: 'm', promptTokens: 1000, completionTokens: 100, estimatedCost: 0.01 };

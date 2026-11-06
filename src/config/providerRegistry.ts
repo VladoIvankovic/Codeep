@@ -329,7 +329,7 @@ export interface ProviderModelInfo {
 
 /**
  * What the CLI shows and decides about a provider as such: the view the callers used to take from the old `ProviderConfig`.
- * Everything here is a plain answer of the template (SCHEMA 2); nothing about the address or the key (3.3e, 3.4); the wire is src/config/providerWire.ts.
+ * Everything here is a plain answer of the template (SCHEMA 2); the address and the headers of a request are src/config/providerRequest.ts (3.3e), the key is step 3.4, the wire is src/config/providerWire.ts.
  */
 export interface ProviderInfo {
   readonly id: string;

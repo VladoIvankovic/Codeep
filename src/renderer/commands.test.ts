@@ -1177,21 +1177,23 @@ describe('/rewind to a checkpoint on a model that is no longer offered', () => {
       .toContain("Model: `gpt-5.6-sol` (the checkpoint's `gpt-5.5` is no longer offered)");
   });
 
-  // The lookup runs on the provider active AFTER the switch, and a checkpoint of a provider that no longer exists leaves the
-  // active one in place: the replacement is then looked up on that one.
-  it('looks the replacement up on the provider the checkpoint switches to, or on the one still active when the switch fails', async () => {
+  // The lookup runs on the provider active AFTER the switch. A checkpoint of a provider that no longer exists leaves the active one in place AND
+  // its model alone (step 3.3e, E13): the checkpoint's model belongs to the provider that could not be selected. (Until 3.3e the model was written
+  // onto the provider that stayed, after a replacement lookup on it: this test pinned that, and is the one old test that changed on purpose.)
+  it('looks the replacement up on the provider the checkpoint switches to; when the switch fails the active model stays', async () => {
     const same = createCheckpoint({
       workspaceRoot: projectDir, sessionId: 'test-session', provider: 'anthropic', model: 'gpt-5.5', messages: [{ role: 'user', content: 'earlier' }], filesTouched: [],
     });
     await handleCommand('rewind', [same.id], makeCtx(projectDir).ctx);
     expect(config.get('model')).toBe('gpt-5.5'); // anthropic has no such mapping
     config.set('provider', 'z.ai');
+    config.set('model', 'glm-5.3');
     const gone = createCheckpoint({
       workspaceRoot: projectDir, sessionId: 'test-session', provider: 'no-such-provider', model: 'glm-5.2', messages: [{ role: 'user', content: 'earlier' }], filesTouched: [],
     });
     await handleCommand('rewind', [gone.id], makeCtx(projectDir).ctx);
     expect(config.get('provider')).toBe('z.ai');
-    expect(config.get('model')).toBe('glm-5.3');
+    expect(config.get('model')).toBe('glm-5.3'); // not 'glm-5.2' and not a replacement of it
   });
 
   // SCHEMA 21 #15: 3.x looked the id up in a plain object, so a model named like a member of Object.prototype "was replaced"
@@ -1879,20 +1881,77 @@ describe('/protocol, /thinking, /login and /rewind ask the registry for the prot
     });
   });
 
+  describe('/logout: moving on to another provider never claims a provider the CLI cannot select (E12)', () => {
+    const respOnly = (): ProviderConfig => providerOnly('resp-only', [{ protocol: 'openai-responses', baseUrl: 'https://x.example.test/v1' }]);
+    afterEach(async () => { for (const id of ['cur-x', 'resp-only', 'ok-x']) await clearApiKey(id); });
+    const logoutOf = async (current: string, pick: string) => {
+      config.set('provider', current);
+      const run = makeCtx(projectDir);
+      let answered: Promise<void> | undefined;
+      (run.ctx.app as unknown as { showLogoutPicker: unknown }).showLogoutPicker = vi.fn((_p: unknown, onPick: (id: string) => Promise<void>) => { answered = onPick(pick); });
+      await handleCommand('logout', [], run.ctx);
+      await answered;
+      return run.notices;
+    };
+
+    it('skips a remaining provider setProvider refuses and switches to the next one, announcing only that one', async () => {
+      setProviderSource(sourceWith([providerOnly('cur-x', [chatEntry]), respOnly(), providerOnly('ok-x', [chatEntry])]));
+      for (const id of ['cur-x', 'resp-only', 'ok-x']) await setApiKey('sk-0123456789-test', id);
+      const notices = await logoutOf('cur-x', 'cur-x');
+      expect(config.get('provider')).toBe('ok-x');
+      expect(notices).toContain('Switched to Name of ok-x');
+      expect(notices.some((n) => n.includes('resp-only'))).toBe(false);
+    });
+
+    it('says nothing about a switch when no remaining provider can be selected, and does not claim "No providers configured" either', async () => {
+      setProviderSource(sourceWith([providerOnly('cur-x', [chatEntry]), respOnly()]));
+      for (const id of ['cur-x', 'resp-only']) await setApiKey('sk-0123456789-test', id);
+      const notices = await logoutOf('cur-x', 'cur-x');
+      expect(config.get('provider')).toBe('cur-x');
+      expect(notices.some((n) => n.startsWith('Switched to'))).toBe(false);
+      expect(notices.some((n) => n.startsWith('No providers configured'))).toBe(false);
+      expect(notices.some((n) => n.startsWith('Logged out from'))).toBe(true);
+    });
+
+    it('with a provider the CLI can select first, switches to it as before', async () => {
+      setProviderSource(sourceWith([providerOnly('cur-x', [chatEntry]), providerOnly('ok-x', [chatEntry]), respOnly()]));
+      for (const id of ['cur-x', 'resp-only', 'ok-x']) await setApiKey('sk-0123456789-test', id);
+      const notices = await logoutOf('cur-x', 'cur-x');
+      expect(config.get('provider')).toBe('ok-x');
+      expect(notices).toContain('Switched to Name of ok-x');
+    });
+  });
+
   describe('/rewind: a checkpoint whose provider cannot be selected says so', () => {
     const checkpoint = (provider: string, model: string) => createCheckpoint({
       workspaceRoot: projectDir, sessionId: 'test-session', provider, model, messages: [{ role: 'user', content: 'earlier' }], filesTouched: [],
     });
 
-    it('names the provider that stays, and still restores the messages and the model on it, as before', async () => {
+    it('names the provider that stays, restores the messages, and does NOT write the checkpoint\'s model onto it (E13): the message names the active provider and model', async () => {
       config.set('provider', 'z.ai');
       config.set('model', 'glm-5.3');
-      const gone = checkpoint('retired-provider', 'glm-5.2');
-      const { ctx, notices } = makeCtx(projectDir);
+      const gone = checkpoint('retired-provider', 'kimi-k3');
+      const { ctx, notices, messages } = makeCtx(projectDir);
       await handleCommand('rewind', [gone.id], ctx);
       expect(notices).toEqual(["The checkpoint's provider `retired-provider` cannot be selected; staying on Z.AI (ZhipuAI)."]);
       expect(config.get('provider')).toBe('z.ai');
       expect(config.get('model')).toBe('glm-5.3');
+      const text = messages.map((m) => m.content).join('\n');
+      expect(text).toContain('Restored 1 message');
+      expect(text).toContain('Provider: `z.ai` · Model: `glm-5.3`');
+      expect(text).not.toContain('retired-provider');
+      expect(text).not.toContain('kimi-k3');
+      expect(text).not.toContain('no longer offered');
+    });
+
+    it('a model the checkpoint\'s provider retired is still replaced when the provider CAN be selected', async () => {
+      config.set('provider', 'anthropic');
+      const cp = checkpoint('openai', 'gpt-5.5');
+      const { ctx, messages } = makeCtx(projectDir);
+      await handleCommand('rewind', [cp.id], ctx);
+      expect(config.get('provider')).toBe('openai');
+      expect(config.get('model')).toBe('gpt-5.6-sol');
+      expect(messages.map((m) => m.content).join('\n')).toContain("Provider: `openai` · Model: `gpt-5.6-sol` (the checkpoint's `gpt-5.5` is no longer offered)");
     });
 
     it('says nothing when the provider can be selected, or is the active one already', async () => {

@@ -220,12 +220,12 @@ export async function handleCommand(
       const identity = providerInfo(providerId);
       // The four flows below are the ones that exist: OpenRouter (by kind), ModelScope and custom (by id, see the comment inside), Ollama
       // (by kind). A generic provider with a model endpoint that is none of them has no flow of its own yet (the fetch of SCHEMA 8.3
-      // arrives with the addresses and headers, step 3.3e), so it gets the static picker instead of being sent to Ollama's /api/tags (3.3c review, R3c-3).
+      // is `modelsRequest`, step 3.5), so it gets the static picker instead of being sent to Ollama's /api/tags (3.3c review, R3c-3).
       const hasOwnFlow = identity?.dynamicModels && (identity.kind === 'openrouter' || identity.kind === 'ollama' || providerId === 'modelscope' || providerId === 'custom');
       if (identity && hasOwnFlow) {
         // OpenRouter is a KIND (its own catalogue shape, SCHEMA 8.3); ModelScope and custom are both generic providers with a
         // model endpoint and stay on their id below: they print different texts and take their address from different places
-        // (a fixed base here, the `customBaseUrl` setting there), which is the address and moves in 3.3e.
+        // (a fixed base here, the `customBaseUrl` setting there), which is the model-list request and moves in 3.5.
         if (identity.kind === 'openrouter') {
           ctx.app.notify('Fetching OpenRouter catalog…');
           const { fetchOpenRouterModels } = await import('../config/index');
@@ -1251,8 +1251,9 @@ Format: use headers per category, only include categories where you found issues
         if (removed.some(p => p.id === currentProvider.id)) {
           const remaining = configuredProviders.filter(p => !removed.includes(p));
           if (remaining.length > 0) {
-            setProvider(remaining[0].id);
-            ctx.app.notify(`Switched to ${remaining[0].name}`);
+            // the first one the CLI can select (a provider it cannot use is skipped, and is not announced)
+            const next = remaining.find(p => setProvider(p.id));
+            if (next) ctx.app.notify(`Switched to ${next.name}`);
           } else if (result !== 'all') {
             ctx.app.notify('No providers configured. Use /login to sign in.');
           }
@@ -1496,17 +1497,21 @@ Format: use headers per category, only include categories where you found issues
       // same map as a stored config (`gpt-5.5` comes back as `gpt-5.6-sol`),
       // looked up on the provider actually active after the switch.
       // A checkpoint of a provider that cannot be selected any more (retired, or one this CLI cannot use) leaves the active one in place,
-      // and says so; the model below is then looked up on the provider that stays.
+      // and says so. Its model belongs to THAT provider, so it is not written onto the one that stays (step 3.3e, E13): the message names the
+      // provider and the model that are active.
+      let providerKept = false;
       if (cp.provider && cp.provider !== getCurrentProvider().id && !setProvider(cp.provider)) {
         ctx.app.notify(`The checkpoint's provider \`${cp.provider}\` cannot be selected; staying on ${getCurrentProvider().name}.`);
+        providerKept = true;
       }
-      const cpModel = cp.model && (replacementFor(config.get('provider'), cp.model) ?? cp.model);
-      if (cpModel && cpModel !== (config.get('model') as string)) config.set('model', cpModel);
-      const movedNote = cpModel !== cp.model ? ` (the checkpoint's \`${cp.model}\` is no longer offered)` : '';
+      const shownProvider = providerKept ? getCurrentProvider().id : cp.provider;
+      const cpModel = providerKept ? (config.get('model') as string) : cp.model && (replacementFor(config.get('provider'), cp.model) ?? cp.model);
+      if (!providerKept && cpModel && cpModel !== (config.get('model') as string)) config.set('model', cpModel);
+      const movedNote = !providerKept && cpModel !== cp.model ? ` (the checkpoint's \`${cp.model}\` is no longer offered)` : '';
 
       ctx.app.addMessage({
         role: 'system',
-        content: `# Rewound to ${cp.name ? `**${cp.name}**` : `\`${cp.id}\``}\n\nRestored ${cp.messages.length} message${cp.messages.length === 1 ? '' : 's'} (was ${replacedCount}). Provider: \`${cp.provider}\` · Model: \`${cpModel}\`${movedNote}\n\n${buildRewindGitHint(cp)}`,
+        content: `# Rewound to ${cp.name ? `**${cp.name}**` : `\`${cp.id}\``}\n\nRestored ${cp.messages.length} message${cp.messages.length === 1 ? '' : 's'} (was ${replacedCount}). Provider: \`${shownProvider}\` · Model: \`${cpModel}\`${movedNote}\n\n${buildRewindGitHint(cp)}`,
       });
       break;
     }

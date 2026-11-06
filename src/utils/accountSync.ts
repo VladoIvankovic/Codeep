@@ -310,9 +310,9 @@ async function chooseProvider(stored: string[], keysFlag: boolean, io: SyncIO): 
   const current = config.get('provider');
   if (providerInfo(current)?.noApiKey === true) return;
   if (await loadApiKey(current).catch(() => '')) return;
-  const next = listProviders().find(provider => stored.includes(provider.id));
+  // the first of them the CLI can select; one it cannot use (setProvider false) is skipped and not announced
+  const next = listProviders().find(provider => stored.includes(provider.id) && setProvider(provider.id));
   if (!next) return;
-  setProvider(next.id);
   io.log(`  Using ${next.name} — change it with /provider`);
 }
 

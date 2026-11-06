@@ -22,7 +22,8 @@ export interface LoginFlowProvider {
 
 export interface LoginFlowOptions {
   providers: LoginFlowProvider[];
-  setProvider: (id: string) => void;
+  /** Selects the provider; false when the CLI cannot use it (a provider file whose protocols it does not implement). Then nothing is saved. */
+  setProvider: (id: string) => boolean;
   setApiKey: (key: string) => Promise<void>;
   /** One line on the provider screen, above its key hints — on a linked
    *  machine, the way to keys already on codeep.dev (utils/accountSync.ts). */
@@ -122,8 +123,10 @@ export function runLoginFlow(options: LoginFlowOptions): Promise<string | null> 
           selectedProviderIndex = Math.min(providers.length - 1, selectedProviderIndex + 1);
           renderCurrentStep();
         } else if (event.key === 'enter') {
-          selectedProvider = providers[selectedProviderIndex];
-          setProvider(selectedProvider.id);
+          const picked = providers[selectedProviderIndex];
+          // A provider the CLI cannot select leaves the screen on the choice: going on would save the typed key under the PREVIOUS provider
+          if (!setProvider(picked.id)) return;
+          selectedProvider = picked;
           // Providers that don't need a key (Ollama, Custom OpenAI-compatible)
           // skip the API-key prompt entirely. Configure their endpoint in
           // /settings (Ollama URL / Custom Base URL) once inside the app.

@@ -175,6 +175,8 @@ if (RECORD_TO) {
         const models = new Set(hits.map((d) => d.spec.model));
         expect(allowance.mustHitProviders.filter((p) => !providers.has(p)), `${allowance.id}: providers never hit`).toEqual([]);
         expect((allowance.mustHitModels ?? []).filter((m) => !models.has(m)), `${allowance.id}: models never hit`).toEqual([]);
+        const pairs = new Set(hits.map((d) => `${d.spec.provider}|${d.spec.path}`));
+        expect((allowance.mustHitPairs ?? []).filter((p) => !pairs.has(p)), `${allowance.id}: (provider|path) never hit`).toEqual([]);
       }
       expect(ALLOWANCES.map((a) => a.id)).toEqual([...new Set(ALLOWANCES.map((a) => a.id))]);
       // CORPUS_REPORT=<path> writes the counts and examples per allowance (the numbers of the step report)

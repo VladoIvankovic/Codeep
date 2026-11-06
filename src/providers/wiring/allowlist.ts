@@ -8,6 +8,9 @@
  * among the differences it accepts (so dropping the code that makes the difference cannot go unnoticed).
  *
  * Step 3.3d, W4, adds a third: #5, Astra and 6.1 Sol on Chat Completions send no native tools from the first request (see below).
+ * Step 3.3e adds three about the HEADERS (#12 no stand-in key for `none`/`bearer-optional`, #4 Z.AI on Anthropic sends a bearer, #18 proposed OpenRouter's
+ * attribution headers on every request of the entry). Each states what the WHOLE case must become (the headers are compared as a map by name), so it
+ * cannot excuse a second auth header or a changed body; the corpus of addressAllowlist.ts (address.json) has the same entries over the key states.
  *
  * Step 3.3a, A4. Two entries, both about the output limit:
  *   #7  the provider's output cap now applies to plain chat() as well (3.14.0 capped agent turns and Responses only);
@@ -29,6 +32,8 @@ export interface Allowance {
   mustHitProviders: readonly string[];
   /** Models that must occur among the accepted differences. */
   mustHitModels?: readonly string[];
+  /** `provider|path` pairs that must occur (3.3e): a path that still builds its headers by hand cannot hide behind another path of the same provider. */
+  mustHitPairs?: readonly string[];
 }
 
 /** `quirks.maxOutputTokens` of the 14 providers that have one in 3.14.0 (providers.ts, LEDGER B07), written out. */
@@ -83,6 +88,87 @@ function acceptsToolsOnChat(d: FieldDifference): boolean {
   return d.new === '<absent>' && d.old !== '<absent>';
 }
 
+// ---- 3.3e: the headers (#12, #4, #18 proposed)
+
+const asRecord = (value: unknown): Record<string, unknown> | null => (value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null);
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
+/** The recorded cells with `edit` applied to every request's header map; `touched` says how many requests the edit changed. Null for a case without requests. */
+function editHeaders(shape: unknown, edit: (headers: Record<string, string>) => boolean): { shape: unknown; touched: number } | null {
+  const next = asRecord(clone(shape));
+  if (next === null || !Array.isArray(next.r) || next.r.length === 0) return null;
+  let touched = 0;
+  for (const request of next.r as unknown[]) {
+    const headers = asRecord(asRecord(request)?.headers);
+    if (headers !== null && edit(headers as Record<string, string>)) touched += 1;
+  }
+  return { shape: next, touched };
+}
+
+/**
+ * The HEADERS of the new shape are those of the old one with the edit applied to every request, and the edit touched at least one request. Only the headers
+ * are compared (the other fields of the case are other differences and need their own entry: a plain chat with a cap differs in both), but all of them: a
+ * second auth header, a dropped one or a changed value makes the case unexplained.
+ */
+function wholeCase(d: FieldDifference, edit: (headers: Record<string, string>) => boolean): boolean {
+  if (d.oldShape === undefined || d.newShape === undefined) return false;
+  const edited = editHeaders(d.oldShape, edit);
+  if (edited === null || edited.touched === 0) return false;
+  const headersOf = (shape: unknown): unknown => {
+    const requests = asRecord(shape)?.r;
+    return Array.isArray(requests) ? requests.map((request) => sortDeep(asRecord(request)?.headers)) : null;
+  };
+  const now = headersOf(d.newShape);
+  const expected = headersOf(edited.shape);
+  return now !== null && JSON.stringify(expected) === JSON.stringify(now);
+}
+function sortDeep(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortDeep);
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(value).sort()) out[k] = sortDeep((value as Record<string, unknown>)[k]);
+    return out;
+  }
+  return value;
+}
+
+const OPENAI_PATHS = ['chat-openai', 'agent-openai', 'fallback-openai', 'planner-openai', 'validate'];
+const ANTHROPIC_PATHS = ['chat-anthropic', 'agent-anthropic', 'fallback-anthropic', 'planner-anthropic'];
+const HEADER_FIELD = /^r\[\d+\]\.headers\.[^.]+$/;
+
+/** #12: Ollama's requests carry no Authorization header (3.14.0: `Bearer ollama`; the corpus' Ollama has no stored key). */
+function acceptsNoStandInKey(d: FieldDifference): boolean {
+  if (d.spec.provider !== 'ollama' || !OPENAI_PATHS.includes(d.spec.path) || !HEADER_FIELD.test(d.field)) return false;
+  return wholeCase(d, (headers) => {
+    if (typeof headers.authorization !== 'string') return false;
+    delete headers.authorization;
+    return true;
+  });
+}
+
+/** #4: Z.AI (global and CN) on its Anthropic protocol sends `Authorization: Bearer <key>` where it sent `x-api-key: <key>`, on all four paths. */
+function acceptsZaiBearer(d: FieldDifference): boolean {
+  if (!['z.ai', 'z.ai-cn'].includes(d.spec.provider) || !ANTHROPIC_PATHS.includes(d.spec.path) || !HEADER_FIELD.test(d.field)) return false;
+  return wholeCase(d, (headers) => {
+    const key = headers['x-api-key'];
+    if (typeof key !== 'string') return false;
+    delete headers['x-api-key'];
+    headers.authorization = `Bearer ${key}`;
+    return true;
+  });
+}
+
+/** #18 proposed: OpenRouter's two attribution headers, now on the requests that had none (the planner, the text-tool turn, the key check). */
+function acceptsOpenRouterAttribution(d: FieldDifference): boolean {
+  if (d.spec.provider !== 'openrouter' || !['planner-openai', 'fallback-openai', 'agent-openai', 'validate'].includes(d.spec.path) || !HEADER_FIELD.test(d.field)) return false;
+  return wholeCase(d, (headers) => {
+    if ('http-referer' in headers || 'x-title' in headers) return false;
+    headers['http-referer'] = 'https://codeep.dev';
+    headers['x-title'] = 'Codeep';
+    return true;
+  });
+}
+
 export const ALLOWANCES: readonly Allowance[] = [
   {
     id: '7-cap-on-plain-chat',
@@ -116,6 +202,30 @@ export const ALLOWANCES: readonly Allowance[] = [
     accepts: acceptsToolsOnChat,
     mustHitProviders: ['openai'],
     mustHitModels: ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-1-sol'],
+  },
+  {
+    id: '12-no-stand-in-key',
+    schema: '12 (3.3e, spec E4)',
+    reason: 'A provider that needs no key sends none: Ollama (`auth: none`) has no Authorization header at all. 3.14.0 sent the literal `Bearer ollama` so that a header was valid',
+    accepts: acceptsNoStandInKey,
+    mustHitProviders: ['ollama'],
+    mustHitPairs: ['ollama|chat-openai', 'ollama|agent-openai', 'ollama|fallback-openai', 'ollama|planner-openai', 'ollama|validate'],
+  },
+  {
+    id: '4-zai-anthropic-bearer',
+    schema: '4 (3.3e, spec E5)',
+    reason: 'The Z.AI templates say `auth: bearer` on their Anthropic protocol; 3.14.0 sent `x-api-key`. Every path now sends `Authorization: Bearer <key>` and no `x-api-key`',
+    accepts: acceptsZaiBearer,
+    mustHitProviders: ['z.ai', 'z.ai-cn'],
+    mustHitPairs: ['z.ai|chat-anthropic', 'z.ai|agent-anthropic', 'z.ai|fallback-anthropic', 'z.ai|planner-anthropic', 'z.ai-cn|chat-anthropic', 'z.ai-cn|agent-anthropic', 'z.ai-cn|fallback-anthropic', 'z.ai-cn|planner-anthropic'],
+  },
+  {
+    id: '18-openrouter-attribution',
+    schema: '18 proposed (3.3e, spec E6)',
+    reason: 'OpenRouter\'s `HTTP-Referer` and `X-Title` are headers of the entry (SCHEMA 6), so every request of that protocol carries them. 3.14.0 added them to chat() and the native agent turn only; the planner, the text-tool turn (also the one after a refused tools request) and the key check now have them too',
+    accepts: acceptsOpenRouterAttribution,
+    mustHitProviders: ['openrouter'],
+    mustHitPairs: ['openrouter|planner-openai', 'openrouter|fallback-openai', 'openrouter|agent-openai', 'openrouter|validate'],
   },
 ];
 

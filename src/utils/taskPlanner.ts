@@ -3,7 +3,8 @@
  */
 
 import { config, Message, resolveBaseUrl } from '../config/index';
-import { snapshotRequestTarget, type RequestTarget } from '../api/requestTarget';
+import { snapshotRequestTarget, requestHeaders, type RequestTarget } from '../api/requestTarget';
+import { keyRequired } from '../config/providerRequest';
 import { outputLimitFor, protocolIdOf, resolveFor } from '../config/providerRegistry';
 import { anthropicText } from '../api/anthropicContent';
 
@@ -82,8 +83,9 @@ Break this down into subtasks. Each task = one file or one logical unit. Respond
       }
       target = snapshotRequestTarget(provider, protocol, resolved);
     }
-    const { apiKey, baseUrl, authHeader: authHeaderType } = target;
-    if (!apiKey) {
+    const { apiKey, baseUrl } = target;
+    // a key only where the entry asks for one (Ollama and a custom endpoint send none: SCHEMA 21 #12)
+    if (keyRequired(target.auth) && !apiKey) {
       throw new Error('No API key configured');
     }
 
@@ -119,18 +121,8 @@ Break this down into subtasks. Each task = one file or one logical unit. Respond
           max_tokens: maxTokens,
         };
 
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    
-    if (authHeaderType === 'x-api-key') {
-      headers['x-api-key'] = apiKey;
-    } else {
-      headers['Authorization'] = `Bearer ${apiKey}`;
-    }
-    if (protocol === 'anthropic') {
-      headers['anthropic-version'] = '2023-06-01';
-    }
+    // The snapshot's headers (E1); a request that would go without the auth header its entry asks for is refused (E7), here as a single-task plan
+    const headers = requestHeaders(target);
 
     const endpoint = protocol === 'anthropic'
       ? `${baseUrl}/v1/messages`

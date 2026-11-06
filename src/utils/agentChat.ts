@@ -31,7 +31,7 @@ import { formatToolDefinitions, getOpenAITools, getAnthropicTools, AdditionalToo
 import { readOpenRouterPreferences } from './openrouterPrefs';
 import { checkApiRateLimit } from './ratelimit';
 import { ApiError } from '../api/index';
-import { snapshotRequestTarget, ollamaNativeBase, type RequestTarget } from '../api/requestTarget';
+import { snapshotRequestTarget, ollamaNativeBase, requestHeaders, type RequestTarget } from '../api/requestTarget';
 import { bodyForRetry, learnedOmissions, newCorrectionRun } from '../api/selfCorrection';
 import { anthropicText, anthropicRefusalNotice, isAnthropicRefusalNotice } from '../api/anthropicContent';
 import { handleStream, handleOpenAIAgentStream, handleAnthropicAgentStream } from './agentStream';
@@ -465,7 +465,7 @@ export async function agentChat(
   // Resolved once: the native request, the text-tool fallback after it and
   // the stream handlers all use this one snapshot (api/requestTarget.ts).
   const target = resolveAgentRequestTarget(runtime);
-  const { providerId, protocol, baseUrl, authHeader, apiKey } = target;
+  const { providerId, protocol, baseUrl } = target;
   const model = runtime?.model ?? config.get('model');
   const allowedTools = runtime?.allowedToolNames ? new Set(runtime.allowedToolNames) : undefined;
 
@@ -495,6 +495,11 @@ export async function agentChat(
     return await agentChatFallback(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime, target);
   }
 
+  // The headers are the snapshot's (E1): the auth header, anthropic-version on the Anthropic protocol, and whatever the entry adds
+  // (OpenRouter's attribution headers, SCHEMA 6). A request that would go without the auth header its entry asks for is refused here,
+  // before the timer below starts (E7).
+  const headers = requestHeaders(target);
+
   const controller = new AbortController();
   const timeoutMs = dynamicTimeout || config.get('apiTimeout');
   let isTimeout = false;
@@ -508,25 +513,10 @@ export async function agentChat(
     abortSignal.addEventListener('abort', onExternalAbort, { once: true });
   }
 
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (authHeader === 'Bearer') {
-    headers['Authorization'] = `Bearer ${apiKey}`;
-  } else {
-    headers['x-api-key'] = apiKey;
-  }
-  if (protocol === 'anthropic') headers['anthropic-version'] = '2023-06-01';
   // The one correction this call may make (src/api/selfCorrection.ts), and whether its retry has failed: then that
   // error is final, whatever words it has in it (the catch below turns an error that mentions tools into the fallback).
   const correction = newCorrectionRun();
   let retryFailed = false;
-  // OpenRouter branding — surfaces "Codeep" in the OpenRouter dashboard
-  // attribution so users (and OpenRouter itself, for any partnership
-  // tracking) see which app generated the traffic. Spec is informal; both
-  // headers are documented at openrouter.ai/docs#headers.
-  if (providerId === 'openrouter') {
-    headers['HTTP-Referer'] = 'https://codeep.dev';
-    headers['X-Title'] = 'Codeep';
-  }
 
   try {
     let endpoint: string;
@@ -867,7 +857,7 @@ export async function agentChatFallback(
   resolved?: RequestTarget,
 ): Promise<AgentChatResponse> {
   const target = resolved ?? resolveAgentRequestTarget(runtime);
-  const { providerId, protocol, baseUrl, authHeader, apiKey } = target;
+  const { providerId, protocol, baseUrl } = target;
   const model = runtime?.model ?? config.get('model');
   const allowedTools = runtime?.allowedToolNames ? new Set(runtime.allowedToolNames) : undefined;
 
@@ -881,6 +871,10 @@ export async function agentChatFallback(
     }
   }
 
+  // The snapshot's headers, built once (E1), refused before the timer starts when the auth header cannot be sent (E7). The text-tool turn
+  // gets the same headers as the native one, OpenRouter's attribution headers included (SCHEMA 6; 3.14.0 sent them on the native turn only).
+  const headers = requestHeaders(target);
+
   const controller = new AbortController();
   const timeoutMs = dynamicTimeout || config.get('apiTimeout');
   let isTimeout = false;
@@ -892,14 +886,6 @@ export async function agentChatFallback(
   if (abortSignal) {
     abortSignal.addEventListener('abort', onExternalAbort, { once: true });
   }
-
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (authHeader === 'Bearer') {
-    headers['Authorization'] = `Bearer ${apiKey}`;
-  } else {
-    headers['x-api-key'] = apiKey;
-  }
-  if (protocol === 'anthropic') headers['anthropic-version'] = '2023-06-01';
 
   // The tool catalog is added HERE and only here, whichever way a turn reached the text-tool format: the entry or the model has no
   // native tools (agentChat's first branch), or the native request was refused. The prompt handed in never carries a catalog (runAgent

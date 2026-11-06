@@ -11,7 +11,7 @@ vi.mock('../config/index', () => ({
   getApiKey: plannerMocks.getApiKey,
   resolveBaseUrl: plannerMocks.resolveBaseUrl,
 }));
-import { providerFor, resetProviderSource, setProviderSource } from '../config/providerRegistry';
+import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from '../config/providerRegistry';
 import {
   canStartTask,
   getNextTask,
@@ -363,7 +363,7 @@ describe('planTasks output caps (SCHEMA 21 #7 and #2)', () => {
   afterEach(() => resetProviderSource());
 
   function inject(quirks: Record<string, unknown>, models: unknown[] = []): void {
-    const base = providerFor('deepseek')!;
+    const base = BUILT_IN_SOURCE.get('deepseek')!; // not providerFor: a second inject() in one test replaces the source, and the planner now reads the entry of the injected provider
     setProviderSource({
       get: (id) => (id === 'capped'
         ? { ...base, id: 'capped', quirks, models: { list: models as never, endpoint: null }, families: [] }
@@ -394,5 +394,75 @@ describe('planTasks output caps (SCHEMA 21 #7 and #2)', () => {
     answer();
     await planTasks('Build', project, { providerId: 'capped', model: 'small', protocol: 'openai' });
     expect(body().max_tokens).toBe(2048);
+  });
+});
+
+// Step 3.3e: the planner's headers are the snapshot's, and a key is asked for only where the entry asks for one
+describe('planTasks signs its request from the snapshot of the entry (step 3.3e)', () => {
+  const project = { name: 'Codeep', type: 'typescript', structure: 'src/' };
+  let sent: Array<{ url: string; headers: Record<string, string> }>;
+  const answer = (content = '{"tasks":[{"id":1,"description":"a","dependencies":[]}]}') => {
+    sent = [];
+    global.fetch = vi.fn(async (url: unknown, init?: RequestInit) => {
+      sent.push({ url: String(url), headers: { ...(init?.headers as Record<string, string>) } });
+      return { ok: true, json: async () => ({ choices: [{ message: { content } }], content: [{ type: 'text', text: content }] }) } as Response;
+    }) as typeof fetch;
+  };
+  beforeEach(() => { plannerMocks.resolveBaseUrl.mockReturnValue('https://planner.invalid'); });
+
+  it('sends Authorization: Bearer for an entry that says bearer, x-api-key and the version for an Anthropic one, and Z.AI\'s Anthropic entry is a bearer (SCHEMA 21 #4)', async () => {
+    plannerMocks.getApiKey.mockReturnValue('key-1');
+    answer();
+    await planTasks('Build', project, { providerId: 'z.ai', model: 'glm-5.3', protocol: 'openai' });
+    expect(sent[0].headers).toEqual({ 'Content-Type': 'application/json', Authorization: 'Bearer key-1' });
+    answer();
+    await planTasks('Build', project, { providerId: 'anthropic', model: 'claude-opus-5-5', protocol: 'anthropic' });
+    expect(sent[0].headers).toEqual({ 'Content-Type': 'application/json', 'x-api-key': 'key-1', 'anthropic-version': '2023-06-01' });
+    answer();
+    await planTasks('Build', project, { providerId: 'z.ai', model: 'glm-5.3', protocol: 'anthropic' });
+    expect(sent[0].headers).toEqual({ 'Content-Type': 'application/json', Authorization: 'Bearer key-1', 'anthropic-version': '2023-06-01' });
+  });
+
+  it('OpenRouter\'s attribution headers are on the planner\'s request too (SCHEMA 6; 3.14.0 sent none)', async () => {
+    plannerMocks.getApiKey.mockReturnValue('key-1');
+    answer();
+    await planTasks('Build', project, { providerId: 'openrouter', model: 'openrouter/auto', protocol: 'openai' });
+    expect(sent[0].headers).toEqual({ 'Content-Type': 'application/json', Authorization: 'Bearer key-1', 'HTTP-Referer': 'https://codeep.dev', 'X-Title': 'Codeep' });
+  });
+
+  it('plans for a provider that needs no key without one, and sends no Authorization header (SCHEMA 21 #12); with a key the custom endpoint sends it, Ollama does not', async () => {
+    plannerMocks.getApiKey.mockReturnValue('');
+    for (const id of ['ollama', 'custom']) {
+      answer();
+      const plan = await planTasks('Build', project, { providerId: id, model: 'm', protocol: 'openai' });
+      expect(plan.tasks[0].description, id).toBe('a');
+      expect(sent[0].headers, id).toEqual({ 'Content-Type': 'application/json' });
+    }
+    plannerMocks.getApiKey.mockReturnValue('stored');
+    answer();
+    await planTasks('Build', project, { providerId: 'custom', model: 'm', protocol: 'openai' });
+    expect(sent[0].headers.Authorization).toBe('Bearer stored');
+    answer();
+    await planTasks('Build', project, { providerId: 'ollama', model: 'm', protocol: 'openai' });
+    expect(sent[0].headers.Authorization).toBeUndefined();
+  });
+
+  it('plans nothing, and sends nothing, when the entry needs a key and there is none, or the key cannot be sent (a one-task plan)', async () => {
+    for (const key of ['', 'abc\u0001def']) {
+      plannerMocks.getApiKey.mockReturnValue(key);
+      answer();
+      const plan = await planTasks('Build', project, { providerId: 'z.ai', model: 'glm-5.3', protocol: 'openai' });
+      expect(plan.tasks).toHaveLength(1);
+      expect(plan.tasks[0].description).toBe('Build');
+      expect(sent, JSON.stringify(key)).toHaveLength(0);
+    }
+  });
+
+  it('takes the headers of a snapshot it is handed as they are', async () => {
+    plannerMocks.getApiKey.mockReturnValue('other-key');
+    answer();
+    const target = { providerId: 'z.ai', protocol: 'openai' as const, baseUrl: 'https://snap.invalid', auth: 'bearer' as const, apiKey: 'snap-key', headers: { Authorization: 'Bearer snap-key' }, omitted: [] };
+    await planTasks('Build', project, { providerId: 'z.ai', model: 'glm-5.3', protocol: 'openai', target });
+    expect(sent[0]).toEqual({ url: 'https://snap.invalid/chat/completions', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer snap-key' } });
   });
 });

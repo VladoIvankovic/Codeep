@@ -22,15 +22,19 @@ const cfg = vi.hoisted(() => ({
   urls: {} as Record<string, string | null>,
 }));
 
-vi.mock('../config/index', () => ({
+vi.mock('../config/index', async () => {
+  // The Anthropic-protocol address is the registry's entry (what the real resolveBaseUrl does for it); the OpenAI one comes from `cfg.urls`
+  const { defaultBaseUrlFor } = await import('../config/providerRequest');
+  return {
   config: { get: vi.fn((k: string) => cfg.values[k]) },
   // The key stored for the NAMED provider; with no name, for the active one —
   // which is exactly the lookup a re-read would make.
   getApiKey: vi.fn((id?: string) => cfg.keys[id ?? String(cfg.values.provider)] ?? ''),
-  resolveBaseUrl: vi.fn((id: string) => cfg.urls[id] ?? null),
+  resolveBaseUrl: vi.fn((id: string, protocol?: string) => (protocol === 'anthropic' ? defaultBaseUrlFor(id, 'anthropic') : cfg.urls[id] ?? null)),
   describeUnsendableKey: vi.fn(() => null),
   Message: undefined,
-}));
+  };
+});
 vi.mock('../utils/logger', () => ({ logApiRequest: vi.fn(), logApiResponse: vi.fn(), logAppError: vi.fn() }));
 vi.mock('../utils/projectIntelligence', () => ({
   loadProjectIntelligence: vi.fn(() => null),
@@ -74,7 +78,7 @@ import * as http from 'node:http';
 import { chat } from './index';
 import { recordTokenUsage } from '../utils/tokenTracker';
 import { streamOllamaNativeChat } from './ollamaNative.js';
-import { snapshotRequestTarget, ollamaNativeBase } from './requestTarget';
+import { snapshotRequestTarget, ollamaNativeBase, requestHeaders } from './requestTarget';
 
 const KEY_A = 'key-for-provider-a-0001';
 const KEY_B = 'key-for-provider-b-0002';
@@ -240,7 +244,9 @@ describe('chat() on the Anthropic protocol', () => {
     await chat('hello');
     for (const c of calls) {
       expect(c.body.system).toBeUndefined(); // a flip to 'anthropic' must not switch it to the native form
-      expect(c.headers['x-api-key']).toBe(KEY_B);
+      // Z.AI's Anthropic entry says `auth: bearer` (SCHEMA 21 #4)
+      expect(c.headers.Authorization).toBe(`Bearer ${KEY_B}`);
+      expect(c.headers['x-api-key']).toBeUndefined();
     }
   });
 
@@ -329,43 +335,101 @@ describe('chat() with Ollama over node:http', () => {
     await expect(chat('hello', [], () => {})).resolves.toBe('hi');
 
     expect(sent.map(s => s.hostname)).toEqual(['ollama.example.test']);
+    // Ollama's entry says `auth: none`: no Authorization header, no stand-in key (SCHEMA 21 #12)
+    expect(Object.keys(sent[0].headers).map(h => h.toLowerCase()).sort()).toEqual(['connection', 'content-type']);
     expect(vi.mocked(recordTokenUsage).mock.calls.map(c => c[2])).toEqual(['ollama']);
   });
 });
 
 describe('the snapshot itself', () => {
-  it('holds the key and header of the provider it was taken for, not the active one', () => {
+  it('holds the key, the auth mode and the headers of the provider it was taken for, not the active one', () => {
     useConfig(B);
     const target = snapshotRequestTarget(A, 'openai', 'https://a.example.test/v1');
     expect(target).toEqual({
-      providerId: A, protocol: 'openai', baseUrl: 'https://a.example.test/v1', authHeader: 'Bearer', apiKey: KEY_A,
+      providerId: A, protocol: 'openai', baseUrl: 'https://a.example.test/v1', auth: 'bearer', apiKey: KEY_A,
+      headers: { Authorization: `Bearer ${KEY_A}` }, omitted: [],
     });
     expect(Object.isFrozen(target)).toBe(true);
+    expect(Object.isFrozen(target.headers)).toBe(true);
+    expect(JSON.stringify(target)).not.toContain(KEY_B);
   });
 
-  it('gives a provider that needs no key the stand-in value, and an unknown key as empty', () => {
+  it('carries x-api-key and the version header on the Anthropic protocol, and Z.AI\'s bearer (SCHEMA 21 #4)', () => {
     useConfig(A);
-    expect(snapshotRequestTarget('ollama', 'openai', 'http://localhost:11434/v1').apiKey).toBe('ollama');
-    // which providers need no key is the registry's answer (step 3.3c); the literal is still 3.x's (SCHEMA 21 #12)
-    expect(snapshotRequestTarget('custom', 'openai', 'http://localhost:8000/v1').apiKey).toBe('ollama'); // auth bearer-optional
-    cfg.keys[A] = '';
-    expect(snapshotRequestTarget(A, 'openai', 'https://a.example.test/v1').apiKey).toBe('');
+    expect(snapshotRequestTarget('anthropic', 'anthropic', 'https://x.test').headers).toEqual({ 'x-api-key': KEY_A, 'anthropic-version': '2023-06-01' });
+    expect(snapshotRequestTarget('z.ai', 'anthropic', 'https://x.test')).toMatchObject({ auth: 'bearer', headers: { Authorization: `Bearer ${KEY_B}`, 'anthropic-version': '2023-06-01' } });
   });
 
-  it('asks the REGISTRY which providers need no key: a keyless provider under any id gets the stand-in, one made to need a key does not', async () => {
+  it('has no stand-in key for a provider that needs none: the key is the stored one or empty, and `none` sends no header at all (SCHEMA 21 #12)', () => {
+    useConfig(A);
+    expect(snapshotRequestTarget('ollama', 'openai', 'http://localhost:11434/v1')).toMatchObject({ apiKey: '', auth: 'none', headers: {} });
+    expect(snapshotRequestTarget('custom', 'openai', 'http://localhost:8000/v1')).toMatchObject({ apiKey: '', auth: 'bearer-optional', headers: {} });
+    // a stored key stays on the snapshot; `none` does not send it, `bearer-optional` does
+    cfg.keys.ollama = 'stored-ollama-key';
+    cfg.keys.custom = 'stored-custom-key';
+    expect(snapshotRequestTarget('ollama', 'openai', 'http://localhost:11434/v1')).toMatchObject({ apiKey: 'stored-ollama-key', headers: {} });
+    expect(snapshotRequestTarget('custom', 'openai', 'http://localhost:8000/v1')).toMatchObject({ apiKey: 'stored-custom-key', headers: { Authorization: 'Bearer stored-custom-key' } });
+    cfg.keys[A] = '';
+    expect(snapshotRequestTarget(A, 'openai', 'https://a.example.test/v1')).toMatchObject({ apiKey: '', headers: {} });
+  });
+
+  it('asks the REGISTRY which providers need no key: `auth` of the entry decides, under any id', async () => {
     const { setProviderSource, resetProviderSource, BUILT_IN_SOURCE } = await import('../config/providerRegistry');
+    const { keyRequired } = await import('../config/providerRequest');
     const keyless = { id: 'keyless-x', name: 'x', kind: 'generic', envKey: [], flatFee: false, quirks: {}, families: [], request: {}, models: { list: [], endpoint: null }, protocols: [{ protocol: 'openai-chat', baseUrl: 'http://x.example.test/v1', auth: 'none' }] };
     const ollama = BUILT_IN_SOURCE.get('ollama')!;
     const needsKey = { ...ollama, protocols: ollama.protocols.map((p) => ({ ...p, auth: 'bearer' })) };
     useConfig(A);
+    cfg.keys['keyless-x'] = 'k-x';
+    cfg.keys.ollama = 'k-o';
     setProviderSource({ get: (id) => (id === 'keyless-x' ? (keyless as never) : id === 'ollama' ? (needsKey as never) : BUILT_IN_SOURCE.get(id)), ids: () => BUILT_IN_SOURCE.ids!() });
     try {
-      expect(snapshotRequestTarget('keyless-x', 'openai', 'http://x.example.test/v1').apiKey).toBe('ollama');
-      expect(snapshotRequestTarget('ollama', 'openai', 'http://localhost:11434/v1').apiKey).toBe('');
+      const x = snapshotRequestTarget('keyless-x', 'openai', 'http://x.example.test/v1');
+      expect(keyRequired(x.auth)).toBe(false);
+      expect(x.headers).toEqual({});
+      const o = snapshotRequestTarget('ollama', 'openai', 'http://localhost:11434/v1');
+      expect(keyRequired(o.auth)).toBe(true);
+      expect(o.headers).toEqual({ Authorization: 'Bearer k-o' });
       expect(snapshotRequestTarget(A, 'openai', 'https://a.example.test/v1').apiKey).toBe(KEY_A); // a stored key always wins
     } finally {
       resetProviderSource();
     }
+  });
+
+  it('does not throw for a provider the registry does not know or for a name from Object.prototype: no entry, no headers (SCHEMA 21 #15)', () => {
+    useConfig(A);
+    for (const id of ['no-such-provider', '', 'constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) {
+      for (const protocol of ['openai', 'anthropic'] as const) {
+        const target = snapshotRequestTarget(id, protocol, 'https://x.test');
+        expect(target, `${id} ${protocol}`).toMatchObject({ providerId: id, protocol, headers: {}, omitted: [], auth: 'bearer' });
+      }
+    }
+  });
+
+  it('a target the provider cannot serve answers the key question as the provider\'s own start protocol does (Ollama needs none whatever is stored)', () => {
+    useConfig(A);
+    expect(snapshotRequestTarget('ollama', 'anthropic', '').auth).toBe('none');
+    expect(snapshotRequestTarget('custom', 'anthropic', '').auth).toBe('bearer-optional');
+    expect(snapshotRequestTarget('anthropic', 'openai', '').auth).toBe('x-api-key');
+    expect(snapshotRequestTarget('z.ai', 'openai', 'https://x.test').auth).toBe('bearer');
+  });
+
+  it('an unsendable key leaves the auth header out and says so, never the value; requestHeaders refuses the request', () => {
+    useConfig(A);
+    cfg.keys[A] = 'abc\u0001def';
+    const target = snapshotRequestTarget(A, 'openai', 'https://a.example.test/v1');
+    expect(target.headers).toEqual({});
+    expect(target.omitted).toEqual([{ header: 'Authorization', variable: '', reason: 'invalid-value' }]);
+    expect(() => requestHeaders(target)).toThrow(/This API key cannot be used/);
+    expect(() => requestHeaders(target)).not.toThrow(/abc/);
+  });
+
+  it('requestHeaders adds Content-Type to the snapshot\'s headers, and refuses a request with no key where the entry needs one (E7)', () => {
+    useConfig(A);
+    expect(requestHeaders(snapshotRequestTarget(A, 'openai', 'https://a.example.test/v1'))).toEqual({ 'Content-Type': 'application/json', Authorization: `Bearer ${KEY_A}` });
+    expect(requestHeaders(snapshotRequestTarget('ollama', 'openai', 'http://localhost:11434/v1'))).toEqual({ 'Content-Type': 'application/json' });
+    cfg.keys[A] = '';
+    expect(() => requestHeaders(snapshotRequestTarget(A, 'openai', 'https://a.example.test/v1'))).toThrow('API key not configured');
   });
 
   it('derives Ollama\'s native root from the snapshot', () => {

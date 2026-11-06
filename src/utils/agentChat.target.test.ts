@@ -19,7 +19,8 @@ const cfg = vi.hoisted(() => ({
 vi.mock('../config/index', () => ({
   config: { get: vi.fn((k: string) => cfg.values[k]) },
   getApiKey: vi.fn((id?: string) => cfg.keys[id ?? String(cfg.values.provider)] ?? ''),
-  resolveBaseUrl: vi.fn((id: string) => cfg.urls[id] ?? null),
+  // a plain object: an own address or nothing (a name like `constructor` finds Object's function otherwise)
+  resolveBaseUrl: vi.fn((id: string) => (Object.prototype.hasOwnProperty.call(cfg.urls, id) ? cfg.urls[id] ?? null : null)),
   Message: {},
 }));
 vi.mock('./ratelimit', () => ({ checkApiRateLimit: vi.fn(() => ({ allowed: true })) }));
@@ -37,6 +38,7 @@ vi.mock('../api/ollamaNative.js', () => ({
 import { agentChat, agentChatFallback } from './agentChat';
 import { planTasks } from './taskPlanner';
 import { snapshotRequestTarget } from '../api/requestTarget';
+import { ApiError } from '../api/apiError';
 import { streamOllamaNativeChat } from '../api/ollamaNative.js';
 
 const KEY_A = 'key-for-provider-a-0001';
@@ -215,5 +217,157 @@ describe('the task planner', () => {
 
     expect(calls[0].url).toBe('https://a.example.test/chat/completions');
     expect(calls[0].headers.Authorization).toBe(`Bearer ${KEY_A}`);
+  });
+});
+
+// ─── Step 3.3e: the headers of every agent request are the snapshot's, built once by buildRequestHeaders ───────────────────
+describe('the headers of the agent turns and the planner are the snapshot\'s (step 3.3e, E1)', () => {
+  const planProject = { name: 'proj', type: 'node', structure: '' };
+  const planBody = JSON.stringify({ choices: [{ message: { content: '{"tasks":[{"id":1,"description":"x","dependencies":[]}]}' } }] });
+  const urlsFor = () => {
+    Object.assign(cfg.urls, {
+      openrouter: 'https://or.example.test/v1', ollama: 'http://o.example.test:11434/v1', custom: 'http://c.example.test/v1', minimax: 'https://m.example.test', deepseek: 'https://d.example.test',
+    });
+    Object.assign(cfg.keys, { openrouter: 'key-or-0005', custom: '', minimax: 'key-mm-0006' });
+  };
+  const record = (body: string = JSON.stringify({ choices: [{ message: { content: 'done', tool_calls: [] } }] })) => {
+    global.fetch = vi.fn(async (url: unknown, init?: RequestInit) => {
+      calls.push({ url: String(url), headers: { ...(init?.headers as Record<string, string>) } });
+      return new Response(body, { status: 200 });
+    }) as typeof fetch;
+  };
+  const runtime = (providerId: string, protocol: 'openai' | 'anthropic' = 'openai') => ({ providerId, protocol, model: 'm1' });
+  const names = (c: { headers: Record<string, string> }) => Object.keys(c.headers).map(h => h.toLowerCase()).sort();
+
+  it('Z.AI on its Anthropic protocol: Authorization: Bearer and the version header, on the native turn, the text-tool turn and the planner (SCHEMA 21 #4)', async () => {
+    useConfig('z.ai', 'anthropic');
+    const body = JSON.stringify({ content: [{ type: 'text', text: '{"tasks":[]}' }] });
+    record(body);
+    await agentChat(messages, 'system', undefined, undefined, undefined, undefined, runtime('z.ai', 'anthropic'));
+    await agentChatFallback(messages, 'system', undefined, undefined, undefined, undefined, runtime('z.ai', 'anthropic'));
+    await planTasks('build a thing in several steps', planProject, runtime('z.ai', 'anthropic'));
+    expect(calls).toHaveLength(3);
+    for (const c of calls) {
+      expect(c.url).toBe('https://b.example.test/v1/messages');
+      expect(c.headers).toEqual({ 'Content-Type': 'application/json', Authorization: `Bearer ${KEY_B}`, 'anthropic-version': '2023-06-01' });
+    }
+  });
+
+  it('Anthropic, MiniMax and DeepSeek on the Anthropic protocol keep x-api-key on all three paths (the control of the test above)', async () => {
+    urlsFor();
+    for (const id of ['anthropic', 'minimax', 'deepseek']) {
+      calls = [];
+      useConfig(id, 'anthropic');
+      urlsFor();
+      record(JSON.stringify({ content: [{ type: 'text', text: '{"tasks":[]}' }] }));
+      await agentChat(messages, 'system', undefined, undefined, undefined, undefined, runtime(id, 'anthropic'));
+      await agentChatFallback(messages, 'system', undefined, undefined, undefined, undefined, runtime(id, 'anthropic'));
+      await planTasks('build a thing in several steps', planProject, runtime(id, 'anthropic'));
+      expect(calls, id).toHaveLength(3);
+      for (const c of calls) {
+        expect(names(c), id).toEqual(['anthropic-version', 'content-type', 'x-api-key']);
+        expect(c.headers['x-api-key'], id).toBe(id === 'minimax' ? 'key-mm-0006' : KEY_A);
+      }
+    }
+  });
+
+  it('OpenRouter\'s two attribution headers ride on the native turn, the text-tool turn and the planner alike (SCHEMA 6; 3.14.0: the native turn only)', async () => {
+    useConfig('openrouter');
+    urlsFor();
+    record(planBody);
+    await agentChat(messages, 'system', undefined, undefined, undefined, undefined, runtime('openrouter'));
+    await agentChatFallback(messages, 'system', undefined, undefined, undefined, undefined, runtime('openrouter'));
+    await planTasks('build a thing in several steps', planProject, runtime('openrouter'));
+    expect(calls).toHaveLength(3);
+    for (const c of calls) {
+      expect(c.headers).toEqual({ 'Content-Type': 'application/json', Authorization: 'Bearer key-or-0005', 'HTTP-Referer': 'https://codeep.dev', 'X-Title': 'Codeep' });
+    }
+    // and nobody else carries them
+    calls = [];
+    useConfig(A);
+    record(planBody);
+    await agentChatFallback(messages, 'system', undefined, undefined, undefined, undefined, runtime(A));
+    expect(names(calls[0])).toEqual(['authorization', 'content-type']);
+  });
+
+  it('a provider that needs no key sends none: Ollama has no auth header at all, the custom endpoint without a key neither, and nothing is refused (SCHEMA 21 #12)', async () => {
+    useConfig('ollama');
+    urlsFor();
+    record(planBody);
+    for (const id of ['ollama', 'custom']) {
+      calls = [];
+      await agentChat(messages, 'system', undefined, undefined, undefined, undefined, runtime(id));
+      await agentChatFallback(messages, 'system', undefined, undefined, undefined, undefined, runtime(id));
+      const plan = await planTasks('build a thing in several steps', planProject, runtime(id));
+      expect(plan.tasks).toHaveLength(1);
+      expect(calls, id).toHaveLength(3);
+      for (const c of calls) expect(c.headers, id).toEqual({ 'Content-Type': 'application/json' });
+    }
+    // a stored key of the custom endpoint is sent, Ollama's is not
+    cfg.keys.custom = 'key-cu-0007';
+    cfg.keys.ollama = 'key-ol-0008';
+    calls = [];
+    await agentChatFallback(messages, 'system', undefined, undefined, undefined, undefined, runtime('custom'));
+    await agentChatFallback(messages, 'system', undefined, undefined, undefined, undefined, runtime('ollama'));
+    expect(calls.map(c => c.headers.Authorization)).toEqual(['Bearer key-cu-0007', undefined]);
+  });
+
+  it('refuses before anything is sent a request whose entry needs a key that is not there (E7): the native turn, the text-tool turn, and the planner (a one-task plan)', async () => {
+    useConfig(A);
+    cfg.keys[A] = '';
+    record(planBody);
+    // An ApiError with a 4xx status, not a bare Error: runAgent retries every other error (5 s + 10 s of waiting per iteration, then a wrong
+    // "safety limit" text) and stops at once on a 4xx ApiError. The keyless run-level test is in agent.test.ts (review A-1).
+    for (const run of [
+      () => agentChat(messages, 'system', undefined, undefined, undefined, undefined, runtime(A)),
+      () => agentChatFallback(messages, 'system', undefined, undefined, undefined, undefined, runtime(A)),
+    ]) {
+      const error = await run().catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(401);
+      expect((error as Error).message).toBe('API key not configured');
+    }
+    const plan = await planTasks('build a thing in several steps', planProject, runtime(A));
+    expect(plan.tasks).toHaveLength(1);
+    expect(plan.tasks[0].description).toBe('build a thing in several steps');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a key the header builder cannot send with an ApiError 400 that names no part of it, before the timer starts, on the native turn and the text-tool turn (E7)', async () => {
+    const { ApiError } = await import('../api/index');
+    vi.useFakeTimers();
+    try {
+      useConfig(A);
+      cfg.keys[A] = 'abc\u0001def';
+      record(planBody);
+      for (const run of [
+        () => agentChat(messages, 'system', undefined, undefined, undefined, undefined, runtime(A)),
+        () => agentChatFallback(messages, 'system', undefined, undefined, undefined, undefined, runtime(A)),
+      ]) {
+        const error = await run().catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(ApiError);
+        expect((error as InstanceType<typeof ApiError>).status).toBe(400);
+        expect((error as Error).message).toContain('This API key cannot be used');
+        expect((error as Error).message).not.toContain('abc');
+      }
+      expect(vi.getTimerCount()).toBe(0); // no request timer was left running by the refusal
+      expect((await planTasks('build a thing in several steps', planProject, runtime(A))).tasks).toHaveLength(1);
+      expect(calls).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a name from Object.prototype is an unknown provider, not a TypeError: every entry point says it does not support the protocol (SCHEMA 21 #15)', async () => {
+    useConfig('constructor');
+    record(planBody);
+    const { resolveAgentRequestTarget } = await import('./agentChat');
+    for (const id of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) {
+      expect(() => resolveAgentRequestTarget(runtime(id)), id).toThrow(`Provider ${id} does not support openai protocol`);
+      await expect(agentChat(messages, 'system', undefined, undefined, undefined, undefined, runtime(id)), id).rejects.toThrow(`Provider ${id} does not support openai protocol`);
+      await expect(agentChatFallback(messages, 'system', undefined, undefined, undefined, undefined, runtime(id)), id).rejects.toThrow(`Provider ${id} does not support openai protocol`);
+      expect((await planTasks('build a thing in several steps', planProject, runtime(id))).tasks).toHaveLength(1);
+    }
+    expect(calls).toHaveLength(0);
   });
 });

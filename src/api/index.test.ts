@@ -34,21 +34,6 @@ vi.mock('../config/index', () => ({
   Message: undefined,
 }));
 
-vi.mock('../config/providers', () => ({
-  getProvider: vi.fn((id: string) => ({
-    defaultProtocol: 'openai',
-    defaultModel: 'gpt-4',
-  })),
-  getProviderBaseUrl: vi.fn((_id: string, _proto: string) => 'https://api.example.com'),
-  getProviderAuthHeader: vi.fn(() => 'Bearer'),
-  // Since step 3.3a the rules of a model (sampling, floors, timeouts, thinking, the token field) come from the provider
-  // registry (src/config/providerRegistry.ts), which these tests do NOT mock: they use its built-in templates, or
-  // setProviderSource for a provider the templates do not have.
-  // Added to match the real module — api/index.ts dynamically imports this
-  // to decide whether to skip the API-key requirement (e.g. Ollama runs keyless).
-  isNoApiKeyProvider: vi.fn((_id: string) => false),
-}));
-
 vi.mock('../utils/retry', () => ({
   withRetry: vi.fn(async (fn: () => Promise<unknown>) => fn()),
   isNetworkError: vi.fn((e: unknown) => (e as Error).message?.includes('fetch')),
@@ -85,17 +70,13 @@ vi.mock('./ollamaNative.js', () => ({
 import { chat, validateApiKey, setProjectContext } from './index';
 import { streamOllamaNativeChat } from './ollamaNative.js';
 import { config, getApiKey, resolveBaseUrl } from '../config/index';
-import { getProviderBaseUrl, getProviderAuthHeader, getProvider } from '../config/providers';
 import { providerFor, resetProviderSource, setProviderSource } from '../config/providerRegistry';
 import { withRetry } from '../utils/retry';
 import { recordTokenUsage, extractOpenAIUsage, extractAnthropicUsage } from '../utils/tokenTracker';
 
 const mockConfig = config as unknown as { get: ReturnType<typeof vi.fn> };
 const mockGetApiKey = getApiKey as ReturnType<typeof vi.fn>;
-const mockGetProviderBaseUrl = getProviderBaseUrl as ReturnType<typeof vi.fn>;
 const mockResolveBaseUrl = resolveBaseUrl as ReturnType<typeof vi.fn>;
-const mockGetProviderAuthHeader = getProviderAuthHeader as ReturnType<typeof vi.fn>;
-const mockGetProvider = getProvider as ReturnType<typeof vi.fn>;
 const mockWithRetry = withRetry as ReturnType<typeof vi.fn>;
 const mockRecordTokenUsage = recordTokenUsage as ReturnType<typeof vi.fn>;
 const mockExtractOpenAIUsage = extractOpenAIUsage as ReturnType<typeof vi.fn>;
@@ -157,8 +138,6 @@ describe('chat() — OpenAI protocol', () => {
     });
 
     mockGetApiKey.mockReturnValue('test-key');
-    mockGetProviderBaseUrl.mockReturnValue('https://api.example.com');
-    mockGetProviderAuthHeader.mockReturnValue('Bearer');
 
     // Let withRetry pass-through by default
     mockWithRetry.mockImplementation(async (fn: () => Promise<unknown>) => fn());
@@ -233,16 +212,21 @@ describe('chat() — OpenAI protocol', () => {
     expect(opts.headers['Authorization']).toBe('Bearer test-key');
   });
 
-  it('uses x-api-key header when authHeader is not Bearer', async () => {
-    mockGetProviderAuthHeader.mockReturnValue('x-api-key');
-    const body = { choices: [{ message: { content: 'ok' } }] };
-    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(makeResponse(body));
-
-    await chat('hi');
-
-    const [, opts] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
-    expect(opts.headers['x-api-key']).toBe('test-key');
-    expect(opts.headers['Authorization']).toBeUndefined();
+  // The auth header is the ENTRY's `auth` (step 3.3e), not a style the caller picks: a provider whose OpenAI entry says `x-api-key` sends that.
+  it('sends x-api-key and no Authorization when the entry of the provider says x-api-key', async () => {
+    const template = providerFor('openai')!;
+    setProviderSource({ ids: () => ['xkey'], get: (id) => (id === 'xkey' ? ({ ...template, id: 'xkey', protocols: [{ protocol: 'openai-chat', baseUrl: 'https://xkey.example.test/v1', auth: 'x-api-key' }] } as never) : null) });
+    try {
+      mockConfig.get.mockImplementation((key: string) => ({ protocol: 'openai', model: 'm', provider: 'xkey', language: 'en', apiTimeout: 30000, temperature: 0.7, maxTokens: 4096 } as Record<string, unknown>)[key]);
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(makeResponse({ choices: [{ message: { content: 'ok' } }] }));
+      await chat('hi');
+      const [, opts] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
+      expect(opts.headers['x-api-key']).toBe('test-key');
+      expect(opts.headers['Authorization']).toBeUndefined();
+      expect(opts.headers['Content-Type']).toBe('application/json');
+    } finally {
+      resetProviderSource();
+    }
   });
 
   it('strips <think> tags from response', async () => {
@@ -319,8 +303,6 @@ describe('chat() — Anthropic protocol', () => {
     });
 
     mockGetApiKey.mockReturnValue('test-key');
-    mockGetProviderBaseUrl.mockReturnValue('https://api.anthropic.com');
-    mockGetProviderAuthHeader.mockReturnValue('x-api-key');
     mockWithRetry.mockImplementation(async (fn: () => Promise<unknown>) => fn());
   });
 
@@ -423,8 +405,6 @@ describe('chat() — shouldRetry predicate', () => {
       return vals[key];
     });
     mockGetApiKey.mockReturnValue('key');
-    mockGetProviderBaseUrl.mockReturnValue('https://api.example.com');
-    mockGetProviderAuthHeader.mockReturnValue('Bearer');
 
     // Capture shouldRetry so we can test it
     mockWithRetry.mockImplementation(async (fn: () => Promise<unknown>, opts: { shouldRetry?: (e: Error) => boolean }) => {
@@ -512,9 +492,6 @@ describe('validateApiKey()', () => {
       const vals: Record<string, unknown> = { provider: 'openai' };
       return vals[key];
     });
-    mockGetProviderBaseUrl.mockReturnValue('https://api.example.com');
-    mockGetProviderAuthHeader.mockReturnValue('Bearer');
-    mockGetProvider.mockReturnValue({ defaultProtocol: 'openai', defaultModel: 'gpt-4' });
   });
 
   it('returns valid:true when API responds 200', async () => {
@@ -538,7 +515,6 @@ describe('validateApiKey()', () => {
   });
 
   it('returns valid:false when provider is unknown', async () => {
-    mockGetProvider.mockReturnValue(null);
 
     const result = await validateApiKey('any-key', 'nonexistent-provider');
     expect(result.valid).toBe(false);
@@ -563,10 +539,6 @@ describe('validateApiKey()', () => {
   });
 
   it('sends anthropic-version header for anthropic protocol', async () => {
-    // the protocol a provider starts on is the registry's answer (step 3.3d); the old entry still supplies the model
-    mockGetProvider.mockReturnValue({ defaultProtocol: 'openai', defaultModel: 'claude-3' });
-    mockGetProviderBaseUrl.mockReturnValue('https://api.anthropic.com');
-    mockGetProviderAuthHeader.mockReturnValue('x-api-key');
     (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
       new Response('{}', { status: 200 })
     );
@@ -580,7 +552,6 @@ describe('validateApiKey()', () => {
   });
 
   it('goes over the protocol the REGISTRY says the provider starts on, not the old entry\'s defaultProtocol (step 3.3d)', async () => {
-    mockGetProvider.mockReturnValue({ defaultProtocol: 'anthropic', defaultModel: 'glm-5.3' });
     (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(new Response('{}', { status: 200 }));
     await validateApiKey('k', 'z.ai'); // z.ai starts on openai
     const [url, opts] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
@@ -589,7 +560,6 @@ describe('validateApiKey()', () => {
   });
 
   it('a name that is no provider of the registry is unknown, whatever the old catalogue answers (step 3.3d: constructor is not a provider)', async () => {
-    mockGetProvider.mockReturnValue({ defaultProtocol: 'openai', defaultModel: 'm' });
     for (const id of ['constructor', '__proto__', 'toString', 'no-such-provider']) {
       const result = await validateApiKey('k', id);
       expect(result, id).toEqual({ valid: false, error: `Unknown provider: ${id}` });
@@ -667,8 +637,6 @@ describe('chat() — response floor', () => {
 
   it('raises max_tokens to the floor on the Anthropic protocol', async () => {
     useConfig({ protocol: 'anthropic', provider: 'anthropic', model: 'claude-opus-5-5' });
-    mockGetProviderBaseUrl.mockReturnValue('https://api.anthropic.com');
-    mockGetProviderAuthHeader.mockReturnValue('x-api-key');
     (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(makeResponse({ content: [{ type: 'text', text: 'ok' }] }));
     await chat('hello');
     const body = JSON.parse((global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body);
@@ -676,8 +644,6 @@ describe('chat() — response floor', () => {
   });
 
   it('takes the Max-tier floor when the user chose max, and keeps what the user asked for above it', async () => {
-    mockGetProviderBaseUrl.mockReturnValue('https://api.anthropic.com');
-    mockGetProviderAuthHeader.mockReturnValue('x-api-key');
     (global.fetch as ReturnType<typeof vi.fn>).mockImplementation(async () => makeResponse({ content: [{ type: 'text', text: 'ok' }] }));
     useConfig({ protocol: 'anthropic', provider: 'anthropic', model: 'claude-opus-5-5', reasoningEffort: 'max' });
     await chat('hello');
@@ -690,7 +656,6 @@ describe('chat() — response floor', () => {
   it('raises max_tokens to the floor on the OpenAI protocol, and leaves other models alone', async () => {
     useConfig({ protocol: 'openai', provider: 'openrouter', model: 'anthropic/claude-opus-5.5' });
     mockResolveBaseUrl.mockReturnValue('https://api.example.com');
-    mockGetProviderAuthHeader.mockReturnValue('Bearer');
     (global.fetch as ReturnType<typeof vi.fn>).mockImplementation(async () => makeResponse({ choices: [{ message: { content: 'ok' } }] }));
     await chat('hello');
     useConfig({ protocol: 'openai', provider: 'openai', model: 'gpt-4' });
@@ -715,8 +680,6 @@ describe('chat() — request timeout floor', () => {
     mockGetApiKey.mockReturnValue('test-key');
     mockWithRetry.mockImplementation(async (fn: () => Promise<unknown>) => fn());
     mockResolveBaseUrl.mockReturnValue('https://api.example.com');
-    mockGetProviderBaseUrl.mockReturnValue('https://api.example.com');
-    mockGetProviderAuthHeader.mockReturnValue('Bearer');
     timers = vi.spyOn(globalThis, 'setTimeout');
   });
 
@@ -784,5 +747,209 @@ describe('chat() — request timeout floor', () => {
     await chat('hello');
     expect(delays()).toContain(60_000);
     expect(delays()).not.toContain(300_000);
+  });
+});
+
+// ─── Step 3.3e: where a request goes and how it is signed comes from the entry of the provider ──────────────────────────
+// `resolveBaseUrl` is mocked in this file (every address is https://api.example.com); the header style, the extra headers, the key rule and the
+// default model are the registry's, which these tests do NOT mock.
+describe('chat() — the headers are the snapshot of the entry (step 3.3e)', () => {
+  const sentHeaders = (n = 0): Record<string, string> => (global.fetch as ReturnType<typeof vi.fn>).mock.calls[n][1].headers;
+  const useConfig = (provider: string, protocol: 'openai' | 'anthropic', model = 'm'): void => {
+    mockConfig.get.mockImplementation((key: string) => ({ protocol, model, provider, language: 'en', apiTimeout: 30000, temperature: 0.7, maxTokens: 4096 } as Record<string, unknown>)[key]);
+  };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    global.fetch = vi.fn();
+    mockGetApiKey.mockReturnValue('test-key');
+    mockWithRetry.mockImplementation(async (fn: () => Promise<unknown>) => fn());
+    mockResolveBaseUrl.mockImplementation(() => 'https://api.example.com');
+  });
+  const okOpenAI = () => (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(makeResponse({ choices: [{ message: { content: 'ok' } }] }));
+  const okAnthropic = () => (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(makeResponse({ content: [{ type: 'text', text: 'ok' }] }));
+
+  it('Z.AI on its Anthropic protocol sends Authorization: Bearer and the version header, no x-api-key (SCHEMA 21 #4)', async () => {
+    useConfig('z.ai', 'anthropic', 'glm-5.3');
+    okAnthropic();
+    await chat('hi');
+    expect(sentHeaders()).toEqual({ 'Content-Type': 'application/json', Authorization: 'Bearer test-key', 'anthropic-version': '2023-06-01' });
+  });
+
+  it('Anthropic, MiniMax and DeepSeek on the Anthropic protocol keep x-api-key (the control of the line above)', async () => {
+    for (const provider of ['anthropic', 'minimax', 'deepseek']) {
+      (global.fetch as ReturnType<typeof vi.fn>).mockClear();
+      useConfig(provider, 'anthropic');
+      okAnthropic();
+      await chat('hi');
+      expect(sentHeaders(), provider).toEqual({ 'Content-Type': 'application/json', 'x-api-key': 'test-key', 'anthropic-version': '2023-06-01' });
+    }
+  });
+
+  it('asks resolveBaseUrl for the stored protocol, `anthropic` for anthropic and `openai` for anything else (a stray value in the settings)', async () => {
+    useConfig('anthropic', 'anthropic');
+    okAnthropic();
+    await chat('hi');
+    expect(mockResolveBaseUrl).toHaveBeenLastCalledWith('anthropic', 'anthropic');
+    useConfig('openai', 'garbage' as never);
+    okOpenAI();
+    await chat('hi');
+    expect(mockResolveBaseUrl).toHaveBeenLastCalledWith('openai', 'openai');
+  });
+
+  it('OpenRouter\'s attribution headers are the entry\'s: on chat() as before, and no other provider has them', async () => {
+    useConfig('openrouter', 'openai', 'openrouter/auto');
+    okOpenAI();
+    await chat('hi');
+    expect(sentHeaders()).toEqual({ 'Content-Type': 'application/json', Authorization: 'Bearer test-key', 'HTTP-Referer': 'https://codeep.dev', 'X-Title': 'Codeep' });
+    (global.fetch as ReturnType<typeof vi.fn>).mockClear();
+    useConfig('z.ai', 'openai', 'glm-5.3');
+    okOpenAI();
+    await chat('hi');
+    expect(sentHeaders()).toEqual({ 'Content-Type': 'application/json', Authorization: 'Bearer test-key' });
+  });
+
+  it('a provider that needs no key does not ask for one: the custom endpoint with no key sends no Authorization header at all (SCHEMA 21 #12)', async () => {
+    mockGetApiKey.mockReturnValue('');
+    useConfig('custom', 'openai');
+    okOpenAI();
+    await expect(chat('hi')).resolves.toBe('ok');
+    expect(sentHeaders()).toEqual({ 'Content-Type': 'application/json' });
+    // with a key it is sent
+    (global.fetch as ReturnType<typeof vi.fn>).mockClear();
+    mockGetApiKey.mockReturnValue('custom-key');
+    okOpenAI();
+    await chat('hi');
+    expect(sentHeaders().Authorization).toBe('Bearer custom-key');
+  });
+
+  it('a provider that needs a key still refuses without one, before anything is sent, with the old sentence', async () => {
+    mockGetApiKey.mockReturnValue('');
+    const { ApiError } = await import('./index');
+    for (const [provider, protocol] of [['z.ai', 'openai'], ['anthropic', 'anthropic'], ['openrouter', 'openai'], ['no-such-provider', 'openai']] as const) {
+      useConfig(provider, protocol);
+      await expect(chat('hi'), provider).rejects.toThrow('API key not configured');
+      // an ApiError 401, the status the server would have answered, and the same class the agent turns throw (review A-1)
+      const error = await chat('hi').catch((e: unknown) => e);
+      expect(error, provider).toBeInstanceOf(ApiError);
+      expect((error as InstanceType<typeof ApiError>).status, provider).toBe(401);
+    }
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a key that cannot be sent BEFORE the request timer and the abort listener exist: nothing is left armed (review A-2)', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const [provider, protocol, model] of [['z.ai', 'openai', 'glm-5.3'], ['anthropic', 'anthropic', 'claude-opus-5-5']] as const) {
+        useConfig(provider, protocol, model);
+        for (const key of ['abc\u200bdef', 'abc\u0001def', 'abc\u007fdef']) {
+          mockGetApiKey.mockReturnValue(key);
+          const controller = new AbortController();
+          const listen = vi.spyOn(controller.signal, 'addEventListener');
+          await expect(chat('hi', [], undefined, undefined, undefined, controller.signal), `${provider} ${JSON.stringify(key)}`).rejects.toThrow('This API key cannot be used');
+          expect(vi.getTimerCount(), `${provider} ${JSON.stringify(key)}: timers`).toBe(0);
+          expect(listen, `${provider} ${JSON.stringify(key)}: listener`).not.toHaveBeenCalled();
+        }
+      }
+      expect(global.fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses a key that cannot be sent, as an ApiError 400 that names no part of the key, before the request: the characters describeUnsendableKey knows, and (E7) a control character it does not; on both protocols', async () => {
+    const { ApiError } = await import('./index');
+    for (const [provider, protocol, model] of [['z.ai', 'openai', 'glm-5.3'], ['anthropic', 'anthropic', 'claude-opus-5-5']] as const) {
+      useConfig(provider, protocol, model);
+      for (const [key, text] of [['abc\u200bdef', 'character 4 of the key'], ['abc\u0001def', 'cannot be sent in an HTTP header']] as const) {
+        mockGetApiKey.mockReturnValue(key);
+        const error = await chat('hi').catch((e: unknown) => e);
+        expect(error, `${protocol} ${JSON.stringify(key)}`).toBeInstanceOf(ApiError);
+        expect((error as InstanceType<typeof ApiError>).status).toBe(400);
+        expect((error as Error).message).toContain('This API key cannot be used');
+        expect((error as Error).message).toContain(text);
+        expect((error as Error).message).not.toContain('abc');
+      }
+    }
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('validateApiKey() — the registry answers (step 3.3e)', () => {
+  const sent = (n = 0) => {
+    const [url, opts] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[n];
+    return { url: String(url), headers: opts.headers as Record<string, string>, body: JSON.parse(opts.body as string) as Record<string, unknown> };
+  };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    global.fetch = vi.fn().mockImplementation(async () => new Response('{}', { status: 200 }));
+    mockConfig.get.mockImplementation((key: string) => ({ provider: 'z.ai' } as Record<string, unknown>)[key]);
+    mockResolveBaseUrl.mockImplementation(() => 'https://api.example.com');
+    mockGetApiKey.mockReturnValue('STORED-KEY-OF-THE-ACTIVE-PROVIDER');
+  });
+
+  it('checks the CANDIDATE key and never the stored one', async () => {
+    await validateApiKey('CANDIDATE-KEY', 'z.ai');
+    const request = sent();
+    expect(request.headers.Authorization).toBe('Bearer CANDIDATE-KEY');
+    expect(JSON.stringify(request)).not.toContain('STORED-KEY');
+    expect(mockGetApiKey).not.toHaveBeenCalled();
+  });
+
+  it('asks resolveBaseUrl for the protocol the provider starts on, and takes the default model and the token field from the registry', async () => {
+    await validateApiKey('k', 'z.ai');
+    expect(mockResolveBaseUrl).toHaveBeenLastCalledWith('z.ai', 'openai');
+    expect(sent().url).toBe('https://api.example.com/chat/completions');
+    expect(sent().body).toEqual({ model: 'glm-5.3', messages: [{ role: 'user', content: 'hi' }], max_tokens: 5 });
+    (global.fetch as ReturnType<typeof vi.fn>).mockClear();
+    await validateApiKey('k', 'openai');
+    expect(sent().body.model).toBe('gpt-6.1-sol');
+    expect(sent().body).toHaveProperty('max_completion_tokens', 5);
+    expect(sent().body).not.toHaveProperty('max_tokens');
+    (global.fetch as ReturnType<typeof vi.fn>).mockClear();
+    await validateApiKey('k', 'minimax');
+    expect(mockResolveBaseUrl).toHaveBeenLastCalledWith('minimax', 'anthropic');
+    expect(sent().url).toBe('https://api.example.com/v1/messages');
+    expect(sent().body.model).toBe('MiniMax-M3.1-Flash');
+    expect(sent().headers).toEqual({ 'Content-Type': 'application/json', 'x-api-key': 'k', 'anthropic-version': '2023-06-01' });
+  });
+
+  it('OpenRouter\'s key check carries the attribution headers of the entry (SCHEMA 21 #18 proposed), the others do not', async () => {
+    await validateApiKey('k', 'openrouter');
+    expect(sent().headers).toEqual({ 'Content-Type': 'application/json', Authorization: 'Bearer k', 'HTTP-Referer': 'https://codeep.dev', 'X-Title': 'Codeep' });
+  });
+
+  it('Ollama\'s key check carries no Authorization header, and the custom endpoint\'s only when a candidate is given (SCHEMA 21 #12)', async () => {
+    await validateApiKey('whatever', 'ollama');
+    expect(sent().headers).toEqual({ 'Content-Type': 'application/json' });
+    (global.fetch as ReturnType<typeof vi.fn>).mockClear();
+    await expect(validateApiKey('', 'custom')).resolves.toEqual({ valid: true });
+    expect(sent().headers).toEqual({ 'Content-Type': 'application/json' });
+    (global.fetch as ReturnType<typeof vi.fn>).mockClear();
+    await validateApiKey('c-key', 'custom');
+    expect(sent().headers.Authorization).toBe('Bearer c-key');
+  });
+
+  it('an empty candidate for a provider that needs a key is not sent (E7): the answer says so, and no request leaves', async () => {
+    for (const id of ['z.ai', 'anthropic', 'minimax', 'openrouter']) {
+      await expect(validateApiKey('', id), id).resolves.toEqual({ valid: false, error: 'API key not configured' });
+    }
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('a candidate that cannot be sent is refused with the sentence of chat(): U+200B by describeUnsendableKey, a control character by the header builder', async () => {
+    for (const [key, text] of [['abc​def', 'character 4 of the key'], ['abc\u0001def', 'cannot be sent in an HTTP header']] as const) {
+      const error = await validateApiKey(key, 'z.ai').catch((e: unknown) => e);
+      expect(error, JSON.stringify(key)).toBeInstanceOf(Error);
+      expect((error as Error).message).toContain('This API key cannot be used');
+      expect((error as Error).message).toContain(text);
+    }
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps its answers for the other refusals: an unknown provider and a provider with no address', async () => {
+    await expect(validateApiKey('k', 'no-such-provider')).resolves.toEqual({ valid: false, error: 'Unknown provider: no-such-provider' });
+    mockResolveBaseUrl.mockReturnValueOnce(null);
+    await expect(validateApiKey('k', 'z.ai')).resolves.toEqual({ valid: false, error: 'No endpoint configured for z.ai' });
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 });

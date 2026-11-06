@@ -1015,6 +1015,27 @@ describe('codeep account reads the providers from the registry', () => {
       expect(run.transcript()).toContain('Using ');
     });
 
+    // Step 3.3e (F2, E12): setProvider says whether it could select the provider; "Using <name>" is only for one it did
+    const responsesOnly = (p: ProviderConfig): ProviderConfig => ({ ...p, protocols: [{ protocol: 'openai-responses', baseUrl: 'https://api.openai.com/v1' }] } as unknown as ProviderConfig);
+    const openaiFirst = () => ['openai', 'anthropic', ...BUILT_IN_SOURCE.displayOrder!().filter((id) => id !== 'openai' && id !== 'anthropic')];
+
+    it('skips a provider the CLI cannot select (it offers no protocol the CLI stores) and starts on the next one with a key, announcing only that one', async () => {
+      setProviderSource(source({ openai: responsesOnly }, { display: openaiFirst }));
+      const { io, transcript } = shell({ tty: true });
+      await runAccountSync({ ...io, requests: server({ anthropic: 'sk-ant-0123456789', openai: 'sk-openai-0123456789' }) });
+      expect(config.get('provider')).toBe('anthropic');
+      expect(transcript()).toContain(`  Using ${PROVIDERS.anthropic.name} — change it with /provider\n`);
+      expect(transcript()).not.toContain(`Using ${PROVIDERS.openai.name}`);
+    });
+
+    it('says nothing, and leaves the provider alone, when none of the providers with a key can be selected', async () => {
+      setProviderSource(source({ openai: responsesOnly }, { display: openaiFirst }));
+      const { io, transcript } = shell({ tty: true });
+      await runAccountSync({ ...io, requests: server({ openai: 'sk-openai-0123456789' }) });
+      expect(config.get('provider')).toBe('z.ai');
+      expect(transcript()).not.toContain('Using ');
+    });
+
     it('is never a provider the registry no longer holds, though its key is stored and the old catalogue lists it', async () => {
       setProviderSource({ get: (id) => (id === 'openai' ? null : BUILT_IN_SOURCE.get(id)), ids: () => BUILT_IN_SOURCE.ids!(), displayOrder: () => BUILT_IN_SOURCE.displayOrder!() });
       const { io, transcript } = shell({ tty: true });

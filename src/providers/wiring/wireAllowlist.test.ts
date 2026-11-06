@@ -19,8 +19,8 @@ const allowance = (id: string) => ALLOWANCES.filter((a) => a.id === id);
 const classifyWith = (id: string, d: CellDifference, map: ReadonlyMap<string, Cells>) => classify(d, map, allowance(id));
 
 describe('the list', () => {
-  it('has the four entries of step 3.3d, once each', () => {
-    expect(ALLOWANCES.map((a) => a.id)).toEqual(['15-prototype-wire', '15-prototype-run', '15-prototype-stored-protocol', '5-tools-on-chat']);
+  it('has the four entries of step 3.3d and the one of 3.3e, once each', () => {
+    expect(ALLOWANCES.map((a) => a.id)).toEqual(['15-prototype-wire', '15-prototype-run', '12-validate-ollama-no-auth', '15-prototype-stored-protocol', '5-tools-on-chat']);
   });
   it('every entry names its reason and at least one provider it must hit', () => {
     for (const a of ALLOWANCES) {
@@ -99,10 +99,14 @@ describe('15-prototype-run: only the `run` cell of an agentwire case', () => {
     expect(classifyWith('15-prototype-run', d, base)).toBe('15-prototype-run');
     expect(classifyWith('15-prototype-run', { ...d, field: 'run' }, base)).toBe('15-prototype-run');
   });
-  it('does not excuse the wire cell (it throws on the address in both, and a change there is a real change)', () => {
+  it('excuses the wire cell too since 3.3e (the address is the registry\'s: a prototype name is an unknown provider), but only when it is the unknown provider\'s', () => {
     const d = diff(of('constructor'), 'wire', THROW, 'chat', { run: THROW, wire: THROW }, { run, wire: 'chat' });
-    expect(classifyWith('15-prototype-run', d, base)).toBeNull();
+    expect(classifyWith('15-prototype-run', d, base)).toBe('15-prototype-run');
     expect(classifyWith('15-prototype-run', { ...d, field: 'runner' }, base)).toBeNull();
+    // the unknown provider answers `chat`: any other wire for a prototype name is a real change
+    expect(classifyWith('15-prototype-run', diff(of('constructor'), 'wire', THROW, 'responses', { run: THROW, wire: THROW }, { run, wire: 'responses' }), base)).toBeNull();
+    // and an old wire that was a real answer is not a throw
+    expect(classifyWith('15-prototype-run', diff(of('constructor'), 'wire', 'responses', 'chat', { run, wire: 'responses' }, { run, wire: 'chat' }), base)).toBeNull();
   });
   it('does not excuse a run that is not the unknown provider\'s, or whose old value was a real answer', () => {
     expect(classifyWith('15-prototype-run', diff(of('constructor'), 'run.useNative', '<absent>', true, { run: THROW }, { run: { notice: null, useNative: true } }), base)).toBeNull();
@@ -267,5 +271,30 @@ describe('5-tools-on-chat: Astra and 6.1 Sol on the Chat Completions wire of dir
     const s = spec('fn', 'constructor', 'gpt-6-astra', 'openai');
     const d = diff(s, 'official.chat.native', true, false, { 'official.chat.wire': 'chat' }, { 'official.chat.wire': 'chat' });
     expect(ALLOWANCES.filter((a) => a.accepts(d, live([]))).map((a) => a.id)).toEqual([]);
+  });
+});
+
+describe('12-validate-ollama-no-auth: Ollama\'s key check has no Authorization header, nothing else changes', () => {
+  const of = (provider: string) => spec('validate', provider, '', '', 'catalogue');
+  const request = { url: 'http://localhost:11434/v1/chat/completions', method: 'POST', auth: 'authorization', keys: 'max_tokens,messages,model', model: 'llama3.2' };
+  const old: Cells = { ret: { valid: true }, requests: [request] };
+  const now: Cells = { ret: { valid: true }, requests: [{ ...request, auth: '' }] };
+  const d = diff(of('ollama'), 'requests[0].auth', 'authorization', '', old, now);
+
+  it('accepts the real shape', () => {
+    expect(classifyWith('12-validate-ollama-no-auth', d, live([]))).toBe('12-validate-ollama-no-auth');
+  });
+  it('is about Ollama, the validate kind, the auth cell and the header going away', () => {
+    for (const provider of ['custom', 'z.ai', 'openai', 'no-such-provider']) expect(classifyWith('12-validate-ollama-no-auth', { ...d, spec: of(provider) }, live([])), provider).toBeNull();
+    expect(classifyWith('12-validate-ollama-no-auth', { ...d, spec: { ...of('ollama'), kind: 'agentchat' } }, live([]))).toBeNull();
+    expect(classifyWith('12-validate-ollama-no-auth', { ...d, field: 'requests[0].url' }, live([]))).toBeNull();
+    expect(classifyWith('12-validate-ollama-no-auth', { ...d, old: 'x-api-key' }, live([]))).toBeNull();
+    expect(classifyWith('12-validate-ollama-no-auth', { ...d, new: 'x-api-key' }, live([]))).toBeNull();
+  });
+  it('does not excuse a case where anything else moved (another URL, a changed answer, a lost request)', () => {
+    const other = (cells: Cells) => ({ ...d, newCells: cells });
+    expect(classifyWith('12-validate-ollama-no-auth', other({ ret: { valid: true }, requests: [{ ...request, auth: '', url: 'http://x/v1/chat/completions' }] }), live([]))).toBeNull();
+    expect(classifyWith('12-validate-ollama-no-auth', other({ ret: { valid: false }, requests: [{ ...request, auth: '' }] }), live([]))).toBeNull();
+    expect(classifyWith('12-validate-ollama-no-auth', other({ ret: { valid: true }, requests: [] }), live([]))).toBeNull();
   });
 });

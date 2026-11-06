@@ -470,16 +470,38 @@ export interface FieldDifference {
   field: string;
   old: string;
   new: string;
+  /** The whole recorded and live shapes of the case, headers as `lower-case name -> value` (step 3.3e: lets an allowance state what the WHOLE case must become). Absent in synthetic differences. */
+  oldShape?: unknown;
+  newShape?: unknown;
+}
+
+/**
+ * A shape with each request's header LIST (`[name, value]` pairs, sorted) turned into a map by lower-case name. A list is compared by index, so
+ * one header added or removed shifts every header after it and every field difference says "something else changed"; a map says which header
+ * it was. Step 3.3e: the headers are what moved.
+ */
+export function withHeaderMaps(shape: Shape): unknown {
+  if (!Array.isArray(shape.r)) return shape;
+  return {
+    ...shape,
+    r: shape.r.map((request) => {
+      const headers: Record<string, string> = {};
+      for (const [name, value] of request.headers) headers[name.toLowerCase()] = value;
+      return { ...request, headers };
+    }),
+  };
 }
 
 /** The fields in which two shapes differ (both lists sorted). */
 export function differences(key: string, oldShape: Shape, newShape: Shape): FieldDifference[] {
   const spec = specOf(key);
-  const a = flatten(oldShape);
-  const b = flatten(newShape);
+  const oldMaps = withHeaderMaps(oldShape);
+  const newMaps = withHeaderMaps(newShape);
+  const a = flatten(oldMaps);
+  const b = flatten(newMaps);
   const out: FieldDifference[] = [];
   for (const field of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()) {
-    if (a[field] !== b[field]) out.push({ key, spec, field, old: a[field] ?? '<absent>', new: b[field] ?? '<absent>' });
+    if (a[field] !== b[field]) out.push({ key, spec, field, old: a[field] ?? '<absent>', new: b[field] ?? '<absent>', oldShape: oldMaps, newShape: newMaps });
   }
   return out;
 }

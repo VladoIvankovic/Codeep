@@ -1,5 +1,5 @@
 /**
- * The guard of steps 3.3a, 3.3b, 3.3c and 3.3d (A5, B5, C3, W5): no production file outside the oracle set may use the old functions that the
+ * The guard of steps 3.3a, 3.3b, 3.3c, 3.3d and 3.3e (A5, B5, C3, W5, V4): no production file outside the oracle set may use the old functions that the
  * callers were rewired away from. It reads the files with the TypeScript parser. It first finds the imports of each WATCHED
  * MODULE (src/config/providers, src/utils/tokenTracker, any relative spelling) and then looks at the NAMES taken from it:
  * `import { a as b }`, `import x = require()`, a re-export (`export { a } from`, `export * from`, `export * as ns from`), a
@@ -10,7 +10,7 @@
  * `createRequire` in production is a violation (nothing here needs it, and what it loads cannot be followed). Oracle files
  * are scanned for re-exports of a watched module too (a re-export there would let a caller reach an old function through a file
  * that is not the old module). What it does NOT see: a function reached through a module that is not a watched one and is not
- * an oracle file. A caller that keeps importing a function this guard does not list (the two address functions of 3.3e, the record
+ * an oracle file. A caller that keeps importing a function this guard does not list (`getProviderMcpEndpoints`, the record
  * store and the formatters of tokenTracker) is not a violation; `getProvider` and `PROVIDERS` are COUNTED, see below.
  *
  * The oracle set is the code the golden test (src/providers/golden) uses as its independent witness until step 3.7:
@@ -22,8 +22,9 @@
  * the models of a picker, whether a key is needed, whether the models are fetched: four more names of the first list; the name,
  * the default model and the like were `getProvider` and `PROVIDERS`, see below), 3.3d the wire and the meta (which protocol a request
  * uses, native tools, no-stream, the two notes, the stored protocol and the switch: nine more functions, and three names that moved to
- * src/config/openaiWire.ts), and 3.3e will rewire the addresses, the auth header and the branches by id (DEFERRED_TO_3_3E) and end with a
- * guard for ALL old functions except the ones KEPT_ON_THE_OLD_MODULE names on purpose.
+ * src/config/openaiWire.ts), 3.3e the address and the auth header of a request (`getProviderBaseUrl`, `getProviderAuthHeader`: the entry of the
+ * registry, src/config/providerRequest.ts; the old `validateApiKey` existence check went with them), and 3.3f ends with a guard for ALL old
+ * functions except the ones KEPT_ON_THE_OLD_MODULE names on purpose (the branches by id, `REASONING_TIERS` and the rest are its work).
  *
  * `getProvider` and `PROVIDERS` are not forbidden but COUNTED (step 3.3c, G5): what is left of them is a table of file -> number of
  * uses -> reason (RESIDUAL_OLD_IDENTITY_USES). The test fails when a file uses them more often than the table says, when a file
@@ -70,6 +71,9 @@ export const REWIRED_FUNCTIONS: readonly string[] = [
   'responsesDialectFor',
   'agentTurnReasoningNote',
   'agentToolsNote',
+  // 3.3e: where a request goes and how it is signed (defaultBaseUrlFor, requestHeadersFor of src/config/providerRequest.ts)
+  'getProviderBaseUrl',
+  'getProviderAuthHeader',
   // the read-only seams of step 3.2: the whole old catalogue and the retired map. Oracle and harness use them, production never.
   'legacyCatalogueForGolden',
   'retiredModelReplacements',
@@ -116,9 +120,8 @@ export const WATCHED: readonly WatchedModule[] = [
 ];
 
 /**
- * The two names of the old catalogue that production code still uses after 3.3d, for what is NOT the identity or the wire of a provider:
- * the addresses and the existence check of validateApiKey (3.3e), the keys' variable names (3.4), the hosted tools (phases 5 and 6).
- * Not forbidden: counted per file (RESIDUAL_OLD_IDENTITY_USES).
+ * The two names of the old catalogue that production code still uses after 3.3e, for what is NOT the identity, the wire or the address of a
+ * provider: the keys' variable names (3.4), the hosted tools (phases 5 and 6). Not forbidden: counted per file (RESIDUAL_OLD_IDENTITY_USES).
  */
 export const RESIDUAL_OLD_IDENTITY_NAMES: readonly string[] = ['getProvider', 'PROVIDERS'];
 
@@ -139,10 +142,6 @@ export const RESIDUAL_OLD_IDENTITY_USES: Readonly<Record<string, ResidualUse>> =
     uses: 2,
     reason: 'envApiKey reads `getProvider(id).envKey` and loadAllApiKeys walks `PROVIDERS` for the same field (keys: step 3.4). setProvider\'s use (the stored protocol) went in step 3.3d, and the public re-export `export { PROVIDERS } from` was DELETED in the 3.3c review (R3c-4): nobody imported it, and a use through it was invisible to this table',
   },
-  'src/api/index.ts': {
-    uses: 1,
-    reason: 'validateApiKey is one request: the existence check, the address, the auth header and the model it asks with come from the old entry together (step 3.3e); only the protocol it goes over is the registry\'s since step 3.3d',
-  },
   'src/utils/mcpIntegration.ts': {
     uses: 4,
     reason: 'the hosted tools of Z.AI and MiniMax (MCP endpoints, base URL of the openai protocol): phases 5 and 6, SCHEMA 17',
@@ -150,13 +149,7 @@ export const RESIDUAL_OLD_IDENTITY_USES: Readonly<Record<string, ResidualUse>> =
 };
 
 /**
- * 3.3e, the addresses and the auth header: still used by production code on purpose (`resolveBaseUrl`, `snapshotRequestTarget`, `validateApiKey`).
- * They are the next step's, together with the branches by id and the final guard.
- */
-export const DEFERRED_TO_3_3E: readonly string[] = ['getProviderBaseUrl', 'getProviderAuthHeader'];
-
-/**
- * What the templates do not carry and the final guard (3.3e) will keep allowing on purpose: the hosted tools (Z.AI MCP
+ * What the templates do not carry and the final guard (3.3f) will keep allowing on purpose: the hosted tools (Z.AI MCP
  * endpoints) belong to phases 5 and 6 (SCHEMA 17), and `groupLabel` has no field. `PROVIDERS` is a constant and is not named
  * here, but the 4 uses of it in utils/mcpIntegration.ts are KEPT for the same reason: they stay as a row of
  * RESIDUAL_OLD_IDENTITY_USES, so a 3.3e author who deletes that table because "everything moved" must keep that row.
@@ -164,7 +157,7 @@ export const DEFERRED_TO_3_3E: readonly string[] = ['getProviderBaseUrl', 'getPr
 export const KEPT_ON_THE_OLD_MODULE: readonly string[] = ['getProviderMcpEndpoints'];
 
 /** Every old name production code may still use today (the residual identity names are counted, the others are not looked at). */
-export const DEFERRED_TO_LATER_STEPS: readonly string[] = [...RESIDUAL_OLD_IDENTITY_NAMES, ...DEFERRED_TO_3_3E, ...KEPT_ON_THE_OLD_MODULE];
+export const DEFERRED_TO_LATER_STEPS: readonly string[] = [...RESIDUAL_OLD_IDENTITY_NAMES, ...KEPT_ON_THE_OLD_MODULE];
 
 export interface Violation {
   file: string;

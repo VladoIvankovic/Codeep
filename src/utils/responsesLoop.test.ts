@@ -49,6 +49,13 @@ vi.mock('./history', async (importOriginal) => {
   };
 });
 
+// Every request is signed before it leaves, also the agent turns (step 3.3e, E7): a request to a provider that needs a key without one is refused. The key
+// store has none in a test, so an invented one stands in; nothing here is a real key.
+vi.mock('../config/index', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../config/index')>()),
+  getApiKey: () => 'sk-test-fixture-key-not-real',
+}));
+
 import { runAgent, resetAgentToolsNoticeForTests, NO_ANSWER_NUDGE } from './agent';
 import { config } from '../config/index';
 

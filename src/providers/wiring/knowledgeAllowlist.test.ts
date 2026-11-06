@@ -5,7 +5,7 @@
  * accepts nothing.
  */
 import { describe, expect, it } from 'vitest';
-import { classify, expectedPricingLines, isNotOwn, isOwnId, isPrototypePair } from './knowledgeAllowlist';
+import { acceptsRewindUnselectable, classify, expectedPricingLines, isNotOwn, isOwnId, isPrototypePair } from './knowledgeAllowlist';
 import type { Allowance } from './knowledgeAllowlist';
 import type { CellDifference, Cells, KSpec } from './knowledge';
 import { keyOf } from './knowledge';
@@ -367,5 +367,30 @@ describe('15-persona-prototype-provider stays narrow (added in 3.3c, with the en
     }
     expect(classify(diff(spec('profile', 'constructor', 'glm-5.2', '', 'foreign'), 'valid', 'x', 'y', was, baseline), withBaseline)).toBeNull();
     expect(classify(diff(s, 'valid', 'x', 'y', was, baseline), live())).toBeNull();
+  });
+});
+
+// Step 3.3e (E13): /rewind of a checkpoint whose provider cannot be selected, with the controls written WITH the entry
+describe('13-rewind-unselectable-provider: the active provider and model stay, nothing else', () => {
+  const s = (provider: string, scenario = 'switch') => spec('rewind', provider, 'glm-5.2', scenario, 'foreign');
+  const SHOWN = 'Provider: `z.ai` · Model: `before`';
+  const oldCells: Cells = { model: 'glm-5.3', provider: 'z.ai', shown: "Provider: `no-such-provider` · Model: `glm-5.3` (the checkpoint's `glm-5.2` is no longer offered)" };
+  const newCells: Cells = { model: 'before', provider: 'z.ai', shown: SHOWN };
+  const d = (c: Cells = newCells, scenario = 'switch', provider = 'no-such-provider') => diff(s(provider, scenario), 'model', 'glm-5.3', 'before', oldCells, c);
+
+  it('accepts the real shape in both scenarios', () => {
+    expect(classify(d(), live())).toBe('13-rewind-unselectable-provider');
+    expect(classify(d(newCells, 'unknown'), live())).toBe('13-rewind-unselectable-provider');
+  });
+  it('is about the unknown provider only: not a catalogue provider, not a prototype name, not the `same` scenario', () => {
+    for (const provider of ['z.ai', 'anthropic', 'constructor', 'retired-provider']) expect(acceptsRewindUnselectable(d(newCells, 'switch', provider)), provider).toBe(false);
+    expect(acceptsRewindUnselectable(d(newCells, 'same'))).toBe(false);
+  });
+  it('wants the active model kept and the active provider named: the checkpoint\'s model written, the checkpoint\'s provider shown, a note, another provider are not excused', () => {
+    expect(acceptsRewindUnselectable(d({ ...newCells, model: 'glm-5.2' }))).toBe(false);
+    expect(acceptsRewindUnselectable(d({ ...newCells, shown: "Provider: `no-such-provider` · Model: `before`" }))).toBe(false);
+    expect(acceptsRewindUnselectable(d({ ...newCells, shown: `${SHOWN} (the checkpoint's \`glm-5.2\` is no longer offered)` }))).toBe(false);
+    expect(acceptsRewindUnselectable(d({ ...newCells, provider: 'anthropic' }))).toBe(false);
+    expect(acceptsRewindUnselectable(d({ ...newCells, extra: 1 }))).toBe(false);
   });
 });

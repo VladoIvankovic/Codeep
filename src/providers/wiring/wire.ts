@@ -406,7 +406,12 @@ export async function runCase(spec: WSpec): Promise<Cells> {
       const base = storedLabel === 'anthropic'
         ? (hasOwn(CAT.providers, provider) ? CAT.providers[provider].protocols.anthropic?.baseUrl : undefined) ?? 'https://anthropic.example.test'
         : baseOf(baseLabel, provider);
-      const target = Object.freeze({ providerId: provider, protocol: stored as 'openai', baseUrl: base as string, authHeader: storedLabel === 'anthropic' ? 'x-api-key' as const : 'Bearer' as const, apiKey: FAKE_KEY });
+      // A hand-made snapshot (3.3e: RequestTarget carries `auth` and the ready headers). The headers are the ones the 3.14.0 callers built from `x-api-key`/`Bearer`.
+      const target = Object.freeze({
+        providerId: provider, protocol: stored as 'openai', baseUrl: base as string, apiKey: FAKE_KEY, omitted: [] as const,
+        auth: storedLabel === 'anthropic' ? 'x-api-key' as const : 'bearer' as const,
+        headers: Object.freeze<Record<string, string>>(storedLabel === 'anthropic' ? { 'x-api-key': FAKE_KEY, 'anthropic-version': '2023-06-01' } : { Authorization: `Bearer ${FAKE_KEY}` }),
+      });
       const onChunk = streamLabel === 'stream' ? () => {} : undefined;
       const ended = await attemptAsync(async () => { await agentChat(MESSAGES, 'SYS', onChunk, undefined, undefined, undefined, { providerId: provider, model, protocol: stored as 'openai', target }); return 'ok'; });
       return { ended, requests: netState.requests.map((r) => requestCell(r, base)) };

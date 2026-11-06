@@ -450,14 +450,6 @@ vi.mock('../config/index', () => ({
   Message: {},
 }));
 
-vi.mock('../config/providers', async (importOriginal) => ({
-  // What is left of the old catalogue for a run: the addresses (step 3.3e) and the hosted tools. Whether a provider exists, lists a model,
-  // offers a protocol and sends native tools is the registry's answer (steps 3.3c and 3.3d), not mocked.
-  ...(await importOriginal<typeof import('../config/providers')>()),
-  getProviderBaseUrl: vi.fn(() => 'https://api.example.com'),
-  getProviderAuthHeader: vi.fn(() => 'Bearer sk-test'),
-}));
-
 // recorded usage must not reach the ledger on disk
 vi.mock('./usageLedger', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./usageLedger')>()),
@@ -641,6 +633,42 @@ describe('audit record wiring', () => {
     const [run] = readAuditRuns(auditRoot);
     expect(run, 'the run should still have been recorded').toBeDefined();
     expect(run.outcome).toBe('error');
+  });
+
+  // Step 3.3e (review A-1): a run whose provider needs a key it does not have is refused locally by agentChat as an ApiError 401. runAgent
+  // retries every error that is not a 4xx ApiError, so a bare Error here meant "API key not configured - retrying in 5s (1/3)" at every
+  // iteration and, 25 iterations later, a wrong "safety limit" text. The refusal must end the run on the spot with its own words.
+  it('ends a run at once when agentChat refuses it for a missing key (an ApiError 401): one call, no waiting, the real reason', async () => {
+    const { ApiError } = await import('../api/apiError');
+    mockAgentChat.mockRejectedValue(new ApiError('API key not configured', 401));
+    const notes: string[] = [];
+    const started = Date.now();
+
+    const outcome = await runAgent('do something', {
+      root: auditRoot, name: 'p', type: 'node', structure: '',
+    } as never, { maxIterations: 5, onIteration: (_i: number, m: string) => { notes.push(String(m)); } });
+
+    expect(outcome.success).toBe(false);
+    expect(outcome.error).toBe('API key not configured');
+    expect(mockAgentChat).toHaveBeenCalledTimes(1);
+    expect(notes.filter(n => /retry/i.test(n))).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(3000); // a retry would have waited 5 s
+  });
+
+  it('a bare Error from agentChat is still retried (the control of the test above: the class is what stops the run)', async () => {
+    vi.useFakeTimers();
+    try {
+      mockAgentChat.mockRejectedValue(new Error('API key not configured'));
+      const notes: string[] = [];
+      const run = runAgent('do something', {
+        root: auditRoot, name: 'p', type: 'node', structure: '',
+      } as never, { maxIterations: 2, onIteration: (_i: number, m: string) => { notes.push(String(m)); } });
+      await vi.advanceTimersByTimeAsync(120_000);
+      await run.catch(() => {});
+      expect(notes.some(n => /retrying in 5s \(1\/3\)/.test(n))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('writes nothing anywhere but the project it describes', async () => {

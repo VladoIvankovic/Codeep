@@ -23,6 +23,7 @@
  *   e4-pricing-per-provider  SCHEMA 21 #1    the table of `/usage --detail` lists the active provider's visible models
  *   15-persona-prototype-provider SCHEMA 21 #15 (added in 3.3c)  a bot pinned to `constructor/<model>`: isPersonalityModelPreferenceValid THREW
  *                            ("Cannot read properties of undefined (reading 'some')"), the provider is unknown now and the bot is just not valid
+ *   13-rewind-unselectable-provider  (3.3e spec E13)  /rewind of a checkpoint whose provider cannot be selected keeps the active model and names the active provider
  *   15-rewind-prototype-provider SCHEMA 21 #15 (added in 3.3c)  /rewind of a checkpoint whose PROVIDER is named like a member of Object.prototype:
  *                            3.14.0's setProvider accepted it (this corpus' config spy let it write undefined; the real store throws
  *                            there), setProvider refuses it now and the checkpoint is restored on the active provider
@@ -315,6 +316,20 @@ function acceptsRewindPrototypeProvider(d: CellDifference, live: ReadonlyMap<str
 }
 
 /**
+ * /rewind to a checkpoint of an UNKNOWN provider (step 3.3e, E13): the provider stays (z.ai, the active one in these cases) and so does ITS model; the
+ * checkpoint's model is not written onto it, and the message names the active provider and model. 3.14.0 wrote the checkpoint's model (after a replacement
+ * lookup on the provider that stayed) and printed the checkpoint's provider. The start state of the case is written out here: provider z.ai, model `before`.
+ */
+export function acceptsRewindUnselectable(d: CellDifference): boolean {
+  const { kind, provider, scenario } = d.spec;
+  if (kind !== 'rewind' || provider !== 'no-such-provider' || (scenario !== 'switch' && scenario !== 'unknown')) return false;
+  const old = d.oldCells;
+  const now = d.newCells;
+  return old.provider === 'z.ai' && now.provider === 'z.ai' && now.model === 'before' && now.shown === 'Provider: `z.ai` · Model: `before`' &&
+    Object.keys(now).sort().join(',') === 'model,provider,shown';
+}
+
+/**
  * A bot whose model preference names a provider that is a member of Object.prototype: 3.x took the function for a provider and
  * threw on its (missing) model list; now every cell is the unknown provider's (not valid, no runtime). The old cells must show
  * the throw: that is the defect.
@@ -369,6 +384,13 @@ export const ALLOWANCES: readonly Allowance[] = [
     reason: 'A checkpoint of a provider named like a member of Object.prototype: 3.x setProvider took it for a provider (and, in the real store, threw on the model); it is an unknown provider now, setProvider changes nothing and the checkpoint is restored on the active provider like one of any unknown provider',
     accepts: acceptsRewindPrototypeProvider,
     mustHitProviders: ['constructor', '__proto__', 'toString'],
+  },
+  {
+    id: '13-rewind-unselectable-provider',
+    schema: '3.3e spec E13',
+    reason: 'A checkpoint of a provider that cannot be selected (here: one the registry does not know) leaves the active provider in place AND its model alone: the checkpoint\'s model belongs to the provider that could not be selected. The message names the active provider and model. 3.14.0 wrote the checkpoint\'s model onto the provider that stayed and printed the checkpoint\'s provider',
+    accepts: (d) => acceptsRewindUnselectable(d),
+    mustHitProviders: ['no-such-provider'],
   },
   {
     id: 'e4-pricing-per-provider',

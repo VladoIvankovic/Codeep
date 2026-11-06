@@ -751,10 +751,8 @@ Commands (in chat):
     if (!newKey) { console.log('\nSetup cancelled.'); process.exit(0); }
     apiKey = newKey;
   }
-  // No API key needed for providers like Ollama
-  if (!apiKey && providerInfo(config.get('provider'))?.noApiKey === true) {
-    apiKey = 'ollama';
-  }
+  // A provider that needs no key (Ollama, a custom endpoint) is not asked for one above; nothing below reads `apiKey`, and no request
+  // carries a stand-in for it any more (SCHEMA 21 #12, 3.3e).
 
   const isProject = isProjectDirectory(projectPath);
   const hasRead = hasReadPermission(projectPath);

@@ -264,3 +264,30 @@ describe('login-flag-absent', () => {
     expect(classify(link(1, 'https://z.ai/subscribe?ic=X', 'https://z.ai/subscribe'), live())).toBe('20q11-key-link');
   });
 });
+
+// Step 3.3e: the two snapshot entries, with their controls
+describe('12-target-stand-in-key and 3-target-no-entry-auth: the snapshot cells of a keyless provider and of the provider without an OpenAI entry', () => {
+  const target = (provider: string) => spec('target', provider, '', '', 'catalogue');
+  const cells = (apiKey: string, authHeader: string): Cells => ({ apiKey, authHeader });
+  it('12 accepts the literal `ollama` becoming empty for Ollama and the custom endpoint, nothing else', () => {
+    for (const provider of ['ollama', 'custom']) {
+      expect(classify(diff(target(provider), 'apiKey', 'ollama', '', cells('ollama', 'Bearer'), cells('', 'Bearer')), live()), provider).toBe('12-target-stand-in-key');
+    }
+    for (const provider of ['z.ai', 'openai', 'anthropic', 'no-such-provider', 'constructor']) {
+      expect(classify(diff(target(provider), 'apiKey', 'ollama', '', cells('ollama', 'Bearer'), cells('', 'Bearer')), live()), provider).toBeNull();
+    }
+    expect(classify(diff(target('ollama'), 'apiKey', 'ollama', 'other', cells('ollama', 'Bearer'), cells('other', 'Bearer')), live())).toBeNull();
+    expect(classify(diff(target('ollama'), 'apiKey', 'sk-real', '', cells('sk-real', 'Bearer'), cells('', 'Bearer')), live())).toBeNull();
+    expect(classify(diff(target('ollama'), 'apiKey', 'ollama', '', cells('ollama', 'Bearer'), cells('', 'x-api-key')), live())).toBeNull();
+    expect(classify(diff(target('ollama'), 'apiKey', 'ollama', '', cells('ollama', 'Bearer'), { apiKey: '', authHeader: 'Bearer', extra: 1 }), live())).toBeNull();
+    expect(classify(diff({ ...target('ollama'), kind: 'current' }, 'apiKey', 'ollama', '', cells('ollama', 'Bearer'), cells('', 'Bearer')), live())).toBeNull();
+  });
+  it('3 accepts Bearer becoming x-api-key for `anthropic` only', () => {
+    expect(classify(diff(target('anthropic'), 'authHeader', 'Bearer', 'x-api-key', cells('', 'Bearer'), cells('', 'x-api-key')), live())).toBe('3-target-no-entry-auth');
+    for (const provider of ['z.ai', 'minimax', 'ollama', 'no-such-provider']) {
+      expect(classify(diff(target(provider), 'authHeader', 'Bearer', 'x-api-key', cells('', 'Bearer'), cells('', 'x-api-key')), live()), provider).toBeNull();
+    }
+    expect(classify(diff(target('anthropic'), 'authHeader', 'x-api-key', 'Bearer', cells('', 'x-api-key'), cells('', 'Bearer')), live())).toBeNull();
+    expect(classify(diff(target('anthropic'), 'authHeader', 'Bearer', 'x-api-key', cells('', 'Bearer'), cells('ollama', 'x-api-key')), live())).toBeNull();
+  });
+});

@@ -89,7 +89,77 @@ describe('#5 explains a tools request that became the text-tool request, for Ast
       expect(ok('gpt-6-astra', 'proxy', field, '"x"', '<absent>'), field).toBeNull();
     }
   });
-  it('is one entry among three, each difference has at most one explanation', () => {
-    expect(ALLOWANCES.map((a) => a.id)).toEqual(['7-cap-on-plain-chat', '2-model-cap-128000', '5-tools-on-chat']);
+  it('is one entry among six, each difference has at most one explanation', () => {
+    expect(ALLOWANCES.map((a) => a.id)).toEqual(['7-cap-on-plain-chat', '2-model-cap-128000', '5-tools-on-chat', '12-no-stand-in-key', '4-zai-anthropic-bearer', '18-openrouter-attribution']);
+  });
+});
+
+// Step 3.3e: the three entries about the headers (#12, #4, #18 proposed), with the controls written WITH them. A difference is accepted only when the
+// HEADERS of the whole case became exactly what the entry says, so each control is a case that is nearly right.
+describe('the header entries state what the whole case becomes (negative controls)', () => {
+  type Headers = Record<string, string>;
+  const KEY = '<KEY>';
+  const shape = (...requests: Headers[]) => ({ r: requests.map((headers) => ({ via: 'fetch', method: 'POST', url: 'https://x.test/v1/chat/completions', headers, body: { model: 'm' } })), t: [30000], x: 'ok' });
+  const hdr = (path: string, provider: string, before: Headers[], after: Headers[], field = 'r[0].headers.authorization'): FieldDifference => ({
+    key: 'k', spec: { path, provider, model: 'm', tier: 'auto', tools: 0, maxTokens: 1, temperature: 0.7, variant: '' } as never, field, old: '"x"', new: '<absent>',
+    oldShape: shape(...before), newShape: shape(...after),
+  });
+  const JSON_CT = { 'content-type': 'application/json' };
+  const BRAND = { 'http-referer': 'https://codeep.dev', 'x-title': 'Codeep' };
+
+  it('#12 explains the Authorization header of Ollama going away, on every request of the case, and nothing else', () => {
+    const ok = (path: string) => classify(hdr(path, 'ollama', [{ ...JSON_CT, authorization: 'Bearer ollama' }], [JSON_CT]));
+    for (const path of ['chat-openai', 'agent-openai', 'fallback-openai', 'planner-openai', 'validate']) expect(ok(path), path).toBe('12-no-stand-in-key');
+    expect(classify(hdr('agent-openai', 'ollama', [{ ...JSON_CT, authorization: 'Bearer ollama' }, { ...JSON_CT, authorization: 'Bearer ollama' }], [JSON_CT, JSON_CT]))).toBe('12-no-stand-in-key');
+    // only one of two requests lost it
+    expect(classify(hdr('agent-openai', 'ollama', [{ ...JSON_CT, authorization: 'Bearer ollama' }, { ...JSON_CT, authorization: 'Bearer ollama' }], [JSON_CT, { ...JSON_CT, authorization: 'Bearer ollama' }]))).toBeNull();
+    // another header went with it, or one was added
+    expect(classify(hdr('chat-openai', 'ollama', [{ ...JSON_CT, authorization: 'Bearer ollama' }], [{}]))).toBeNull();
+    expect(classify(hdr('chat-openai', 'ollama', [{ ...JSON_CT, authorization: 'Bearer ollama' }], [{ ...JSON_CT, 'x-api-key': KEY }]))).toBeNull();
+    // any other provider, and the Anthropic paths (Ollama has none)
+    for (const provider of ['custom', 'z.ai', 'openai', 'no-such-provider']) expect(classify(hdr('chat-openai', provider, [{ ...JSON_CT, authorization: 'Bearer ollama' }], [JSON_CT])), provider).toBeNull();
+    expect(classify(hdr('chat-anthropic', 'ollama', [{ ...JSON_CT, authorization: 'Bearer ollama' }], [JSON_CT]))).toBeNull();
+    // a request that never had the header is not a difference this entry knows
+    expect(classify(hdr('chat-openai', 'ollama', [JSON_CT], [JSON_CT]))).toBeNull();
+    // only header fields, not a body field
+    expect(classify({ ...hdr('chat-openai', 'ollama', [{ ...JSON_CT, authorization: 'Bearer ollama' }], [JSON_CT]), field: 'r[0].body.model' })).toBeNull();
+    // no whole case at all: a synthetic field difference alone explains nothing
+    expect(classify({ ...hdr('chat-openai', 'ollama', [], []), oldShape: undefined, newShape: undefined })).toBeNull();
+  });
+
+  it('#4 explains x-api-key becoming Authorization: Bearer with the same key, for z.ai and z.ai-cn on the Anthropic paths only', () => {
+    const before = { ...JSON_CT, 'anthropic-version': '2023-06-01', 'x-api-key': KEY };
+    const after = { ...JSON_CT, 'anthropic-version': '2023-06-01', authorization: `Bearer ${KEY}` };
+    for (const provider of ['z.ai', 'z.ai-cn']) {
+      for (const path of ['chat-anthropic', 'agent-anthropic', 'fallback-anthropic', 'planner-anthropic']) expect(classify(hdr(path, provider, [before], [after], 'r[0].headers.x-api-key')), `${provider} ${path}`).toBe('4-zai-anthropic-bearer');
+    }
+    // the providers that must KEEP x-api-key, and the OpenAI paths of Z.AI
+    for (const provider of ['minimax', 'minimax-cn', 'deepseek', 'anthropic', 'openai', 'no-such-provider']) expect(classify(hdr('chat-anthropic', provider, [before], [after], 'r[0].headers.x-api-key')), provider).toBeNull();
+    expect(classify(hdr('chat-openai', 'z.ai', [before], [after], 'r[0].headers.x-api-key'))).toBeNull();
+    expect(classify(hdr('validate', 'z.ai', [before], [after], 'r[0].headers.x-api-key'))).toBeNull();
+    // both auth headers at once, the key changed, the bearer without a key, the wrong scheme
+    expect(classify(hdr('chat-anthropic', 'z.ai', [before], [{ ...after, 'x-api-key': KEY }], 'r[0].headers.x-api-key'))).toBeNull();
+    expect(classify(hdr('chat-anthropic', 'z.ai', [before], [{ ...after, authorization: 'Bearer other' }], 'r[0].headers.x-api-key'))).toBeNull();
+    expect(classify(hdr('chat-anthropic', 'z.ai', [before], [{ ...after, authorization: KEY }], 'r[0].headers.x-api-key'))).toBeNull();
+    expect(classify(hdr('chat-anthropic', 'z.ai', [before], [{ ...JSON_CT, authorization: `Bearer ${KEY}` }], 'r[0].headers.x-api-key'))).toBeNull(); // anthropic-version dropped
+    // one of two requests moved only
+    expect(classify(hdr('agent-anthropic', 'z.ai', [before, before], [after, before], 'r[0].headers.x-api-key'))).toBeNull();
+  });
+
+  it('#18 explains the two attribution headers appearing on the requests of OpenRouter that had none, with exactly these values', () => {
+    const plain = { ...JSON_CT, authorization: `Bearer ${KEY}` };
+    const branded = { ...plain, ...BRAND };
+    for (const path of ['planner-openai', 'fallback-openai', 'agent-openai', 'validate']) expect(classify(hdr(path, 'openrouter', [plain], [branded], 'r[0].headers.http-referer')), path).toBe('18-openrouter-attribution');
+    // the second request of an agent turn (the text-tool fallback after a refused tools request) gains them, the first has them already
+    expect(classify(hdr('agent-openai', 'openrouter', [branded, plain], [branded, branded], 'r[1].headers.http-referer'))).toBe('18-openrouter-attribution');
+    // not another provider, not one header, not other values, not renamed
+    for (const provider of ['z.ai', 'openai', 'ollama', 'custom', 'no-such-provider']) expect(classify(hdr('planner-openai', provider, [plain], [branded], 'r[0].headers.http-referer')), provider).toBeNull();
+    expect(classify(hdr('planner-openai', 'openrouter', [plain], [{ ...plain, 'x-title': 'Codeep' }], 'r[0].headers.x-title'))).toBeNull();
+    expect(classify(hdr('planner-openai', 'openrouter', [plain], [{ ...plain, ...BRAND, 'x-title': 'Other' }], 'r[0].headers.x-title'))).toBeNull();
+    expect(classify(hdr('planner-openai', 'openrouter', [plain], [{ ...plain, ...BRAND, 'x-extra': '1' }], 'r[0].headers.x-extra'))).toBeNull();
+    // chat() already sends them: the entry does not excuse a change to a request that had them
+    expect(classify(hdr('chat-openai', 'openrouter', [branded], [{ ...branded, 'http-referer': 'https://other.test' }], 'r[0].headers.http-referer'))).toBeNull();
+    // the Anthropic paths do not exist for OpenRouter
+    expect(classify(hdr('chat-anthropic', 'openrouter', [plain], [branded], 'r[0].headers.http-referer'))).toBeNull();
   });
 });

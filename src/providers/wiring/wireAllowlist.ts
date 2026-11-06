@@ -10,7 +10,8 @@
  * Step 3.3d. Entries:
  *   15-prototype-wire              SCHEMA 21 #15 (spec H10)  a provider named like a member of Object.prototype is an UNKNOWN provider now (the pure
  *                                  decisions, the protocols it offers, an agent turn, the key check): 3.14.0 threw ("Cannot read properties of undefined")
- *   15-prototype-run               SCHEMA 21 #15 (H10)       the same for the two inline decisions of runAgent (native-tools prompt, the notice)
+ *   15-prototype-run               SCHEMA 21 #15 (H10)       the same for the two inline decisions of runAgent (native-tools prompt, the notice); since 3.3e also the `wire` cell
+ *   12-validate-ollama-no-auth     SCHEMA 21 #12 (3.3e, E4)  Ollama's key check carries no Authorization header
  *   15-prototype-stored-protocol   SCHEMA 21 #15 (H10)       a STORED PROTOCOL named like a member of Object.prototype is no protocol the provider has
  *   5-tools-on-chat                SCHEMA 21 #5  (H6)        GPT-6 Astra and 6.1 Sol on Chat Completions send no native tools from the first request
  */
@@ -67,14 +68,27 @@ function acceptsPrototypeWire(d: CellDifference, live: ReadonlyMap<string, Cells
   return oldThrew(d) && sameAsUnknownProvider(d, live);
 }
 
-/** runAgent's two decisions (agentwire cells `run`): only the `run` cell moved; the `wire` cell of the same case still throws on the address (3.3e). */
+/**
+ * runAgent's two decisions (agentwire cells `run`) and, since step 3.3e, the `wire` cell too (agentOpenAIWire asks the address of the OpenAI chain, which is the
+ * registry's now and answers `null` for a prototype name instead of throwing): the cell is the unknown provider's.
+ */
 function acceptsPrototypeRun(d: CellDifference, live: ReadonlyMap<string, Cells>): boolean {
   if (!PROTOTYPE_NAMES.has(d.spec.provider) || d.spec.kind !== 'agentwire') return false;
-  if (d.field !== 'run' && !d.field.startsWith('run.')) return false;
+  const cell = d.field === 'wire' ? 'wire' : d.field === 'run' || d.field.startsWith('run.') ? 'run' : null;
+  if (cell === null) return false;
   const baseline = live.get(unknownProviderKey(d.spec));
   if (!baseline) return false;
-  const old = d.oldCells.run;
-  return typeof old === 'string' && old.startsWith('throw: ') && JSON.stringify(d.newCells.run) === JSON.stringify(baseline.run);
+  const old = d.oldCells[cell];
+  return typeof old === 'string' && old.startsWith('throw: ') && JSON.stringify(d.newCells[cell]) === JSON.stringify(baseline[cell]);
+}
+
+/** Ollama needs no key (`auth: none`): the key check's one request has no Authorization header; 3.14.0 sent `Bearer <candidate>` (step 3.3e, SCHEMA 21 #12). */
+function acceptsValidateNoAuth(d: CellDifference): boolean {
+  if (d.spec.kind !== 'validate' || d.spec.provider !== 'ollama' || d.field !== 'requests[0].auth') return false;
+  if (d.old !== 'authorization' || d.new !== '') return false;
+  // nothing else moved: the same request (url, method, keys, model) and the same answer
+  const strip = (cells: Cells): unknown => ({ ...cells, requests: Array.isArray(cells.requests) ? cells.requests.map((r) => (r !== null && typeof r === 'object' ? { ...(r as Record<string, unknown>), auth: '' } : r)) : cells.requests });
+  return JSON.stringify(strip(d.oldCells)) === JSON.stringify(strip(d.newCells));
 }
 
 /** A stored protocol that is a member of Object.prototype used to be "offered" by every provider (`protocols['constructor']` is a function). */
@@ -161,6 +175,14 @@ export const ALLOWANCES: readonly Allowance[] = [
     accepts: acceptsPrototypeRun,
     mustHitProviders: ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf'],
     mustHitKinds: ['agentwire'],
+  },
+  {
+    id: '12-validate-ollama-no-auth',
+    schema: '21 #12 (3.3e, spec E4)',
+    reason: 'The key check of Ollama (`auth: none`) sends no Authorization header; 3.14.0 sent `Bearer <candidate>` to a server that needs none',
+    accepts: acceptsValidateNoAuth,
+    mustHitProviders: ['ollama'],
+    mustHitKinds: ['validate'],
   },
   {
     id: '15-prototype-stored-protocol',
