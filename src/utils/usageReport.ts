@@ -14,7 +14,7 @@
  * day a clock goes back lists one date twice and on the day it goes forward
  * misses one.
  */
-import { PROVIDERS } from '../config/providers';
+import { providerInfo } from '../config/providerRegistry';
 import { formatTokenCount } from './tokenTracker';
 import { localDate, readUsageReport, type DayUsage, type ModelTokens, type UsageReportData } from './usageLedger';
 
@@ -55,10 +55,10 @@ function sumModels(models: Record<string, ModelTokens>): number {
 }
 
 /** A provider's display name, or null for an id that is not one of ours
- *  (`PROVIDERS` is a plain object: an id named `constructor` is no provider). */
+ *  (the registry answers null for an id named `constructor` too). */
 function providerName(id: string | null): string | null {
-  if (id === null || !Object.prototype.hasOwnProperty.call(PROVIDERS, id)) return null;
-  return PROVIDERS[id].name;
+  if (id === null) return null;
+  return providerInfo(id)?.name ?? null;
 }
 
 /**

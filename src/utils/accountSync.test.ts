@@ -14,6 +14,9 @@ import {
   type Answer,
 } from './accountSync';
 import type { SyncResult } from './codeepCloud';
+import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from '../config/providerRegistry';
+import type { ProviderSource } from '../config/providerRegistry';
+import type { ProviderConfig } from '../providers';
 
 /**
  * `codeep account sync` on a new machine, and `codeep account push`. Sync
@@ -924,5 +927,136 @@ describe('askOnTerminal', () => {
     await t.typeAfter('Go? [Y/n] ', 'y\r');
     expect(await answer).toBe('y');
     expect(t.input.isRaw).toBe(false);
+  });
+});
+
+
+// ---------------------------------------------------------------- who the providers are comes from the registry (step 3.3c)
+
+describe('codeep account reads the providers from the registry', () => {
+  afterEach(() => resetProviderSource());
+
+  /** The built-in providers, a few of them changed by `patch`, in the orders given. */
+  function source(patch: Record<string, (p: ProviderConfig) => ProviderConfig>, order: { ids?: () => readonly string[]; display?: () => readonly string[] } = {}): ProviderSource {
+    return {
+      get: (id) => {
+        const base = BUILT_IN_SOURCE.get(id);
+        return base && patch[id] ? patch[id](base) : base;
+      },
+      ids: order.ids ?? (() => BUILT_IN_SOURCE.ids!()),
+      displayOrder: order.display ?? (() => BUILT_IN_SOURCE.displayOrder!()),
+    };
+  }
+  /** The provider with its first protocol on this auth. */
+  const withAuth = (auth: string) => (p: ProviderConfig): ProviderConfig => ({ ...p, protocols: p.protocols.map((entry, i) => (i === 0 ? { ...entry, auth } : entry)) } as ProviderConfig);
+
+  describe('whether a machine has an API key (the question of a sync without --keys)', () => {
+    it('does not count a key under a provider the registry says needs none: it asks (3.14.0 counted every provider but the keyless ones of its own table)', async () => {
+      setProviderSource(source({ anthropic: withAuth('none') }));
+      await setApiKey('sk-ant-0123456789', 'anthropic');
+      const { io, asked } = shell({ tty: true, answers: [''] });
+      expect(await runAccountSync({ ...io, requests: server({}) })).toBe(0);
+      expect(asked).toEqual([KEY_QUESTION]);
+    });
+
+    it('counts a key under a provider the registry says needs one, though the old catalogue called it keyless: it does not ask', async () => {
+      setProviderSource(source({ ollama: withAuth('bearer') }));
+      await setApiKey('sk-o-0123456789', 'ollama');
+      const { io, asked, transcript } = shell({ tty: true });
+      expect(await runAccountSync({ ...io, requests: server({}) })).toBe(0);
+      expect(asked).toEqual([]);
+      expect(transcript()).toContain(OFF_SKIPPED);
+    });
+
+    it('counts the keys of the built-in providers as it always did: a key under openai is a key, one under ollama or custom is not', async () => {
+      await setApiKey('sk-openai-0123456789', 'openai');
+      let run = shell({ tty: true });
+      await runAccountSync({ ...run.io, requests: server({}) });
+      expect(run.asked).toEqual([]);
+      await clearApiKey('openai');
+      await setApiKey('sk-o-0123456789', 'ollama');
+      await setApiKey('sk-c-0123456789', 'custom');
+      run = shell({ tty: true, answers: [''] });
+      await runAccountSync({ ...run.io, requests: server({}) });
+      expect(run.asked).toEqual([KEY_QUESTION]);
+    });
+  });
+
+  describe('the provider chosen after a pull', () => {
+    beforeEach(() => { config.set('syncKeysToCloud', true); });
+
+    it('is the first in the registry\'s DISPLAY order (not the catalogue\'s declaration order, not the server\'s)', async () => {
+      setProviderSource(source({}, { display: () => ['openai', 'anthropic', ...BUILT_IN_SOURCE.displayOrder!().filter((id) => id !== 'openai' && id !== 'anthropic')] }));
+      const { io, transcript } = shell({ tty: true });
+      await runAccountSync({ ...io, requests: server({ anthropic: 'sk-ant-0123456789', openai: 'sk-openai-0123456789' }) });
+      expect(config.get('provider')).toBe('openai');
+      expect(transcript()).toContain(`  Using ${PROVIDERS.openai.name} — change it with /provider\n`);
+    });
+
+    it('names the provider as the registry does', async () => {
+      setProviderSource(source({ anthropic: (p) => ({ ...p, name: 'Renamed Anthropic' }) as ProviderConfig }));
+      const { io, transcript } = shell({ tty: true });
+      await runAccountSync({ ...io, requests: server({ anthropic: 'sk-ant-0123456789' }) });
+      expect(transcript()).toContain('  Using Renamed Anthropic — change it with /provider\n');
+    });
+
+    it('stays when the registry says the current provider needs no key (z.ai made keyless), and moves when it says it needs one (ollama)', async () => {
+      setProviderSource(source({ 'z.ai': withAuth('none') }));
+      let run = shell({ tty: true });
+      await runAccountSync({ ...run.io, requests: server({ openai: 'sk-openai-0123456789' }) });
+      expect(config.get('provider')).toBe('z.ai');
+      expect(run.transcript()).not.toContain('Using ');
+
+      setProviderSource(source({ ollama: withAuth('bearer') }));
+      config.set('provider', 'ollama');
+      run = shell({ tty: true });
+      await runAccountSync({ ...run.io, requests: server({ openai: 'sk-openai-0123456789' }) });
+      expect(config.get('provider')).toBe('openai');
+      expect(run.transcript()).toContain('Using ');
+    });
+
+    it('is never a provider the registry no longer holds, though its key is stored and the old catalogue lists it', async () => {
+      setProviderSource({ get: (id) => (id === 'openai' ? null : BUILT_IN_SOURCE.get(id)), ids: () => BUILT_IN_SOURCE.ids!(), displayOrder: () => BUILT_IN_SOURCE.displayOrder!() });
+      const { io, transcript } = shell({ tty: true });
+      await runAccountSync({ ...io, requests: server({ openai: 'sk-openai-0123456789' }) });
+      expect(config.get('provider')).toBe('z.ai');
+      expect(transcript()).not.toContain('Using ');
+    });
+  });
+
+  describe('codeep account push, the keys it leaves out because they come from the environment', () => {
+    beforeEach(() => { config.set('syncKeysToCloud', true); });
+    const skippedNames = (lines: string[]): string[] => (lines.join('\n').split('(not uploaded): ')[1] ?? '').split('\n')[0].split(', ');
+    function pushLog() {
+      const lines: string[] = [];
+      return { lines, io: { log: (l: string) => { lines.push(l); }, write: (t: string) => { lines.push(t); }, stdinIsTTY: false, stdoutIsTTY: false } };
+    }
+
+    it('names them in the registry\'s DECLARATION order, with the registry\'s names', async () => {
+      vi.stubEnv('OPENAI_API_KEY', 'env-openai-0123456789');
+      vi.stubEnv('ANTHROPIC_API_KEY', 'env-ant-0123456789');
+      const ids = BUILT_IN_SOURCE.ids!();
+      // anthropic declared first: the line names it before OpenAI (the catalogue declares openai before anthropic)
+      setProviderSource(source({ anthropic: (p) => ({ ...p, name: 'Renamed Anthropic' }) as ProviderConfig }, { ids: () => ['anthropic', ...ids.filter((id) => id !== 'anthropic')] }));
+      const { lines, io } = pushLog();
+      expect(await runAccountPush({ ...io, requests: server({}) })).toBe(0);
+      expect(skippedNames(lines)).toEqual(['Renamed Anthropic', PROVIDERS.openai.name]);
+    });
+
+    it('with the built-in order names OpenAI before Anthropic, as 3.14.0 did, whatever the display order is', async () => {
+      vi.stubEnv('OPENAI_API_KEY', 'env-openai-0123456789');
+      vi.stubEnv('ANTHROPIC_API_KEY', 'env-ant-0123456789');
+      const { lines, io } = pushLog();
+      await runAccountPush({ ...io, requests: server({}) });
+      expect(skippedNames(lines)).toEqual([PROVIDERS.openai.name, PROVIDERS.anthropic.name]);
+    });
+
+    it('walks the registry\'s providers: one the registry no longer holds is not looked at, though the old catalogue lists it', async () => {
+      vi.stubEnv('OPENAI_API_KEY', 'env-openai-0123456789');
+      setProviderSource({ get: (id) => (id === 'openai' ? null : BUILT_IN_SOURCE.get(id)), ids: () => BUILT_IN_SOURCE.ids!() });
+      const { lines, io } = pushLog();
+      await runAccountPush({ ...io, requests: server({}) });
+      expect(lines.join('\n')).not.toContain('Skipped');
+    });
   });
 });

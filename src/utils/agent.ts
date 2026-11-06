@@ -288,8 +288,11 @@ export async function resolveDelegateModel(spec: string, current: AgentModelRunt
   if (slash < 0) return { ...current, model: spec };
   const providerId = spec.slice(0, slash);
   const model = spec.slice(slash + 1);
+  // Whether the prefix names a provider is the registry's answer (step 3.3c); which protocols it offers is the wire and stays on
+  // the old catalogue until 3.3d, so a provider the old catalogue cannot serve is not switched to either.
+  const { providerInfo } = await import('../config/providerRegistry');
   const { getProvider } = await import('../config/providers');
-  const provider = getProvider(providerId);
+  const provider = providerInfo(providerId) ? getProvider(providerId) : null;
   if (!provider) return { ...current, model };
   const protocol = providerId === current.providerId && provider.protocols[current.protocol]
     ? current.protocol

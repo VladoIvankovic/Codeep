@@ -38,8 +38,7 @@ import {
   ProjectContext,
 } from '../utils/project';
 import { getCurrentVersion, checkForUpdates, getUpdateInstructions } from '../utils/update';
-import { getProvider, getProviderList, isNoApiKeyProvider } from '../config/providers';
-import { resolveFor } from '../config/providerRegistry';
+import { listProviders, providerInfo, resolveFor } from '../config/providerRegistry';
 import { onLearnedNotice } from '../api/selfCorrection';
 import { displayTier } from '../providers/index';
 import { getRecordCount } from '../utils/tokenTracker';
@@ -275,8 +274,6 @@ function makeCtx(): AppCommandContext {
 
 function getStatus(): StatusInfo {
   const provider = getCurrentProvider();
-  const providers = getProviderList();
-  const providerInfo = providers.find(p => p.id === provider.id);
   const stats = getSessionStats();
   // Show the thinking-effort tier beside the model. Resolve the (global) tier
   // to what THIS model actually runs — e.g. a global 'low' shows as 'high' on
@@ -285,7 +282,7 @@ function getStatus(): StatusInfo {
   const reasoningEffort = resolved !== 'auto' ? resolved : undefined;
   return {
     version: getCurrentVersion(),
-    provider: providerInfo?.name || 'Unknown',
+    provider: providerInfo(provider.id)?.name || 'Unknown',
     model: config.get('model'),
     agentMode: config.get('agentMode') || 'off',
     reasoningEffort,
@@ -509,7 +506,8 @@ async function handleCommand(command: string, args: string[]): Promise<void> {
 // ─── Login flow (full-screen, pre-app) ───────────────────────────────────────
 
 async function showLoginFlow(): Promise<string | null> {
-  return runLoginFlow({ providers: getProviderList(), setProvider, setApiKey, hint: syncKeysLoginHint() });
+  const providers = listProviders().map(p => ({ id: p.id, name: p.name, description: p.description, subscribeUrl: p.keyUrl, noApiKey: p.noApiKey }));
+  return runLoginFlow({ providers, setProvider, setApiKey, hint: syncKeysLoginHint() });
 }
 
 // ─── Session picker ───────────────────────────────────────────────────────────
@@ -748,13 +746,13 @@ Commands (in chat):
   ensureDeviceRegistered();
   let apiKey: string | null = await loadApiKey();
 
-  if (!apiKey && !isNoApiKeyProvider(config.get('provider'))) {
+  if (!apiKey && providerInfo(config.get('provider'))?.noApiKey !== true) {
     const newKey = await showLoginFlow();
     if (!newKey) { console.log('\nSetup cancelled.'); process.exit(0); }
     apiKey = newKey;
   }
   // No API key needed for providers like Ollama
-  if (!apiKey && isNoApiKeyProvider(config.get('provider'))) {
+  if (!apiKey && providerInfo(config.get('provider'))?.noApiKey === true) {
     apiKey = 'ollama';
   }
 
@@ -880,7 +878,7 @@ Commands (in chat):
     const providerId = config.get('provider');
     return welcomeContent({
       version,
-      providerName: getProvider(providerId)?.name ?? providerId,
+      providerName: providerInfo(providerId)?.name ?? providerId,
       model: config.get('model'),
       projectPath,
       hasProjectContext: projectContext !== null,

@@ -346,8 +346,26 @@ describe('the snapshot itself', () => {
   it('gives a provider that needs no key the stand-in value, and an unknown key as empty', () => {
     useConfig(A);
     expect(snapshotRequestTarget('ollama', 'openai', 'http://localhost:11434/v1').apiKey).toBe('ollama');
+    // which providers need no key is the registry's answer (step 3.3c); the literal is still 3.x's (SCHEMA 21 #12)
+    expect(snapshotRequestTarget('custom', 'openai', 'http://localhost:8000/v1').apiKey).toBe('ollama'); // auth bearer-optional
     cfg.keys[A] = '';
     expect(snapshotRequestTarget(A, 'openai', 'https://a.example.test/v1').apiKey).toBe('');
+  });
+
+  it('asks the REGISTRY which providers need no key: a keyless provider under any id gets the stand-in, one made to need a key does not', async () => {
+    const { setProviderSource, resetProviderSource, BUILT_IN_SOURCE } = await import('../config/providerRegistry');
+    const keyless = { id: 'keyless-x', name: 'x', kind: 'generic', envKey: [], flatFee: false, quirks: {}, families: [], request: {}, models: { list: [], endpoint: null }, protocols: [{ protocol: 'openai-chat', baseUrl: 'http://x.example.test/v1', auth: 'none' }] };
+    const ollama = BUILT_IN_SOURCE.get('ollama')!;
+    const needsKey = { ...ollama, protocols: ollama.protocols.map((p) => ({ ...p, auth: 'bearer' })) };
+    useConfig(A);
+    setProviderSource({ get: (id) => (id === 'keyless-x' ? (keyless as never) : id === 'ollama' ? (needsKey as never) : BUILT_IN_SOURCE.get(id)), ids: () => BUILT_IN_SOURCE.ids!() });
+    try {
+      expect(snapshotRequestTarget('keyless-x', 'openai', 'http://x.example.test/v1').apiKey).toBe('ollama');
+      expect(snapshotRequestTarget('ollama', 'openai', 'http://localhost:11434/v1').apiKey).toBe('');
+      expect(snapshotRequestTarget(A, 'openai', 'https://a.example.test/v1').apiKey).toBe(KEY_A); // a stored key always wins
+    } finally {
+      resetProviderSource();
+    }
   });
 
   it('derives Ollama\'s native root from the snapshot', () => {

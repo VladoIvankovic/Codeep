@@ -46,8 +46,8 @@
  *     groupLabel, the display order of getProviderList().
  *
  * RECIPES FOR LATER STEPS
- *   3.3 (wire the callers, in four rounds: 3.3a DID the request values, 3.3b DID the knowledge about a model (below), 3.3c does the
- *     identity of a provider and 3.3d the wire and the meta): a caller that asked `modelRejectsSamplingParams(model) || requiresDefaultTemperature(p)`
+ *   3.3 (wire the callers, in four rounds: 3.3a DID the request values, 3.3b DID the knowledge about a model (below), 3.3c DID the
+ *     identity of a provider (providerInfo / listProviders in src/config/providerRegistry.ts) and 3.3d does the wire and the meta): a caller that asked `modelRejectsSamplingParams(model) || requiresDefaultTemperature(p)`
  *     asks `!resolveModel(provider, model).supports.temperature`; `minResponseTokensFor(model, tier)` is
  *     `outputFloor(resolved, tier)`; `getEffectiveMaxTokens(p, n)` is `applyOutputCaps(n, { providerMax: quirks.maxOutputTokens,
  *     modelMax: resolved.maxOutputTokens })`; the chat() limit is `outputLimit({ requested, protocol, tier, providerMax, model })`
@@ -79,8 +79,9 @@
  *     (2) a key is stored under the effective origin it was used with (SCHEMA 16.1, 19.1), never under the template's;
  *     (3) 3.x stores `ollamaUrl` WITHOUT `/v1` (config/index.ts: configured ollamaUrl + /v1) and the template baseUrl has
  *     `/v1`; (4) OPENAI_BASE_URL applies to openai only in 3.x, although the `custom` hint (copied verbatim) says otherwise.
- *     The display order of getProviderList() is not in the templates; step 3.7 deletes the seam that exposes it, so 3.6
- *     copies the order as a literal into the migration.
+ *     The display order of getProviderList() is not in the templates. It is now written out in src/config/providerRegistry.ts
+ *     as DISPLAY_ORDER, together with DECLARATION_ORDER (the fallback provider and the loop of `codeep account push` follow
+ *     the declaration order); step 3.6 copies THOSE TWO literals into the migration, not the seam that step 3.7 deletes.
  *   3.7 (delete the scaffolding): the generator, the seam, golden/ and the byte-drift test go together. Replace them by a test
  *     that pins the sha256 of the 24 files, and keep `legacyTemplates.test.ts` "the hand-carried fields are pinned": after
  *     3.7 nothing else protects those fields.

@@ -52,7 +52,8 @@
  */
 
 import { getApiKey } from '../config/index';
-import { getProviderAuthHeader, isNoApiKeyProvider } from '../config/providers';
+import { getProviderAuthHeader } from '../config/providers';
+import { providerInfo } from '../config/providerRegistry';
 
 export interface RequestTarget {
   /** The provider the request is for: what the key, URL and header belong to. */
@@ -91,7 +92,8 @@ export function snapshotRequestTarget(
     protocol,
     baseUrl,
     authHeader: getProviderAuthHeader(providerId, protocol),
-    apiKey: getApiKey(providerId) || (isNoApiKeyProvider(providerId) ? 'ollama' : ''),
+    // The literal 'ollama' is the 3.x stand-in key for a provider that needs none (SCHEMA 21 #12, step 3.3d); only WHICH providers need none moved to the registry
+    apiKey: getApiKey(providerId) || (providerInfo(providerId)?.noApiKey === true ? 'ollama' : ''),
   });
 }
 

@@ -15,6 +15,7 @@ import {
 } from './usageReport';
 import { readUsageReport } from './usageLedger';
 import { PROVIDERS } from '../config/providers';
+import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from '../config/providerRegistry';
 
 const savedTZ = process.env.TZ;
 let root: string;
@@ -182,6 +183,28 @@ describe('the JSON document', () => {
       expect(report(now)).toMatchObject({ lastProvider: 'constructor', lastProviderName: null });
       writeMonth('2026-10.jsonl', [u(at(2026, 10, 13), 'no-such-provider', 'm', [1, 1, 1, 1])]);
       expect(report(now)).toMatchObject({ lastProvider: 'no-such-provider', lastProviderName: null });
+    });
+
+    // The name is the registry's (step 3.3c): a provider only the registry knows is named, one it dropped is not, and the name is the registry's.
+    it('names the provider as the registry does: an id the old catalogue never had, a renamed built-in one, one the registry no longer holds', () => {
+      const local = { id: 'local-x', name: 'Local X', kind: 'generic', envKey: [], flatFee: false, quirks: {}, families: [], request: {}, protocols: [], models: { list: [], endpoint: null } };
+      try {
+        setProviderSource({
+          get: (id) => (id === 'local-x' ? (local as never) : id === 'kimi' ? null : id === 'z.ai' ? ({ ...BUILT_IN_SOURCE.get('z.ai')!, name: 'Renamed Z' } as never) : BUILT_IN_SOURCE.get(id)),
+          ids: () => BUILT_IN_SOURCE.ids!(),
+        });
+        for (const [provider, name] of [['local-x', 'Local X'], ['z.ai', 'Renamed Z'], ['kimi', null], ['anthropic', PROVIDERS.anthropic.name]] as const) {
+          writeMonth('2026-10.jsonl', [u(at(2026, 10, 13), provider, 'm', [1, 1, 1, 1])]);
+          expect(report(now), provider).toMatchObject({ lastProvider: provider, lastProviderName: name });
+        }
+        // a name of an Object.prototype member and the empty id are no provider either
+        for (const id of ['__proto__', 'toString', 'hasOwnProperty', 'valueOf', '']) {
+          writeMonth('2026-10.jsonl', [u(at(2026, 10, 13), id, 'm', [1, 1, 1, 1])]);
+          expect(report(now).lastProviderName, JSON.stringify(id)).toBeNull();
+        }
+      } finally {
+        resetProviderSource();
+      }
     });
 
     it('keeps a model named like an Object property a model', () => {

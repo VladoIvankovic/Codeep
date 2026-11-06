@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -27,6 +27,8 @@ import {
   formatPersonalityActivation,
 } from './personalities';
 import { config } from '../config/index.js';
+import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from '../config/providerRegistry.js';
+import type { ProviderConfig } from '../providers/index.js';
 
 describe('personalities', () => {
   beforeEach(() => {
@@ -715,5 +717,62 @@ describe('capability disclosure', () => {
     }
     expect(call('git', ['log'])).toBe(true);
     expect(call('rm', ['-rf', '/'])).toBe(false);
+  });
+});
+
+
+// ---------------------------------------------------------------- the provider of a bot's model is the registry's (step 3.3c)
+
+describe('a bot\'s "provider/model" preference is checked against the registry', () => {
+  const bot = (preference: string) => parsePersonalityMarkdown(`---\ncodeep: custom-bot/v1\nmodel: ${preference}\n---\n# Bot\n`, 'bot', 'global');
+  const provider = (id: string, extra: Record<string, unknown> = {}): ProviderConfig => ({
+    id, name: id, kind: 'generic', envKey: [], flatFee: false, quirks: {}, families: [], request: {},
+    protocols: [{ protocol: 'openai-chat', baseUrl: 'https://x.example.test/v1' }], models: { list: [], endpoint: null }, ...extra,
+  } as unknown as ProviderConfig);
+  /** The built-in providers with these replaced or added; null drops one. */
+  const source = (over: Record<string, ProviderConfig | null>) => {
+    setProviderSource({
+      get: (id) => (Object.prototype.hasOwnProperty.call(over, id) ? over[id] : BUILT_IN_SOURCE.get(id)),
+      ids: () => BUILT_IN_SOURCE.ids!(),
+    });
+  };
+  afterEach(() => resetProviderSource());
+
+  it('a model the provider\'s picker lists is valid, one it does not list is not (by the registry\'s visible models, not the old catalogue)', () => {
+    source({ 'local-x': provider('local-x', { models: { list: [{ id: 'listed' }, { id: 'hidden-one', hidden: true }, { id: 'retired', replacedBy: 'listed' }], endpoint: null } }) });
+    expect(isPersonalityModelPreferenceValid(bot('local-x/listed'))).toBe(true);
+    expect(isPersonalityModelPreferenceValid(bot('local-x/unlisted'))).toBe(false);
+    // hidden entries are not in the picker; a retired id is mapped to its replacement before the check
+    expect(isPersonalityModelPreferenceValid(bot('local-x/hidden-one'))).toBe(false);
+    expect(isPersonalityModelPreferenceValid(bot('local-x/retired'))).toBe(true);
+  });
+
+  it('any model is valid on a provider that fetches its models (models.endpoint), under any id', () => {
+    source({ 'live-x': provider('live-x', { models: { list: [], endpoint: '/models' } }) });
+    expect(isPersonalityModelPreferenceValid(bot('live-x/anything-at-all'))).toBe(true);
+  });
+
+  it('a provider the registry no longer knows is not valid, though the old catalogue still lists it; a built-in one the registry makes static is checked against its list', () => {
+    source({ kimi: null });
+    expect(isPersonalityModelPreferenceValid(bot('kimi/kimi-k3'))).toBe(false);
+    const ollama = BUILT_IN_SOURCE.get('ollama')!;
+    source({ ollama: { ...ollama, models: { list: [{ id: 'only' }], endpoint: null } } as ProviderConfig });
+    expect(isPersonalityModelPreferenceValid(bot('ollama/only'))).toBe(true);
+    expect(isPersonalityModelPreferenceValid(bot('ollama/a-local-model-not-in-the-list'))).toBe(false);
+  });
+
+  it('a provider that names a member of Object.prototype is unknown: not valid, and nothing throws (3.14.0 threw "Cannot read properties of undefined")', () => {
+    for (const id of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+      expect(() => isPersonalityModelPreferenceValid(bot(`${id}/some-model`)), id).not.toThrow();
+      expect(isPersonalityModelPreferenceValid(bot(`${id}/some-model`)), id).toBe(false);
+      expect(resolvePersonalityRuntimeModel(bot(`${id}/some-model`), { providerId: 'z.ai', model: 'm', protocol: 'openai' }), id).toBeNull();
+    }
+  });
+
+  it('the protocol of the runtime is still the old catalogue\'s (3.3d): the same provider keeps its protocol, another one gets its default', () => {
+    expect(resolvePersonalityRuntimeModel(bot('anthropic/claude-opus-5-5'), { providerId: 'anthropic', model: 'x', protocol: 'anthropic' }))
+      .toEqual({ providerId: 'anthropic', model: 'claude-opus-5-5', protocol: 'anthropic' });
+    expect(resolvePersonalityRuntimeModel(bot('anthropic/claude-opus-5-5'), { providerId: 'z.ai', model: 'x', protocol: 'openai' }))
+      .toEqual({ providerId: 'anthropic', model: 'claude-opus-5-5', protocol: 'anthropic' });
   });
 });

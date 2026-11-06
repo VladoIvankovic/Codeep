@@ -44,10 +44,25 @@ vi.mock('../utils/logger', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../utils/logger')>()),
   logAppError: vi.fn(),
 }));
+// What the key store answers at the startup ('' = no key: the first-run login), and the login flow the startup runs then.
+const startup = vi.hoisted(() => ({
+  key: 'test-key',
+  logins: [] as Array<{ providers: Array<Record<string, unknown>> }>,
+  /** Runs inside launch() after the modules are loaded and before main() starts: a place to write the config and to inject a provider source. */
+  before: null as null | ((modules: { config: typeof import('../config/index'); registry: typeof import('../config/providerRegistry') }) => void),
+}));
+// ONE registry instance for the test, the configuration module and main(): vi.resetModules() in launch() gives the modules a
+// new life but keeps the result of a mock factory, so with this mock they all read the registry the test sets a source on.
+// Without it the module that '../config/index' wraps (importOriginal) and the test each end up with their own.
+vi.mock('../config/providerRegistry', async (importOriginal) => importOriginal<typeof import('../config/providerRegistry')>());
+vi.mock('./loginFlow', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./loginFlow')>()),
+  runLoginFlow: vi.fn(async (options: { providers: Array<Record<string, unknown>> }) => { startup.logins.push(options); return 'sk-test-0123456789'; }),
+}));
 vi.mock('../config/index', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../config/index')>()),
   loadAllApiKeys: vi.fn(async () => {}),
-  loadApiKey: vi.fn(async () => 'test-key'),
+  loadApiKey: vi.fn(async () => startup.key),
   fetchOllamaModels: vi.fn(async () => null),
   setProjectPermission: vi.fn(),
   initializeAsProject: vi.fn(),
@@ -132,6 +147,7 @@ async function launch(...args: string[]) {
   vi.mocked(runAgentTask).mockClear();
   vi.mocked(executeAgentTask).mockClear();
   const set = vi.spyOn(config.config, 'set');
+  startup.before?.({ config, registry: await import('../config/providerRegistry') });
   const { main } = await import('./main');
   await main();
   return {
@@ -177,7 +193,11 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  startup.key = 'test-key';
+  startup.logins.length = 0;
+  startup.before = null;
+  (await import('../config/providerRegistry')).resetProviderSource();
   for (const watch of watches.splice(0)) watch.stop();
   vi.useRealTimers();
   vi.stubGlobal('fetch', refuse);
@@ -835,5 +855,112 @@ describe('a launch prompt from a file (--prompt-file)', () => {
     expect(errors.join('\n')).toContain('Give the prompt once');
     expect(existsSync(path)).toBe(true);
     expect(ui.options).toBeNull();
+  });
+});
+
+
+// Who the providers are is read from the registry (step 3.3c): the status bar name, the welcome name, the login list and the
+// key check of the startup. The corpus (providers/wiring/identity.test.ts) leaves main() out because a launch costs a module
+// graph per case; these tests drive it with providers the old catalogue never had, so only the registry can answer them.
+describe('provider identity at the launch (step 3.3c)', () => {
+  const welcome = () => {
+    const updates = called('updateWelcome');
+    if (updates.length > 0) return updates[updates.length - 1].args[0] as string;
+    return called('addMessage').map(c => c.args[0] as { role: string; content: string }).find(m => m.role === 'welcome')?.content ?? '';
+  };
+  const provider = (id: string, extra: Record<string, unknown> = {}, auth?: string): Record<string, unknown> => ({
+    id, name: `Name of ${id}`, kind: 'generic', envKey: [], flatFee: false, quirks: {}, families: [], request: {},
+    protocols: [{ protocol: 'openai-chat', baseUrl: 'https://x.example.test/v1', ...(auth ? { auth } : {}) }],
+    models: { list: [], endpoint: null }, ...extra,
+  });
+  /** The built-in providers plus these (the injected ones come last in both orders). */
+  const withProviders = (extra: Array<Record<string, unknown>>) => (registry: typeof import('../config/providerRegistry')) => {
+    const added = new Map(extra.map((p) => [String(p.id), p]));
+    registry.setProviderSource({
+      get: (id) => (added.get(id) as never) ?? registry.BUILT_IN_SOURCE.get(id),
+      ids: () => [...registry.BUILT_IN_SOURCE.ids!(), ...added.keys()],
+      displayOrder: () => [...registry.BUILT_IN_SOURCE.displayOrder!(), ...added.keys()],
+    });
+  };
+  const keep = async (...keys: string[]): Promise<() => void> => {
+    const { config } = await import('../config/index');
+    const store = config as unknown as { get(key: string): unknown; set(key: string, value: unknown): void };
+    const saved = keys.map(key => [key, store.get(key)] as const);
+    return () => { for (const [key, value] of saved) store.set(key, value); };
+  };
+
+  it('the status bar and the welcome block name the provider as the registry does', async () => {
+    const restore = await keep('provider', 'model', 'protocol');
+    try {
+      startup.before = ({ config, registry }) => {
+        withProviders([provider('local-x', { name: 'Local X' })])(registry);
+        config.config.set('provider', 'local-x');
+        config.config.set('model', 'm-1');
+      };
+      const { config } = await launch('--yolo');
+      expect((ui.options?.getStatus as () => { provider: string })().provider).toBe('Local X');
+      await vi.waitFor(() => expect(welcome().split('\n')[0]).toContain('  ·  Local X  ·  m-1'));
+      // a built-in provider is named by the registry too
+      config.config.set('provider', 'ollama');
+      expect((ui.options?.getStatus as () => { provider: string })().provider).toBe('Ollama (local)');
+    } finally {
+      restore();
+    }
+  });
+
+  it('the status bar says Unknown when the registry holds no provider at all, and the welcome shows the stored id', async () => {
+    const restore = await keep('provider', 'model', 'protocol');
+    try {
+      startup.before = ({ config, registry }) => {
+        registry.setProviderSource({ get: () => null });
+        config.config.set('provider', 'whatever');
+      };
+      await launch('--yolo');
+      expect((ui.options?.getStatus as () => { provider: string })().provider).toBe('Unknown');
+      await vi.waitFor(() => expect(welcome().split('\n')[0]).toContain('  ·  whatever  ·  '));
+    } finally {
+      restore();
+    }
+  });
+
+  it('the first-run login lists the registry\'s providers in display order, with the key link and the key flag of each', async () => {
+    const restore = await keep('provider', 'model', 'protocol');
+    try {
+      startup.key = '';
+      startup.before = ({ config, registry }) => {
+        withProviders([provider('keyless-x', { description: 'd' }, 'none'), provider('linked-x', { keyUrl: 'https://keys.example.test/new' })])(registry);
+        config.config.set('provider', 'anthropic');
+      };
+      await launch('--yolo');
+      expect(startup.logins).toHaveLength(1);
+      const items = startup.logins[0].providers;
+      expect(items).toHaveLength(26);
+      expect(items.slice(0, 3).map((i) => i.id)).toEqual(['anthropic', 'openai', 'openrouter']);
+      expect(items.slice(-2).map((i) => i.id)).toEqual(['keyless-x', 'linked-x']);
+      expect(items.find((i) => i.id === 'z.ai')).toEqual({ id: 'z.ai', name: 'Z.AI (ZhipuAI)', description: 'GLM Coding Plan', subscribeUrl: 'https://z.ai/subscribe', noApiKey: false });
+      expect(items.find((i) => i.id === 'keyless-x')).toMatchObject({ noApiKey: true, description: 'd' });
+      expect(items.find((i) => i.id === 'linked-x')).toMatchObject({ noApiKey: false, subscribeUrl: 'https://keys.example.test/new' });
+      expect(items.filter((i) => i.noApiKey === true).map((i) => i.id)).toEqual(['ollama', 'custom', 'keyless-x']);
+    } finally {
+      restore();
+    }
+  });
+
+  it('the startup asks for a key unless the registry says the provider needs none (by the auth of its protocol, whatever it is called)', async () => {
+    const restore = await keep('provider', 'model', 'protocol');
+    try {
+      startup.key = '';
+      for (const [stored, asks] of [['anthropic', true], ['bearer-x', true], ['keyless-x', false], ['optional-x', false], ['ollama', false], ['custom', false], ['no-such-provider', true]] as const) {
+        startup.logins.length = 0;
+        startup.before = ({ config, registry }) => {
+          withProviders([provider('bearer-x'), provider('keyless-x', {}, 'none'), provider('optional-x', {}, 'bearer-optional')])(registry);
+          config.config.set('provider', stored);
+        };
+        await launch('--yolo');
+        expect(startup.logins.length, stored).toBe(asks ? 1 : 0);
+      }
+    } finally {
+      restore();
+    }
   });
 });

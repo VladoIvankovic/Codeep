@@ -5,13 +5,20 @@ import { tmpdir } from 'os';
 import {
   applyProfile,
   config,
+  getConfiguredProviders,
+  getCurrentProvider,
+  getModelsForCurrentProvider,
   hasStandardProjectMarkers,
   initializeAsProject,
   isManuallyInitializedProject,
   isProjectDirectory,
+  setProvider,
   type Profile,
   describeUnsendableKey,
 } from './index';
+import { BUILT_IN_SOURCE, listProviders, resetProviderSource, setProviderSource } from './providerRegistry';
+import type { ProviderSource } from './providerRegistry';
+import type { ProviderConfig } from '../providers';
 
 let root: string;
 
@@ -284,5 +291,187 @@ describe('telegramNoticeAfter', () => {
       const { config, validNoticeDelaySeconds } = await loadWith({ migrationVersion: 4, telegramNoticeAfter: junk });
       expect(validNoticeDelaySeconds(config.get('telegramNoticeAfter')), String(junk)).toBe(60);
     }
+  });
+});
+
+
+// ---------------------------------------------------------------- who the providers are, read through the registry (step 3.3c)
+
+describe('provider identity comes from the registry (getCurrentProvider, setProvider, getModelsForCurrentProvider, getConfiguredProviders)', () => {
+  const KEYS = ['provider', 'model', 'protocol', 'configuredProviderIds'] as const;
+  let saved: Record<string, unknown>;
+  beforeEach(() => {
+    saved = Object.fromEntries(KEYS.map((k) => [k, config.get(k)]));
+  });
+  afterEach(() => {
+    resetProviderSource();
+    for (const k of KEYS) config.set(k, saved[k] as never);
+  });
+
+  /** The built-in providers, with these replaced or added (null = the source no longer knows the id). */
+  function source(over: Record<string, Partial<ProviderConfig> | null>, order?: { ids?: string[]; display?: string[] }): ProviderSource {
+    return {
+      get(id) {
+        if (Object.prototype.hasOwnProperty.call(over, id)) {
+          const patch = over[id];
+          if (patch === null) return null;
+          return { ...(BUILT_IN_SOURCE.get(id) ?? bare(id)), ...patch } as ProviderConfig;
+        }
+        return BUILT_IN_SOURCE.get(id);
+      },
+      ids: () => order?.ids ?? [...BUILT_IN_SOURCE.ids!(), ...Object.keys(over).filter((id) => !BUILT_IN_SOURCE.ids!().includes(id))],
+      displayOrder: () => order?.display ?? BUILT_IN_SOURCE.displayOrder!(),
+    };
+  }
+  const bare = (id: string): ProviderConfig => ({
+    id, name: id, kind: 'generic', envKey: [], flatFee: false, protocols: [{ protocol: 'openai-chat', baseUrl: 'https://x.example.test/v1' }],
+    quirks: {}, families: [], request: {}, models: { list: [], endpoint: null },
+  } as unknown as ProviderConfig);
+
+  describe('getCurrentProvider', () => {
+    it('names the provider as the registry does, for an id the old catalogue never had', () => {
+      setProviderSource(source({ 'local-x': { name: 'Local X' } }));
+      config.set('provider', 'local-x');
+      expect(getCurrentProvider()).toEqual({ id: 'local-x', name: 'Local X' });
+      expect(config.get('provider')).toBe('local-x'); // nothing is repaired: the provider exists
+    });
+
+    it('names a built-in provider as the registry does, not as the old table does', () => {
+      setProviderSource(source({ 'z.ai': { name: 'Renamed by the source' } }));
+      config.set('provider', 'z.ai');
+      expect(getCurrentProvider().name).toBe('Renamed by the source');
+    });
+
+    it('falls back to the FIRST DECLARED provider of the source (not the first shown), and stores it', () => {
+      setProviderSource(source({ 'a-x': {}, 'b-x': {} }, { ids: ['b-x', 'a-x'], display: ['a-x', 'b-x'] }));
+      config.set('provider', 'gone-provider');
+      expect(getCurrentProvider()).toEqual({ id: 'b-x', name: 'b-x' });
+      expect(config.get('provider')).toBe('b-x');
+    });
+
+    it('with the built-in set the fallback is z.ai, and anthropic (first shown) is not it', () => {
+      for (const stored of ['gone', '', ' ', 'Z.AI']) {
+        config.set('provider', stored);
+        expect(getCurrentProvider(), JSON.stringify(stored)).toEqual({ id: 'z.ai', name: 'Z.AI (ZhipuAI)' });
+        expect(config.get('provider')).toBe('z.ai');
+      }
+    });
+
+    it('a stored name of an Object.prototype member is an unknown provider: the fallback, not "Object" (SCHEMA 21 #15)', () => {
+      for (const stored of ['constructor', '__proto__', 'toString']) {
+        config.set('provider', stored);
+        expect(getCurrentProvider(), stored).toEqual({ id: 'z.ai', name: 'Z.AI (ZhipuAI)' });
+      }
+    });
+
+    it('keeps the stored id as the name when the source has no provider at all', () => {
+      setProviderSource({ get: () => null });
+      config.set('provider', 'whatever');
+      expect(getCurrentProvider()).toEqual({ id: 'whatever', name: 'whatever' });
+    });
+  });
+
+  describe('setProvider', () => {
+    it('writes the default model the registry gives, not the old table\'s', () => {
+      setProviderSource(source({ 'z.ai': { defaultModel: 'injected-default' } }));
+      expect(setProvider('z.ai')).toBe(true);
+      expect(config.get('provider')).toBe('z.ai');
+      expect(config.get('model')).toBe('injected-default');
+      expect(config.get('protocol')).toBe('openai'); // the stored protocol stays the 3.x name from the old catalogue until 3.3d
+    });
+
+    it('writes the default that is NOT the first listed model (grok: grok-build-0.1) and the first visible one when there is no field', () => {
+      expect(setProvider('grok')).toBe(true);
+      expect(config.get('model')).toBe('grok-build-0.1');
+      setProviderSource(source({ 'z.ai': { defaultModel: undefined, models: { list: [{ id: 'old', hidden: true }, { id: 'first-visible' }], endpoint: null } as never } }));
+      expect(setProvider('z.ai')).toBe(true);
+      expect(config.get('model')).toBe('first-visible');
+    });
+
+    it('writes the EMPTY default of custom (the store refuses undefined, 3.14.0 wrote the empty string)', () => {
+      expect(setProvider('custom')).toBe(true);
+      expect(config.get('provider')).toBe('custom');
+      expect(config.get('model')).toBe('');
+    });
+
+    it('does not know a provider the registry does not know, though the old catalogue still lists it, and writes nothing', () => {
+      config.set('provider', 'anthropic');
+      config.set('model', 'before');
+      setProviderSource(source({ ollama: null }));
+      expect(setProvider('ollama')).toBe(false);
+      expect(config.get('provider')).toBe('anthropic');
+      expect(config.get('model')).toBe('before');
+    });
+
+    it('a provider only the registry knows (a file provider after 3.5) is refused without a half-write: setProvider still needs the old catalogue for the stored protocol (3.3c review, R3c-1/C07)', () => {
+      config.set('provider', 'anthropic');
+      config.set('model', 'before');
+      config.set('protocol', 'anthropic');
+      setProviderSource(source({ 'local-x': { name: 'Local X' } }));
+      expect(setProvider('local-x')).toBe(false);
+      expect([config.get('provider'), config.get('model'), config.get('protocol')]).toEqual(['anthropic', 'before', 'anthropic']);
+      // the pickers DO list it, which is why 3.3d must stop asking the old catalogue and the callers of setProvider must check its answer
+      expect(listProviders().map((p) => p.id)).toContain('local-x');
+    });
+
+    it('returns false and writes NOTHING for an unknown id, a degenerate one and a name of Object.prototype (3.14.0 wrote the provider and then threw)', () => {
+      config.set('provider', 'anthropic');
+      config.set('model', 'before');
+      config.set('protocol', 'anthropic');
+      for (const id of ['no-such-provider', '', ' ', 'Z.AI', 'constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+        expect(setProvider(id), JSON.stringify(id)).toBe(false);
+        expect([config.get('provider'), config.get('model'), config.get('protocol')], JSON.stringify(id)).toEqual(['anthropic', 'before', 'anthropic']);
+      }
+    });
+
+    it('sets every built-in provider to its own default model and protocol', () => {
+      for (const [id, model, protocol] of [['z.ai', 'glm-5.3', 'openai'], ['anthropic', 'claude-opus-5-5', 'anthropic'], ['minimax', 'MiniMax-M3.1-Flash', 'anthropic'], ['ollama', 'llama3.2', 'openai']]) {
+        expect(setProvider(id)).toBe(true);
+        expect([config.get('provider'), config.get('model'), config.get('protocol')]).toEqual([id, model, protocol]);
+      }
+    });
+  });
+
+  describe('getModelsForCurrentProvider', () => {
+    it('lists the visible models of the registry as `id -> name - description`, in list order', () => {
+      setProviderSource(source({ 'z.ai': { models: { list: [
+        { id: 'one', name: 'One', description: 'first' }, { id: 'gone', hidden: true, name: 'G' }, { id: 'old', replacedBy: 'one' }, { id: 'two', name: 'Two', description: 'second' },
+      ], endpoint: null } as never } }));
+      config.set('provider', 'z.ai');
+      expect(Object.entries(getModelsForCurrentProvider())).toEqual([['one', 'One - first'], ['two', 'Two - second']]);
+    });
+
+    it('is the built-in picker list for a built-in provider, and empty for Ollama (SCHEMA 21 #12) and for custom', () => {
+      config.set('provider', 'z.ai');
+      expect(Object.keys(getModelsForCurrentProvider())).toEqual(['glm-5.3', 'glm-5.3-flash']);
+      config.set('provider', 'ollama');
+      expect(getModelsForCurrentProvider()).toEqual({});
+      config.set('provider', 'custom');
+      expect(getModelsForCurrentProvider()).toEqual({});
+    });
+
+    it('is empty for an unknown provider and for names of Object.prototype members (3.14.0 threw: `provider.models is not iterable`)', () => {
+      for (const stored of ['no-such-provider', '', 'constructor', '__proto__', 'toString']) {
+        config.set('provider', stored);
+        expect(getModelsForCurrentProvider(), JSON.stringify(stored)).toEqual({});
+      }
+    });
+  });
+
+  describe('getConfiguredProviders', () => {
+    it('shows the name the registry gives, and the id itself for an unknown provider', () => {
+      setProviderSource(source({ 'local-x': { name: 'Local X' }, 'z.ai': { name: 'Renamed' } }));
+      config.set('configuredProviderIds', ['z.ai', 'local-x', 'retired-provider']);
+      expect(getConfiguredProviders()).toEqual([
+        { id: 'z.ai', name: 'Renamed' }, { id: 'local-x', name: 'Local X' }, { id: 'retired-provider', name: 'retired-provider' },
+      ]);
+    });
+
+    it('shows a name of an Object.prototype member as itself, not as the name of the function ("Object")', () => {
+      config.set('configuredProviderIds', ['constructor', 'toString', 'anthropic']);
+      expect(getConfiguredProviders()).toEqual([
+        { id: 'constructor', name: 'constructor' }, { id: 'toString', name: 'toString' }, { id: 'anthropic', name: 'Anthropic' },
+      ]);
+    });
   });
 });

@@ -21,8 +21,8 @@ import { config, Message, resolveBaseUrl } from '../config/index';
 import { loadProjectIntelligence, generateContextFromIntelligence } from './projectIntelligence';
 import { formatCommandIndex } from './commandIndex';
 import { syncProgress, generateProjectId } from './codeepCloud';
-import { supportsNativeTools, isNoApiKeyProvider, providerNoStreamWithTools, openAIWireApi, openAIWireSetting, responsesDialectFor, type OpenAIWire } from '../config/providers';
-import { outputLimitFor, protocolIdOf, resolveFor, type Resolution } from '../config/providerRegistry';
+import { supportsNativeTools, providerNoStreamWithTools, openAIWireApi, openAIWireSetting, responsesDialectFor, type OpenAIWire } from '../config/providers';
+import { outputLimitFor, protocolIdOf, providerInfo, resolveFor, type Resolution } from '../config/providerRegistry';
 import { reasoningFields } from '../providers/index';
 import type { TierRequest } from '../providers/index';
 import { recordTokenUsage, extractOpenAIUsage, extractAnthropicUsage, extractResponsesUsage, responsesReportedCost } from './tokenTracker';
@@ -492,7 +492,7 @@ export async function agentChat(
   // with its own API call) is rate-limited even when it never routes
   // through api/chat(). Bypassed for no-key local providers (Ollama) —
   // there is no quota to protect on localhost.
-  if (!isNoApiKeyProvider(providerId)) {
+  if (providerInfo(providerId)?.noApiKey !== true) {
     const rateCheck = checkApiRateLimit();
     if (!rateCheck.allowed) {
       throw new ApiError(rateCheck.message || 'API rate limit exceeded', 429);
@@ -880,7 +880,7 @@ export async function agentChatFallback(
   // See rate-limit note in agentChat above — same choke point, same local-
   // provider bypass. This path runs when the provider has no native tool
   // support, so it's reached directly (not via agentChat's early return).
-  if (!isNoApiKeyProvider(providerId)) {
+  if (providerInfo(providerId)?.noApiKey !== true) {
     const rateCheck = checkApiRateLimit();
     if (!rateCheck.allowed) {
       throw new ApiError(rateCheck.message || 'API rate limit exceeded', 429);

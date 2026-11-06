@@ -292,6 +292,36 @@ describe('formatModelCost', () => {
     expect(formatModelCost('plan-x', 0.0031)).toBe('~$0.0031');
   });
 
+  // "free" belongs to the KIND ollama (SCHEMA 6: cost label is free), not to the id 'ollama' (step 3.3c)
+  it('says "free" for a provider of kind ollama under any id, in the line and in the total, and not for one called ollama that is not', async () => {
+    const { setProviderSource, resetProviderSource, BUILT_IN_SOURCE } = await import('../../config/providerRegistry');
+    const local = { id: 'local-x', name: 'x', kind: 'ollama', envKey: [], flatFee: false, protocols: [], quirks: {}, families: [], request: {}, models: { list: [], endpoint: null } };
+    const generic = { ...BUILT_IN_SOURCE.get('ollama')!, kind: 'generic' };
+    setProviderSource({ get: (id) => (id === 'local-x' ? (local as never) : id === 'ollama' ? (generic as never) : null) });
+    const report = (currentProvider: string) => formatStatsReport({
+      totals: { requestCount: 1, totalTokens: 10, totalPromptTokens: 5, totalCompletionTokens: 5, estimatedCost: 1 },
+      breakdown: [{ model: 'm', provider: 'openai', promptTokens: 5, completionTokens: 5, estimatedCost: 1 }],
+      cache: { cacheReadTokens: 0, cacheCreationTokens: 0, estimatedSavingsUsd: 0 },
+      pricing: [], currentProvider, fmt: (n) => String(n),
+    });
+    try {
+      expect(formatModelCost('local-x', 1.5)).toBe('free');
+      expect(formatModelCost('local-x', 0)).toBe('free');
+      expect(report('local-x')).toContain('**Total: free · 10 tokens**');
+      // the id is not what decides
+      expect(formatModelCost('ollama', 1.5)).toBe('~$1.5000');
+      expect(report('ollama')).not.toContain('Total: free');
+    } finally {
+      resetProviderSource();
+    }
+    expect(formatModelCost('local-x', 1.5)).toBe('~$1.5000'); // no source, no provider, no "free"
+    expect(formatModelCost('ollama', 1.5)).toBe('free');
+  });
+
+  it('does not take a name that is not exactly a provider of kind ollama for one (case, spaces, Object.prototype members)', () => {
+    for (const id of ['Ollama', 'OLLAMA', 'ollama ', ' ollama', 'constructor', '__proto__', '']) expect(formatModelCost(id, 0.5), JSON.stringify(id)).toBe('~$0.5000');
+  });
+
   it('does not take an unknown provider, or a name of Object.prototype, for a plan', () => {
     for (const id of ['no-such-provider', 'Z.AI', '', 'constructor', '__proto__', 'toString']) {
       expect(formatModelCost(id, 0.0031), id).toBe('~$0.0031');

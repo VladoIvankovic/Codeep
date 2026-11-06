@@ -39,8 +39,7 @@ vi.mock('../config/providers', () => ({
   getProviderAuthHeader: vi.fn(() => 'Bearer sk-test'),
   supportsNativeTools: vi.fn(() => true),
   // The rest of what agentChat() itself reaches for from the old catalogue. The limits, sampling and thinking fields
-  // come from the provider registry since step 3.3a (not mocked here).
-  isNoApiKeyProvider: vi.fn(() => false),
+  // come from the provider registry since step 3.3a, and which providers need no key since step 3.3c (not mocked here).
   providerNoStreamWithTools: vi.fn(() => true),
 }));
 vi.mock('./ratelimit', () => ({ checkApiRateLimit: vi.fn() }));

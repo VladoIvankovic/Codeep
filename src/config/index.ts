@@ -4,7 +4,7 @@ import { join, dirname, relative, resolve, sep, isAbsolute } from 'path';
 import { randomUUID } from 'crypto';
 
 import { PROVIDERS, getProvider, getProviderBaseUrl, openAIWireApi, openAIWireSetting, type OpenAIWire } from './providers';
-import { replacementFor } from './providerRegistry';
+import { providerIds, providerInfo, replacementFor } from './providerRegistry';
 import { logSession } from '../utils/logger';
 import { createSecureStorage, type SecureStorage } from '../utils/keychain';
 import { isSafeProjectDir, readProjectFile, writeFileNoFollow, writeProjectFile } from '../utils/projectPaths';
@@ -774,7 +774,7 @@ export function getMaskedApiKey(providerId?: string): string {
  */
 export function getConfiguredProviders(): { id: string; name: string }[] {
   const ids = config.get('configuredProviderIds') || [];
-  return ids.map(id => ({ id, name: getProvider(id)?.name || id }));
+  return ids.map(id => ({ id, name: providerInfo(id)?.name || id }));
 }
 
 /**
@@ -860,14 +860,15 @@ export function isConfigured(providerId?: string): boolean {
 // Get current provider info
 export function getCurrentProvider(): { id: string; name: string } {
   let providerId = config.get('provider');
-  let provider = getProvider(providerId);
+  let provider = providerInfo(providerId);
 
-  // If stored provider no longer exists in registry, fall back to first available
+  // If stored provider no longer exists in registry, fall back to the first one the registry DECLARES (not the first it
+  // shows in the pickers: that is another order)
   if (!provider) {
-    const fallback = Object.keys(PROVIDERS)[0];
+    const fallback = providerIds()[0];
     if (fallback) {
       providerId = fallback;
-      provider = getProvider(fallback);
+      provider = providerInfo(fallback);
       config.set('provider', fallback);
     }
   }
@@ -880,12 +881,15 @@ export function getCurrentProvider(): { id: string; name: string } {
 
 // Set provider and update model/protocol to defaults
 export function setProvider(providerId: string): boolean {
-  const provider = getProvider(providerId);
-  if (!provider) return false;
+  // Whether the provider exists and its default model come from the registry (step 3.3c, G3). The stored protocol is the
+  // 3.x name (`openai` / `anthropic`, not a ProtocolId) and stays on the old catalogue until the wire moves (3.3d, N-2 of 3.3a).
+  const provider = providerInfo(providerId);
+  const wire = getProvider(providerId);
+  if (!provider || !wire) return false;
   
   config.set('provider', providerId);
   config.set('model', provider.defaultModel);
-  config.set('protocol', provider.defaultProtocol);
+  config.set('protocol', wire.defaultProtocol);
   
   // Load API key for the new provider into cache
   // This is async but we fire-and-forget since the key will be loaded before next API call
@@ -897,7 +901,7 @@ export function setProvider(providerId: string): boolean {
 // Get models for current provider
 export function getModelsForCurrentProvider(): Record<string, string> {
   const providerId = config.get('provider');
-  const provider = getProvider(providerId);
+  const provider = providerInfo(providerId);
   if (!provider) return {};
 
   const models: Record<string, string> = {};
@@ -1045,9 +1049,6 @@ export function agentOpenAIWire(
   if (protocol !== 'openai') return 'chat';
   return openAIWireApi(providerId, model, resolveBaseUrl(providerId, 'openai'), openAIWireSetting(config.get('openaiWireApi')));
 }
-
-// Re-export PROVIDERS for convenience
-export { PROVIDERS } from './providers';
 
 // Generate unique session ID
 function generateSessionId(): string {

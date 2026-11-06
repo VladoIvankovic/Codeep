@@ -30,6 +30,8 @@ vi.mock('./projectIntelligence', () => ({
 vi.mock('./codeepCloud', () => ({ syncProgress: vi.fn(), generateProjectId: vi.fn(() => 'p') }));
 
 import { agentChat, agentChatFallback } from './agentChat';
+import { checkApiRateLimit } from './ratelimit';
+import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from '../config/providerRegistry';
 import { REASONING_TIERS } from '../config/providers';
 import { resetTokenTracking } from './tokenTracker';
 import { getSessionStats } from './costReport';
@@ -419,5 +421,48 @@ describe('MiniMax M3.1 Flash on the wire', () => {
       expect(body.output_config).toBeUndefined();
       expect(body.reasoning_effort).toBeUndefined();
     }
+  });
+});
+
+
+// Which providers skip the API rate limiter (they have no quota to protect) is the registry's answer since step 3.3c: the auth of
+// the protocol the provider starts on. Proven on built-in ids that the registry is made to contradict the old catalogue about.
+describe('the API rate limiter is skipped for a provider the registry says needs no key', () => {
+  afterEach(() => resetProviderSource());
+  const withAuth = (id: string, auth: string): void => {
+    const base = BUILT_IN_SOURCE.get(id)!;
+    setProviderSource({
+      get: (wanted) => (wanted === id ? ({ ...base, protocols: base.protocols.map((p, i) => (i === 0 ? { ...p, auth } : p)) } as never) : BUILT_IN_SOURCE.get(wanted)),
+      ids: () => BUILT_IN_SOURCE.ids!(),
+    });
+  };
+  const checks = (): number => vi.mocked(checkApiRateLimit).mock.calls.length;
+
+  it.each([['agentChat', agentChat], ['agentChatFallback', agentChatFallback]] as const)('%s: asks the limiter for a provider that needs a key, not for ollama or custom', async (_name, run) => {
+    for (const [provider, asked] of [['openai', 1], ['z.ai', 1], ['ollama', 0], ['custom', 0]] as const) {
+      vi.mocked(checkApiRateLimit).mockClear();
+      useModel(provider, 'some-model', 'openai');
+      await run(messages, 'system');
+      expect(checks(), provider).toBe(asked);
+    }
+  });
+
+  it.each([['agentChat', agentChat], ['agentChatFallback', agentChatFallback]] as const)('%s: does not ask for a provider made keyless by the registry, and asks for one made to need a key', async (_name, run) => {
+    withAuth('openai', 'none');
+    vi.mocked(checkApiRateLimit).mockClear();
+    useModel('openai', 'some-model', 'openai');
+    await run(messages, 'system');
+    expect(checks()).toBe(0); // 3.14.0: openai needs a key, so the limiter was asked
+    withAuth('ollama', 'bearer');
+    vi.mocked(checkApiRateLimit).mockClear();
+    useModel('ollama', 'some-model', 'openai');
+    await run(messages, 'system');
+    expect(checks()).toBe(1); // 3.14.0: ollama needs no key, so the limiter was skipped
+  });
+
+  it('a limiter that refuses stops a provider that needs a key (the check is a real gate, not a count)', async () => {
+    vi.mocked(checkApiRateLimit).mockReturnValueOnce({ allowed: false, message: 'slow down' } as never);
+    useModel('openai', 'some-model', 'openai');
+    await expect(agentChat(messages, 'system')).rejects.toThrow('slow down');
   });
 });

@@ -23,6 +23,7 @@ import {
 import { recordTokenUsage } from '../utils/tokenTracker';
 import { recordPromptInLedger } from '../utils/usageLedger';
 import { PROVIDERS } from '../config/providers';
+import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from '../config/providerRegistry';
 
 const savedHome = process.env.HOME;
 const savedState = process.env.XDG_STATE_HOME;
@@ -247,6 +248,31 @@ describe('writing the record', () => {
     recordPromptInLedger('s1', 'tui');
     expect(writeOmarchyAgentRecord({ ...onOmarchy, enabled: () => false })).toBe(false);
     expect(readFileSync(recordFile(), 'utf8')).toBe(theirs);
+  });
+
+  // The plan is the provider's display name from the registry (step 3.3c): a provider only the registry knows is named, a built-in one
+  // the registry renamed shows the new name, one it dropped shows none.
+  it('names the plan as the registry does', () => {
+    const local = { id: 'local-x', name: 'Local X', kind: 'generic', envKey: [], flatFee: false, quirks: {}, families: [], request: {}, protocols: [], models: { list: [], endpoint: null } };
+    try {
+      setProviderSource({
+        get: (id) => (id === 'local-x' ? (local as never) : id === 'kimi' ? null : id === 'z.ai' ? ({ ...BUILT_IN_SOURCE.get('z.ai')!, name: 'Renamed Z' } as never) : BUILT_IN_SOURCE.get(id)),
+        ids: () => BUILT_IN_SOURCE.ids!(),
+      });
+      for (const [provider, label] of [['local-x', 'Local X'], ['z.ai', 'Renamed Z'], ['kimi', ''], ['anthropic', PROVIDERS.anthropic.name]] as const) {
+        recordTokenUsage(usage, 'my-model', provider);
+        expect(writeOmarchyAgentRecord(onOmarchy)).toBe(true);
+        expect(readRecord().tierLabel, provider).toBe(label);
+      }
+      // a name of an Object.prototype member is no provider: no plan, not the name of the function
+      for (const id of ['constructor', 'toString', '__proto__']) {
+        recordTokenUsage(usage, 'my-model', id);
+        expect(writeOmarchyAgentRecord(onOmarchy)).toBe(true);
+        expect(readRecord().tierLabel, id).toBe('');
+      }
+    } finally {
+      resetProviderSource();
+    }
   });
 
   it('names no plan for a provider the catalogue does not know', () => {

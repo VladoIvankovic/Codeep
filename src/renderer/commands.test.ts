@@ -74,6 +74,9 @@ import { MCP_MARKETPLACE } from '../utils/mcpMarketplace';
 import { loadCustomSkills, getSkippedCustomSkills } from '../utils/skills';
 import { createCheckpoint } from '../utils/checkpoints';
 import { forgetSessionPermissions, sessionPermissionMemory } from '../utils/permissionScope';
+import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from '../config/providerRegistry';
+import type { ProviderSource } from '../config/providerRegistry';
+import type { ProviderConfig } from '../providers';
 
 const mockRegister = registerSessionServers as unknown as ReturnType<typeof vi.fn>;
 const mockPush = pushUserProfileResult as unknown as ReturnType<typeof vi.fn>;
@@ -1528,5 +1531,215 @@ describe('/skills create-bundle', () => {
     await handleCommand('skills', ['create-bundle', '../evil'], ctx);
     expect(notices.some((n) => n.startsWith('Usage: /skills create-bundle'))).toBe(true);
     expect(existsSync(join(projectDir, '.codeep'))).toBe(false);
+  });
+});
+
+
+// ─── who the providers are (step 3.3c): /version /status /provider /login /logout /model read the registry ───
+
+describe('provider identity in the slash commands comes from the registry', () => {
+  const SAVED = ['provider', 'model', 'protocol', 'customBaseUrl', 'ollamaUrl'] as const;
+  const saved: Record<string, unknown> = {};
+  beforeEach(() => { for (const k of SAVED) saved[k] = config.get(k); });
+  afterEach(async () => {
+    resetProviderSource();
+    for (const k of SAVED) config.set(k, saved[k] as never);
+    for (const id of ['a-x', 'b-x', 'router-x', 'z.ai']) await clearApiKey(id);
+  });
+
+  const bare = (id: string, extra: Record<string, unknown> = {}): ProviderConfig => ({
+    id, name: `Name of ${id}`, kind: 'generic', envKey: [], flatFee: false, protocols: [{ protocol: 'openai-chat', baseUrl: 'https://x.example.test/v1' }],
+    quirks: {}, families: [], request: {}, models: { list: [], endpoint: null }, ...extra,
+  } as unknown as ProviderConfig);
+  /** The built-in providers with these replaced or added. A provider is added to the end of ids() unless `order.ids` says otherwise. */
+  function sourceWith(extra: ProviderConfig[], order?: { ids?: string[]; display?: string[] }): ProviderSource {
+    const added = new Map(extra.map((p) => [p.id, p]));
+    return {
+      get: (id) => added.get(id) ?? BUILT_IN_SOURCE.get(id),
+      ids: () => order?.ids ?? [...BUILT_IN_SOURCE.ids!().filter((id) => !added.has(id)), ...added.keys()],
+      displayOrder: () => order?.display ?? [...added.keys(), ...BUILT_IN_SOURCE.displayOrder!()],
+    };
+  }
+
+  /** A context whose app also records the pickers. */
+  function pickers(projectPath: string) {
+    const base = makeCtx(projectPath);
+    const shown: Array<{ what: string; args: unknown[] }> = [];
+    const app = base.ctx.app as unknown as Record<string, unknown>;
+    for (const what of ['showSelect', 'showLogin', 'showLogoutPicker']) app[what] = vi.fn((...args: unknown[]) => { shown.push({ what, args }); });
+    return { ...base, shown };
+  }
+
+  it('/version and /status name the provider as the registry does, for an id the old catalogue never had', async () => {
+    setProviderSource(sourceWith([bare('local-x', { name: 'Local X' })]));
+    config.set('provider', 'local-x');
+    config.set('model', 'm-1');
+    const { ctx, notices, messages } = makeCtx(projectDir);
+    await handleCommand('version', [], ctx);
+    expect(notices.at(-1)).toMatch(/^Codeep v\S+ • Local X • m-1$/);
+    await handleCommand('status', [], ctx);
+    expect(messages.at(-1)!.content).toContain('**Provider**   Local X  ·  m-1');
+  });
+
+  it('/version and /status for a stored provider the registry does not know show the fallback (the first DECLARED provider), never the id of a function', async () => {
+    for (const stored of ['constructor', 'no-such-provider']) {
+      config.set('provider', stored);
+      config.set('model', 'm-1');
+      const { ctx, notices, messages } = makeCtx(projectDir);
+      await handleCommand('version', [], ctx);
+      expect(notices.at(-1), stored).toMatch(/• Z\.AI \(ZhipuAI\) • m-1$/);
+      await handleCommand('status', [], ctx);
+      expect(messages.at(-1)!.content, stored).toContain('**Provider**   Z.AI (ZhipuAI)  ·  m-1');
+    }
+  });
+
+  it('/provider lists listProviders() in DISPLAY order with name and description, and marks the current one', async () => {
+    setProviderSource(sourceWith(
+      [bare('a-x', { description: 'first declared' }), bare('b-x')],
+      { ids: ['a-x', 'b-x'], display: ['b-x', 'a-x'] },
+    ));
+    config.set('provider', 'a-x');
+    const { ctx, shown } = pickers(projectDir);
+    await handleCommand('provider', [], ctx);
+    const [title, items, current] = shown[0].args as [string, Array<{ key: string; label: string; description: string }>, string];
+    expect(title).toBe('Select Provider');
+    expect(items).toEqual([{ key: 'b-x', label: 'Name of b-x', description: '' }, { key: 'a-x', label: 'Name of a-x', description: 'first declared' }]);
+    expect(current).toBe('a-x');
+  });
+
+  it('/provider on the built-in set starts with Anthropic and ends with MiniMax China, as the picker always did', async () => {
+    const { ctx, shown } = pickers(projectDir);
+    await handleCommand('provider', [], ctx);
+    const items = shown[0].args[1] as Array<{ key: string }>;
+    expect(items.map((i) => i.key)).toEqual(['anthropic', 'openai', 'openrouter', 'z.ai', 'z.ai-api', 'kimi', 'kimi-api', 'qwen', 'qwen-token-plan', 'qwen-api', 'grok', 'deepseek', 'google', 'minimax', 'minimax-api', 'modelscope', 'ollama', 'custom', 'z.ai-cn', 'z.ai-cn-api', 'kimi-cn', 'qwen-cn', 'qwen-cn-api', 'minimax-cn']);
+  });
+
+  it('/login hands over the key link (keyUrl as subscribeUrl, no query) and whether a key is needed (derived from auth), in display order', async () => {
+    setProviderSource(sourceWith([
+      bare('keyless-x', { description: 'd', protocols: [{ protocol: 'openai-chat', baseUrl: 'https://x.example.test/v1', auth: 'none' }] }),
+      bare('linked-x', { keyUrl: 'https://keys.example.test/new' }),
+    ], { display: ['linked-x', 'keyless-x'] }));
+    const { ctx, shown } = pickers(projectDir);
+    await handleCommand('login', [], ctx);
+    const items = shown[0].args[0] as Array<Record<string, unknown>>;
+    expect(items.slice(0, 2)).toEqual([
+      { id: 'linked-x', name: 'Name of linked-x', description: '', subscribeUrl: 'https://keys.example.test/new', noApiKey: false },
+      { id: 'keyless-x', name: 'Name of keyless-x', description: 'd', subscribeUrl: undefined, noApiKey: true },
+    ]);
+    const builtIn = items.find((i) => i.id === 'z.ai')!;
+    expect(builtIn.subscribeUrl).toBe('https://z.ai/subscribe'); // the referral query of 3.14.0 is gone (SCHEMA 20 Q11)
+  });
+
+  it('/logout lists, in display order, the providers that have a key, and marks the current one (by the registry\'s fallback when the stored one is gone)', async () => {
+    setProviderSource(sourceWith([bare('a-x'), bare('b-x')], { ids: ['a-x', 'b-x'], display: ['b-x', 'a-x'] }));
+    await setApiKey('sk-0123456789-a', 'a-x');
+    await setApiKey('sk-0123456789-b', 'b-x');
+    config.set('provider', 'gone-provider');
+    const { ctx, shown } = pickers(projectDir);
+    await handleCommand('logout', [], ctx);
+    expect(shown[0].what).toBe('showLogoutPicker');
+    expect(shown[0].args[0]).toEqual([
+      { id: 'b-x', name: 'Name of b-x', isCurrent: false },
+      { id: 'a-x', name: 'Name of a-x', isCurrent: true }, // the first DECLARED provider is the fallback
+    ]);
+  });
+
+  describe('/model: which flow runs is decided by the kind and the model endpoint the registry gives', () => {
+    const modelRequests = (): { urls: string[]; headers: Array<Record<string, string> | undefined> } => {
+      const seen = { urls: [] as string[], headers: [] as Array<Record<string, string> | undefined> };
+      vi.stubGlobal('fetch', async (url: unknown, init?: { headers?: Record<string, string> }) => {
+        seen.urls.push(String(url)); seen.headers.push(init?.headers); throw new Error('offline');
+      });
+      return seen;
+    };
+
+    it('a provider of kind openrouter takes the OpenRouter flow under ANY id, and its own key goes to the catalogue request', async () => {
+      setProviderSource(sourceWith([bare('router-x', { kind: 'openrouter', models: { list: [{ id: 'r/a', name: 'A' }], endpoint: '/models' } })]));
+      await setApiKey('sk-router-0123456789', 'router-x');
+      config.set('provider', 'router-x');
+      const seen = modelRequests();
+      const { ctx, notices, shown } = pickers(projectDir);
+      await handleCommand('model', [], ctx);
+      expect(notices).toContain('Fetching OpenRouter catalog…');
+      expect(seen.urls).toEqual(['https://openrouter.ai/api/v1/models']);
+      expect(seen.headers[0]?.Authorization).toBe('Bearer sk-router-0123456789');
+      // the fetch failed: the shortlist is the registry's picker list of THIS provider
+      expect(shown[0].args[0]).toBe('Select OpenRouter Model');
+      expect(shown[0].args[1]).toEqual([{ key: 'r/a', label: 'A - ', description: '' }]);
+    });
+
+    it('openrouter itself no longer needs its id for this: a source that makes it a plain generic provider takes the static picker', async () => {
+      const plain = BUILT_IN_SOURCE.get('openrouter')!;
+      setProviderSource(sourceWith([{ ...plain, kind: 'generic', models: { ...plain.models, endpoint: null } } as ProviderConfig]));
+      config.set('provider', 'openrouter');
+      const seen = modelRequests();
+      const { ctx, notices, shown } = pickers(projectDir);
+      await handleCommand('model', [], ctx);
+      expect(seen.urls).toEqual([]);
+      expect(notices).not.toContain('Fetching OpenRouter catalog…');
+      expect(shown[0].args[0]).toBe('Select Model');
+    });
+
+    it('a provider that is not dynamic in the registry gets the picker of its visible models, though the old catalogue called it dynamic', async () => {
+      const ollama = BUILT_IN_SOURCE.get('ollama')!;
+      setProviderSource(sourceWith([{ ...ollama, models: { list: [{ id: 'only-one', name: 'Only', description: 'x' }], endpoint: null } } as ProviderConfig]));
+      config.set('provider', 'ollama');
+      const seen = modelRequests();
+      const { ctx, shown } = pickers(projectDir);
+      await handleCommand('model', [], ctx);
+      expect(seen.urls).toEqual([]);
+      expect(shown[0].args[0]).toBe('Select Model');
+      expect((shown[0].args[1] as Array<{ key: string }>).map((i) => i.key)).toEqual(['only-one']);
+    });
+
+    it('a generic provider the registry makes dynamic has no flow of its own yet: the static picker, NOT Ollama\'s /api/tags (3.3c review, R3c-3)', async () => {
+      const anthropic = BUILT_IN_SOURCE.get('anthropic')!;
+      setProviderSource(sourceWith([{ ...anthropic, models: { ...anthropic.models, endpoint: '/models' } } as ProviderConfig]));
+      config.set('provider', 'anthropic');
+      config.set('ollamaUrl', 'http://ollama.example.test:11434');
+      const seen = modelRequests();
+      const { ctx, notices, shown } = pickers(projectDir);
+      await handleCommand('model', [], ctx);
+      expect(seen.urls).toEqual([]);
+      expect(notices.join('\n')).not.toContain('Ollama');
+      expect(shown[0].args[0]).toBe('Select Model');
+    });
+
+    it('a provider of kind ollama is the one that takes Ollama\'s flow, whatever its id is', async () => {
+      const ollama = BUILT_IN_SOURCE.get('ollama')!;
+      setProviderSource(sourceWith([{ ...ollama, id: 'my-ollama' } as ProviderConfig]));
+      config.set('provider', 'my-ollama');
+      config.set('ollamaUrl', 'http://ollama.example.test:11434');
+      const seen = modelRequests();
+      const { ctx, notices } = pickers(projectDir);
+      await handleCommand('model', [], ctx);
+      expect(seen.urls).toEqual(['http://ollama.example.test:11434/api/tags']);
+      expect(notices).toContain('Fetching models from Ollama...');
+    });
+
+    it('ModelScope and custom stay on their ids: their own texts and addresses', async () => {
+      const seen = modelRequests();
+      config.set('provider', 'modelscope');
+      let run = pickers(projectDir);
+      await handleCommand('model', [], run.ctx);
+      expect(run.notices).toContain('Fetching ModelScope catalog…');
+      expect(seen.urls.at(-1)).toBe('https://api-inference.modelscope.cn/v1/models');
+      config.set('provider', 'custom');
+      config.set('customBaseUrl', 'http://custom.example.test/v1');
+      run = pickers(projectDir);
+      await handleCommand('model', [], run.ctx);
+      expect(run.notices).toContain('Fetching models from http://custom.example.test/v1…');
+      expect(seen.urls.at(-1)).toBe('http://custom.example.test/v1/models');
+    });
+
+    it('an unknown stored provider (a name of Object.prototype too) gets the empty static picker, not an error', async () => {
+      for (const stored of ['no-such-provider', 'constructor']) {
+        config.set('provider', stored);
+        const { ctx, shown } = pickers(projectDir);
+        await expect(handleCommand('model', [], ctx)).resolves.not.toThrow();
+        expect(shown[0].args[0], stored).toBe('Select Model');
+        expect(shown[0].args[1], stored).toEqual([]);
+      }
+    });
   });
 });

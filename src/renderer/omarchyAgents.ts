@@ -27,7 +27,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from '
 import { randomBytes } from 'crypto';
 import { homedir } from 'os';
 import { join } from 'path';
-import { getProvider } from '../config/providers';
+import { providerInfo } from '../config/providerRegistry';
 import { logger } from '../utils/logger';
 import { onLedgerAppend, readUsageSummary, type ModelTokens, type UsageSummary } from '../utils/usageLedger';
 import { isOmarchy } from './omarchyTheme';
@@ -146,7 +146,7 @@ export function omarchyAgentRecord(summary: UsageSummary, now: Date = new Date()
     name: 'Codeep',
     updatedAt: now.toISOString(),
     ready: true,
-    tierLabel: (summary.lastProvider && getProvider(summary.lastProvider)?.name) || '',
+    tierLabel: (summary.lastProvider && providerInfo(summary.lastProvider)?.name) || '',
     usageStatusText: '',
     authHelpText: '',
     limits: [],

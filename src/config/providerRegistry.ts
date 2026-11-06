@@ -10,6 +10,14 @@
  *
  * The templates are read with the same `parse` as a user's file (client `cli`): there is no second, trusted way in.
  *
+ * Since step 3.3c the registry also answers WHICH providers exist and what each one is (`providerInfo`, `listProviders`,
+ * `declaredProviders`, `providerIds`): the name, the description, the picker order, the default model, the models of a
+ * picker, whether a key is needed, whether the models are fetched. The old catalogue (src/config/providers.ts) stays as the
+ * oracle of the golden test until 3.7 and is no longer asked for any of it, EXCEPT for the protocol and the existence check
+ * inside `setProvider` and the two readers of a provider's model (`resolveDelegateModel`, `resolvePersonalityRuntimeModel`),
+ * which still ask it until the wire moves in step 3.3d (R3c-1: until then a provider that only the registry knows is listed
+ * by the pickers and refused by `setProvider`).
+ *
  * Properties the callers rely on:
  *   - `providerFor` and `resolveFor` never throw. An id nobody declared (a stale setting, a custom bot's typo, a name like
  *     `constructor`) gets an EMPTY generic provider: no cap, no quirks, no rules. That is what the 3.14.0 code did for the
@@ -22,14 +30,34 @@
  */
 // '../providers/index' and not '../providers': scripts/fix-imports.js appends `.js` to a directory import (its directory test calls
 // `require` in an ES module and fails silently), so a bare directory import works under vitest and tsx and breaks in the package.
-import { outputLimit, parse, resolveModel } from '../providers/index';
-import type { ProviderConfig, ProtocolId, ResolvedModel, TierRequest } from '../providers/index';
+import { DEFAULT_SUPPORTS, effectiveAuth, isHiddenEntry, outputLimit, parse, resolveModel, selectProtocol, skipsRateLimiter } from '../providers/index';
+import type { ProviderConfig, ProviderKind, ProtocolId, ResolvedModel, TierRequest } from '../providers/index';
 import { LEGACY_TEMPLATE_TEXTS } from './legacyTemplates/bundle';
 
-/** The one interface behind which the providers come from (D3). `get` never throws and returns null for an unknown id. */
+/**
+ * The one interface behind which the providers come from (D3). `get` never throws and returns null for an unknown id.
+ *
+ * `ids` and `displayOrder` are what the pickers need (step 3.3c, G1): `ids()` names every id the source holds in the order of
+ * the SOURCE (the declaration order of the built-in catalogue; the order of the file for a user's providers.json), and
+ * `displayOrder()` the order the pickers show them in (the built-in catalogue floats the headline providers to the top; a file
+ * has one order, so it need not implement it). Both are optional so that a test can inject a source with `get` alone: a source
+ * that cannot enumerate lists nothing. An id the source names but `get` does not answer is skipped; an id `displayOrder` omits
+ * follows in `ids()` order; an id twice counts once.
+ */
 export interface ProviderSource {
   get(id: string): ProviderConfig | null;
+  /**
+   * The ids the source offers, in ITS order (the order of a file; for the built-in set `DECLARATION_ORDER`). Optional in the type
+   * only because many tests inject `{ get }` alone: a source WITHOUT it lists nothing (every picker, the account-sync key
+   * question and `codeep account push` are empty, and nothing says why). A production source must implement it; use
+   * `EnumerableProviderSource` as the type of one (3.3c review, R3c-2).
+   */
+  ids?(): readonly string[];
+  displayOrder?(): readonly string[];
 }
+
+/** A source that can be listed: what the built-in set is and what the loader of steps 3.5 and 3.6 must return. */
+export type EnumerableProviderSource = ProviderSource & { ids(): readonly string[] };
 
 export interface Resolution {
   /** The provider (the empty generic one when `known` is false). */
@@ -68,8 +96,31 @@ const EMPTY_PROVIDER: ProviderConfig = deepFreeze({
 
 const hasOwn = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
 
+/**
+ * The built-in providers in the order the 3.14.0 catalogue declares them (`Object.keys(PROVIDERS)`). A LITERAL: the old catalogue
+ * dies in 3.7, and a user's file brings its own order. providerRegistry.test.ts compares it with the seed
+ * (`legacyCatalogueForGolden`) and with the bundled texts. The fallback provider (the first one) and the loop of
+ * `codeep account push` follow this order.
+ */
+export const DECLARATION_ORDER: readonly string[] = Object.freeze([
+  'z.ai', 'z.ai-api', 'z.ai-cn', 'z.ai-cn-api', 'minimax', 'minimax-api', 'minimax-cn', 'deepseek', 'kimi', 'kimi-api', 'kimi-cn', 'grok',
+  'qwen', 'qwen-api', 'qwen-token-plan', 'qwen-cn', 'qwen-cn-api', 'modelscope', 'openai', 'anthropic', 'google', 'openrouter', 'ollama', 'custom',
+]);
+
+/**
+ * The order the first-run login, `/provider` and `/login` list the built-in providers (the `DISPLAY_ORDER` of providers.ts:955,
+ * written out): the headline providers first, the regional and parameter variants last. A LITERAL, compared with the seed by
+ * providerRegistry.test.ts.
+ */
+export const DISPLAY_ORDER: readonly string[] = Object.freeze([
+  'anthropic', 'openai', 'openrouter', 'z.ai', 'z.ai-api', 'kimi', 'kimi-api', 'qwen', 'qwen-token-plan', 'qwen-api', 'grok', 'deepseek',
+  'google', 'minimax', 'minimax-api', 'modelscope', 'ollama', 'custom', 'z.ai-cn', 'z.ai-cn-api', 'kimi-cn', 'qwen-cn', 'qwen-cn-api', 'minimax-cn',
+]);
+
 /** The built-in source: parse the bundled text of the id, if there is one. */
-export const BUILT_IN_SOURCE: ProviderSource = {
+export const BUILT_IN_SOURCE: EnumerableProviderSource = {
+  ids: () => DECLARATION_ORDER,
+  displayOrder: () => DISPLAY_ORDER,
   get(id: string): ProviderConfig | null {
     if (typeof id !== 'string' || !hasOwn(LEGACY_TEMPLATE_TEXTS, id)) return null;
     try {
@@ -112,7 +163,8 @@ function loadProvider(id: string): ProviderConfig | null {
   } catch {
     found = null;
   }
-  const kept = found ? deepFreeze(found) : null;
+  // a config that names another id than the one asked for is not that provider (an alias must not list or answer as its target)
+  const kept = found && found.id === id ? deepFreeze(found) : null;
   if (providers.size >= MAX_CACHED_PROVIDERS) providers.delete(providers.keys().next().value as string);
   providers.set(id, kept);
   return kept;
@@ -217,4 +269,126 @@ export function isFlatFee(providerId: string): boolean {
  */
 export function replacementFor(providerId: string, modelId: string): string | undefined {
   return resolveFor(providerId, modelId).model.replacedBy;
+}
+
+// ---------------------------------------------------------------- what a provider IS (step 3.3c)
+
+/** One entry of a provider's model picker: a listed model that is neither hidden nor replaced (SCHEMA 8.2). */
+export interface ProviderModelInfo {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+}
+
+/**
+ * What the CLI shows and decides about a provider as such: the view the callers used to take from the old `ProviderConfig`.
+ * Everything here is a plain answer of the template (SCHEMA 2); nothing about the wire, the address or the key (3.3d, 3.4).
+ */
+export interface ProviderInfo {
+  readonly id: string;
+  readonly name: string;
+  /** '' when the provider has none. */
+  readonly description: string;
+  readonly hint?: string;
+  /** Where a user gets a key (the old `subscribeUrl`, without a referral or tracking query: SCHEMA 20 Q11). */
+  readonly keyUrl?: string;
+  readonly kind: ProviderKind;
+  /** The protocol the CLI starts on needs no key (`auth` is `none` or `bearer-optional`, SCHEMA 3): Ollama, custom. Derived, not a field of the file. */
+  readonly noApiKey: boolean;
+  /** The provider lists its models over the network (`models.endpoint` is set): the picker fetches them. */
+  readonly dynamicModels: boolean;
+  readonly flatFee: boolean;
+  /** `defaultModel` of the file, else the first visible entry, else '' (a provider whose models come only from the network). */
+  readonly defaultModel: string;
+  /** The picker's models: visible entries only, in the order of the list. Hidden, retired and orphan entries are not here. */
+  readonly models: readonly ProviderModelInfo[];
+}
+
+const infos = new WeakMap<ProviderConfig, ProviderInfo>();
+
+function infoOf(config: ProviderConfig): ProviderInfo {
+  const cached = infos.get(config);
+  if (cached) return cached;
+  const models = config.models.list
+    .filter((entry) => !isHiddenEntry(entry))
+    .map((entry): ProviderModelInfo => ({ id: entry.id, name: entry.name ?? entry.id, description: entry.description ?? '' }));
+  // the protocol the CLI starts on decides whether a key is needed (the same reading the golden test proved equal to the 3.14.0 flag)
+  const first = selectProtocol(config, { supports: DEFAULT_SUPPORTS }, 'cli', { carriesTools: false });
+  const info: ProviderInfo = deepFreeze({
+    id: config.id,
+    name: config.name,
+    description: config.description ?? '',
+    ...(config.hint !== undefined ? { hint: config.hint } : {}),
+    ...(config.keyUrl !== undefined ? { keyUrl: config.keyUrl } : {}),
+    kind: config.kind,
+    noApiKey: first !== null && skipsRateLimiter(effectiveAuth(first, config.kind)),
+    dynamicModels: typeof config.models.endpoint === 'string',
+    flatFee: config.flatFee === true,
+    defaultModel: config.defaultModel ?? models[0]?.id ?? '',
+    models,
+  });
+  infos.set(config, info);
+  return info;
+}
+
+/** The identity of the provider with this id, or null when the source does not know it (`constructor` and `__proto__` are not providers). */
+export function providerInfo(id: string): ProviderInfo | null {
+  const config = providerFor(id);
+  return config ? infoOf(config) : null;
+}
+
+function sourceList(read: (() => readonly string[]) | undefined): string[] {
+  if (!read) return [];
+  try {
+    const list = read();
+    return Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The ids the source holds and answers for, in the order of the SOURCE (SCHEMA 1: the file order; the built-in catalogue's
+ * declaration order). The first of them is the fallback provider when the stored one is gone. Each id once.
+ */
+export function providerIds(): readonly string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of sourceList(source.ids?.bind(source))) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (providerFor(id) !== null) out.push(id);
+  }
+  return out;
+}
+
+function infosOf(ids: readonly string[]): ProviderInfo[] {
+  const out: ProviderInfo[] = [];
+  for (const id of ids) {
+    const info = providerInfo(id);
+    if (info) out.push(info);
+  }
+  return out;
+}
+
+/** Every provider in the order of the source (declaration order): what `codeep account push` walks and where the fallback comes from. */
+export function declaredProviders(): readonly ProviderInfo[] {
+  return infosOf(providerIds());
+}
+
+/**
+ * Every provider in the order the pickers show them: the source's `displayOrder` first (ids it names that the source does not
+ * know are skipped), then whatever it left out in the order of the source. Like 3.14.0's list: a provider added without
+ * touching the display order still shows up.
+ */
+export function listProviders(): readonly ProviderInfo[] {
+  const known = providerIds();
+  const knownSet = new Set(known);
+  const ordered: string[] = [];
+  const placed = new Set<string>();
+  for (const id of sourceList(source.displayOrder?.bind(source))) {
+    if (knownSet.has(id) && !placed.has(id)) { placed.add(id); ordered.push(id); }
+  }
+  for (const id of known) if (!placed.has(id)) ordered.push(id);
+  return infosOf(ordered);
 }

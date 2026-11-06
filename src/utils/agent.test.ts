@@ -451,10 +451,11 @@ vi.mock('../config/index', () => ({
 }));
 
 vi.mock('../config/providers', () => ({
-  // personalities.ts resolves a bot's "provider/model" preference with these.
+  // personalities.ts and resolveDelegateModel read the WIRE of a bot's "provider/model" preference (the protocols a provider offers, the
+  // one it starts on) from here; whether the provider exists and lists the model is the registry's answer (step 3.3c), not mocked.
   getProvider: vi.fn((id: string) =>
     id === 'anthropic' || id === 'openai'
-      ? { id, dynamicModels: true, models: [], defaultProtocol: id === 'anthropic' ? 'anthropic' : 'openai', protocols: { openai: id === 'openai' ? {} : undefined, anthropic: id === 'anthropic' ? {} : undefined } }
+      ? { id, defaultProtocol: id === 'anthropic' ? 'anthropic' : 'openai', protocols: { openai: id === 'openai' ? {} : undefined, anthropic: id === 'anthropic' ? {} : undefined } }
       : undefined),
   supportsNativeTools: vi.fn(() => true),
   getProviderBaseUrl: vi.fn(() => 'https://api.example.com'),
@@ -1026,7 +1027,7 @@ describe('the request target of a run', () => {
         name: 'on-anthropic', displayName: 'On Anthropic', description: '', prompt: '',
         scope: 'project', structured: true, restrictTools: false,
         tools: [], declaredTools: [], projectScope: 'all',
-        modelPreference: 'anthropic/claude-test-model',
+        modelPreference: 'anthropic/claude-opus-5-5',
       } as never,
       maxIterations: 5,
     });
@@ -1034,7 +1035,7 @@ describe('the request target of a run', () => {
     const runtimes = mockAgentChat.mock.calls.map(call => call[6]);
     expect(runtimes.length).toBeGreaterThanOrEqual(2);
     // The run is the bot's: its provider, protocol and model...
-    expect(runtimes[0]).toMatchObject({ providerId: 'anthropic', protocol: 'anthropic', model: 'claude-test-model' });
+    expect(runtimes[0]).toMatchObject({ providerId: 'anthropic', protocol: 'anthropic', model: 'claude-opus-5-5' });
     // ... and so is the snapshot, in every call of the run, as one object.
     expect(runtimes[0].target).toMatchObject({
       providerId: 'anthropic', protocol: 'anthropic', baseUrl: 'https://anthropic.example.test', apiKey: 'key-for-anthropic-0001',

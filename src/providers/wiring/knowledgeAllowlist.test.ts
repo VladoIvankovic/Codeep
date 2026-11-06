@@ -296,3 +296,76 @@ describe('every difference needs exactly one allowance', () => {
     expect(classify(diff(t, 'session.cost', 0.5, 0, moved55.oldCells, moved55.newCells), live())).toBe('1-not-own');
   });
 });
+
+describe('15-rewind-prototype-provider stays narrow (added in 3.3c, with the entry)', () => {
+  const s = spec('rewind', 'constructor', 'glm-5.2', 'switch', 'foreign');
+  const baseKey = spec('rewind', 'no-such-provider', 'glm-5.2', 'switch', 'foreign');
+  const baseline: Cells = { model: 'glm-5.3', provider: 'z.ai', shown: 'Provider: `no-such-provider` · Model: `glm-5.3` (the checkpoint\'s `glm-5.2` is no longer offered)' };
+  const now: Cells = { model: 'glm-5.3', provider: 'z.ai', shown: 'Provider: `constructor` · Model: `glm-5.3` (the checkpoint\'s `glm-5.2` is no longer offered)' };
+  const was: Cells = { model: 'glm-5.2', provider: 'constructor', shown: 'Provider: `constructor` · Model: `glm-5.2`' };
+  const withBaseline = live([[baseKey, baseline]]);
+
+  it('explains a prototype-named checkpoint provider restored exactly like the unknown provider\'s (pinned)', () => {
+    expect(classify(diff(s, 'provider', 'constructor', 'z.ai', was, now), withBaseline)).toBe('15-rewind-prototype-provider');
+    expect(classify(diff(s, 'model', 'glm-5.2', 'glm-5.3', was, now), withBaseline)).toBe('15-rewind-prototype-provider');
+    expect(classify(diff(s, 'shown', was.shown, now.shown, was, now), withBaseline)).toBe('15-rewind-prototype-provider');
+  });
+
+  it('does not explain it when any live cell differs from the unknown provider\'s', () => {
+    for (const cells of [{ ...now, model: 'glm-5.2' }, { ...now, provider: 'constructor' }, { ...now, provider: 'anthropic' }, { ...now, shown: 'something else' }, { ...now, extra: 1 }]) {
+      expect(classify(diff(s, 'provider', 'constructor', 'z.ai', was, cells), withBaseline), JSON.stringify(cells)).toBeNull();
+    }
+  });
+
+  it('does not explain a provider that is not named like a member of Object.prototype, the other scenarios, or a case without a baseline', () => {
+    for (const provider of ['anthropic', 'z.ai', 'Z.AI', 'constructors']) {
+      expect(classify(diff(spec('rewind', provider, 'glm-5.2', 'switch', 'foreign'), 'provider', 'a', 'z.ai', was, now), withBaseline), provider).toBeNull();
+    }
+    expect(classify(diff(spec('rewind', 'constructor', 'glm-5.2', 'same', 'foreign'), 'provider', 'constructor', 'z.ai', was, now), withBaseline)).toBeNull();
+    expect(classify(diff(spec('rewind', 'constructor', 'glm-5.2', 'unknown', 'foreign'), 'provider', 'constructor', 'z.ai', was, now), withBaseline)).toBeNull();
+    expect(classify(diff(s, 'provider', 'constructor', 'z.ai', was, now), live())).toBeNull();
+    expect(classify(diff(spec('profile', 'constructor', 'glm-5.2'), 'provider', 'constructor', 'z.ai', was, now), withBaseline)).toBeNull();
+  });
+
+  it('with a model that is a prototype name too it explains the PROVIDER cell only (the model and the text have their own entry, so no difference has two)', () => {
+    // 'name' and 'length' are not members of Object.prototype, but 3.x found a value in the function Object under them
+    for (const model of ['toString', 'name', 'length']) {
+      const both = spec('rewind', 'constructor', model, 'switch', 'prototype');
+      const base = spec('rewind', 'no-such-provider', model, 'switch', 'prototype');
+      const baseCells: Cells = { model, provider: 'z.ai', shown: `Provider: \`no-such-provider\` · Model: \`${model}\`` };
+      const nowCells: Cells = { model, provider: 'z.ai', shown: `Provider: \`constructor\` · Model: \`${model}\`` };
+      const l = live([[base, baseCells]]);
+      expect(classify(diff(both, 'provider', 'constructor', 'z.ai', {}, nowCells), l), model).toBe('15-rewind-prototype-provider');
+      expect(classify(diff(both, 'model', '<function>', model, {}, nowCells), l), model).toBe('15-prototype-names');
+      expect(classify(diff(both, 'shown', 'x', nowCells.shown, {}, nowCells), l), model).toBe('15-prototype-names');
+    }
+  });
+});
+
+describe('15-persona-prototype-provider stays narrow (added in 3.3c, with the entry)', () => {
+  const s = spec('persona', 'constructor', 'glm-5.2', '', 'foreign');
+  const baseKey = spec('persona', 'no-such-provider', 'glm-5.2', '', 'foreign');
+  const baseline: Cells = { valid: false, runtime: null };
+  const was: Cells = { thrown: "throw: Cannot read properties of undefined (reading 'some')" };
+  const withBaseline = live([[baseKey, baseline]]);
+
+  it('explains a bot pinned to a prototype-named provider: threw before, not valid and without a runtime now (pinned)', () => {
+    for (const field of ['thrown', 'valid', 'runtime']) expect(classify(diff(s, field, 'x', 'y', was, baseline), withBaseline), field).toBe('15-persona-prototype-provider');
+  });
+
+  it('does not explain it when the old cells did not show the throw (the defect), or when any live cell differs from the unknown provider\'s', () => {
+    expect(classify(diff(s, 'valid', true, false, { valid: true }, baseline), withBaseline)).toBeNull();
+    expect(classify(diff(s, 'valid', 'x', 'y', { thrown: 'throw: another error' }, baseline), withBaseline)).toBeNull();
+    for (const cells of [{ valid: true, runtime: null }, { valid: false, runtime: { providerId: 'constructor' } }, { valid: false, runtime: null, extra: 1 }]) {
+      expect(classify(diff(s, 'valid', 'x', 'y', was, cells), withBaseline), JSON.stringify(cells)).toBeNull();
+    }
+  });
+
+  it('does not explain a provider that is not a member of Object.prototype, another kind of case, or a case without a baseline', () => {
+    for (const provider of ['anthropic', 'z.ai', 'constructors', 'Constructor']) {
+      expect(classify(diff(spec('persona', provider, 'glm-5.2', '', 'foreign'), 'valid', 'x', 'y', was, baseline), withBaseline), provider).toBeNull();
+    }
+    expect(classify(diff(spec('profile', 'constructor', 'glm-5.2', '', 'foreign'), 'valid', 'x', 'y', was, baseline), withBaseline)).toBeNull();
+    expect(classify(diff(s, 'valid', 'x', 'y', was, baseline), live())).toBeNull();
+  });
+});

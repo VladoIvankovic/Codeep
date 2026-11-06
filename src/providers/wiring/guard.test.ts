@@ -1,5 +1,5 @@
 /**
- * The guard of steps 3.3a and 3.3b (A5, B5): no production file outside the oracle set may use the rewired old functions of
+ * The guard of steps 3.3a, 3.3b and 3.3c (A5, B5, C3): no production file outside the oracle set may use the rewired old functions of
  * src/config/providers.ts and src/utils/tokenTracker.ts. The scanner (guard.ts) is tested on text first, so that a guard that
  * cannot see anything cannot pass for a clean tree.
  */
@@ -9,8 +9,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  DEFERRED_TO_3_3C, DEFERRED_TO_3_3D, DEFERRED_TO_LATER_STEPS, importsOracleOrHarness, isHarness, isOracle, KEPT_ON_THE_OLD_MODULE, REWIRED_FUNCTIONS,
-  REWIRED_TRACKER_FUNCTIONS, scanReexports, scanSource, scanTree, WATCHED,
+  countResidualUses, DEFERRED_TO_3_3D, DEFERRED_TO_LATER_STEPS, importsOracleOrHarness, isHarness, isOracle, KEPT_ON_THE_OLD_MODULE, REWIRED_FUNCTIONS,
+  REWIRED_TRACKER_FUNCTIONS, residualMismatches, RESIDUAL_OLD_IDENTITY_NAMES, RESIDUAL_OLD_IDENTITY_USES, scanReexports, scanSource, scanTree, WATCHED,
 } from './guard';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -50,7 +50,7 @@ describe('the scanner sees every way to reach an old function', () => {
   it('is not fooled the other way: the NEW providers directory, other names, and comments are not violations', () => {
     expect(scan(`import { reasoningFields } from '../providers/index';`)).toEqual([]);
     expect(scan(`import { reasoningParamsFor } from '../providers/reasoning';`)).toEqual([]); // not the old module
-    expect(scan(`import { getProvider, isNoApiKeyProvider, supportsNativeTools } from '../config/providers';`)).toEqual([]);
+    expect(scan(`import { getProvider, PROVIDERS, supportsNativeTools, getProviderBaseUrl } from '../config/providers';`)).toEqual([]); // counted or deferred, not forbidden
     expect(scan(`// reasoningParamsFor was here\nconst note = 'usesMaxCompletionTokens';`)).toEqual([]);
     expect(scan(`import { reasoningParamsFor } from 'some-package/providers';`)).toEqual([]);
   });
@@ -65,7 +65,11 @@ describe('the scanner sees every way to reach an old function', () => {
     }
     // and the deferred ones are still there, so a name that disappears from the old module is noticed
     const providers = readFileSync(`${root}src/config/providers.ts`, 'utf8');
-    for (const name of [...DEFERRED_TO_3_3C, ...DEFERRED_TO_3_3D, ...KEPT_ON_THE_OLD_MODULE]) expect(providers, name).toMatch(new RegExp(`export function ${name}\\b`));
+    for (const name of [...DEFERRED_TO_3_3D, ...KEPT_ON_THE_OLD_MODULE]) expect(providers, name).toMatch(new RegExp(`export function ${name}\\b`));
+    // the two residual identity names are still exported (a function and a constant)
+    expect(providers).toMatch(/export function getProvider\b/);
+    expect(providers).toMatch(/export const PROVIDERS\b/);
+    expect([...RESIDUAL_OLD_IDENTITY_NAMES]).toEqual(['getProvider', 'PROVIDERS']);
   });
 
   it('3.3b watches exactly the functions it replaced: seven of tokenTracker plus getSessionStats and the table seam, and flat fee, replacement and the two seams of providers', () => {
@@ -111,7 +115,7 @@ describe('the scanner does not let a namespace out of sight (review 3.3a, G-1)',
   });
 
   it('a namespace used only for members nobody watches is fine, and so are names that merely look like it', () => {
-    expect(scan(`${NS} p.getProvider('x'); p['getProviderList']();`)).toEqual([]);
+    expect(scan(`${NS} p.getProvider('x'); p['getProviderBaseUrl']('a', 'openai');`)).toEqual([]);
     expect(scan(`${NS} const bag = { p: 1 }; bag.p; type T = p.ProviderConfig;`)).toEqual([]);
     expect(scan(`const o = { reasoningParamsFor: 1 }; o.reasoningParamsFor;`)).toEqual([]);
   });
@@ -252,9 +256,17 @@ describe('what the 3.3b review (R3b-3) added: getSessionStats, the seams, and pr
   });
 });
 
+describe('PROVIDERS cannot reach production through the public face of config/index (3.3c review, R3c-4)', () => {
+  it('src/config/index.ts does not re-export PROVIDERS (a use through it was invisible to the table), and nobody imports it from there', () => {
+    const index = readFileSync(`${root}src/config/index.ts`, 'utf8');
+    expect(index).not.toMatch(/export\s*\{[^}]*\bPROVIDERS\b[^}]*\}\s*from/);
+    expect(index).not.toMatch(/export\s*\*\s*(as\s+\w+\s+)?from\s*['"]\.\/providers/);
+  });
+});
+
 describe('the tree', () => {
   it('has no production file outside the oracle set that uses a rewired old function', () => {
-    const { scanned, violations } = scanTree(root);
+    const { scanned, violations, residual } = scanTree(root);
     expect(scanned.length).toBeGreaterThan(100);
     // the callers that were rewired are among the files looked at
     for (const file of [
@@ -262,9 +274,154 @@ describe('the tree', () => {
       // 3.3b
       'src/utils/costReport.ts', 'src/utils/agent.ts', 'src/renderer/agentExecution.ts', 'src/renderer/commands/helpers.ts', 'src/config/index.ts',
       'src/utils/personalities.ts', 'src/config/providerRegistry.ts',
+      // 3.3c
+      'src/utils/accountSync.ts', 'src/utils/usageReport.ts', 'src/renderer/omarchyAgents.ts', 'src/api/requestTarget.ts', 'src/utils/mcpIntegration.ts',
     ]) {
       expect(scanned, file).toContain(file);
     }
     expect(violations).toEqual([]);
+    // what is left of getProvider and PROVIDERS is exactly the table (G5)
+    expect(residualMismatches(residual)).toEqual([]);
+    expect(residual).toEqual(Object.fromEntries(Object.entries(RESIDUAL_OLD_IDENTITY_USES).map(([file, entry]) => [file, entry.uses])));
+  });
+});
+
+
+// ---------------------------------------------------------------- step 3.3c: the identity functions are forbidden, the residual names are counted
+
+describe('3.3c: the four identity functions are forbidden in production, in every form', () => {
+  const scan = (text: string, file = 'src/utils/example.ts') => scanSource(root, file, text);
+  const NAMES = ['getProviderList', 'getProviderModels', 'isNoApiKeyProvider', 'isDynamicModelsProvider'] as const;
+
+  it('watches exactly these four more names of src/config/providers (and none of them is a name of tokenTracker)', () => {
+    for (const name of NAMES) expect(REWIRED_FUNCTIONS, name).toContain(name);
+    for (const name of NAMES) expect(REWIRED_TRACKER_FUNCTIONS, name).not.toContain(name);
+    expect(REWIRED_FUNCTIONS.filter((n) => !NAMES.includes(n as never) && /Provider|Dynamic/.test(n)).sort()).toEqual(['isFlatFeeProvider']);
+  });
+
+  it.each(NAMES)('%s: a named import, an alias, a namespace member, a re-export, a destructured dynamic import', (name) => {
+    expect(scan(`import { ${name} } from '../config/providers';`).map((v) => v.name)).toEqual([name]);
+    expect(scan(`import { ${name} as x } from '../config/providers.js';`).map((v) => v.name)).toEqual([name]);
+    expect(scan(`import * as p from '../config/providers'; p.${name}('x');`).map((v) => v.name)).toEqual([name]);
+    expect(scan(`import * as p from '../config/providers'; p['${name}']('x');`).map((v) => v.name)).toEqual([name]);
+    expect(scan(`export { ${name} } from '../config/providers';`).map((v) => v.name)).toEqual([name]);
+    expect(scan(`const { ${name}: f } = await import('../config/providers');`).map((v) => v.name)).toEqual([name]);
+    // the shape commands.ts had: destructured and never used (a dead name in the pattern still counts)
+    expect(scan(`const { ${name}, getProvider } = await import('../config/providers');`).map((v) => v.name)).toEqual([name]);
+  });
+
+  it('a re-export of the old module in an oracle file does not hand them on', () => {
+    for (const name of NAMES) expect(scanReexports(root, 'src/utils/catalogueExport.ts', `export { ${name} } from '../config/providers';`).map((v) => v.name)).toEqual([name]);
+  });
+
+  it('the registry\'s own names are fine: listProviders, providerInfo, declaredProviders', () => {
+    expect(scan(`import { listProviders, providerInfo, declaredProviders, providerIds } from '../config/providerRegistry';`)).toEqual([]);
+  });
+});
+
+describe('3.3c: countResidualUses counts the uses of getProvider and PROVIDERS', () => {
+  const count = (text: string, file = 'src/utils/example.ts') => countResidualUses(root, file, text);
+
+  it('a reference to a named import, each one; the import itself is not a use', () => {
+    expect(count(`import { getProvider } from '../config/providers';`)).toBe(0);
+    expect(count(`import { getProvider } from '../config/providers'; getProvider('a'); getProvider('b');`)).toBe(2);
+    expect(count(`import { PROVIDERS, getProvider } from '../config/providers'; const a = PROVIDERS['x']; const b = Object.keys(PROVIDERS); getProvider('c');`)).toBe(3);
+  });
+
+  it('an alias counts under its own name', () => {
+    expect(count(`import { getProvider as gp } from '../config/providers.js'; gp('a'); gp('b');`)).toBe(2);
+    expect(count(`import { PROVIDERS as table } from './providers'; table.x; typeof table;`, 'src/config/index.ts')).toBe(2);
+  });
+
+  it('a namespace member counts, by property and by string key', () => {
+    expect(count(`import * as p from '../config/providers'; p.getProvider('a'); p['PROVIDERS']; p.PROVIDERS.x; p.getProviderBaseUrl('a', 'openai');`)).toBe(3);
+  });
+
+  it('a destructured dynamic import or require counts each reference, and an awaited namespace counts its members', () => {
+    expect(count(`async function f() { const { getProvider } = await import('../config/providers'); return getProvider('a') ?? getProvider('b'); }`)).toBe(2);
+    expect(count(`async function f() { const { getProvider: g } = await import('../config/providers.js'); return g('a'); }`)).toBe(1);
+    expect(count(`const { PROVIDERS } = require('../config/providers'); PROVIDERS.a;`)).toBe(1);
+    expect(count(`async function f() { const m = await import('../config/providers'); return m.getProvider('a'); }`)).toBe(1);
+  });
+
+  it('a re-export of the name counts once; a re-export of another name does not count', () => {
+    expect(count(`export { PROVIDERS } from './providers';`, 'src/config/index.ts')).toBe(1);
+    expect(count(`import { PROVIDERS } from './providers'; export { PROVIDERS } from './providers';`, 'src/config/index.ts')).toBe(1);
+    expect(count(`export { getProviderBaseUrl } from './providers';`, 'src/config/index.ts')).toBe(0);
+  });
+
+  it('the same names from another module, other names of the old module and comments do not count', () => {
+    expect(count(`import { getProvider } from '../providers/index'; getProvider('a');`)).toBe(0);
+    expect(count(`import { getProviderBaseUrl, supportsNativeTools } from '../config/providers'; getProviderBaseUrl('a', 'openai');`)).toBe(0);
+    expect(count(`import { getProvider } from '../config/providers'; // getProvider('a') PROVIDERS\nconst note = 'getProvider';`)).toBe(0);
+    expect(count(`const getProvider = (id: string) => id; getProvider('a');`)).toBe(0);
+  });
+
+  it('the old module under any relative spelling counts', () => {
+    expect(count(`import { getProvider } from './providers'; getProvider('a');`, 'src/config/index.ts')).toBe(1);
+    expect(count(`import { getProvider } from '../../config/providers'; getProvider('a');`, 'src/utils/deep/x.ts')).toBe(1);
+    expect(count(`import { getProvider } from '../config/providers/index'; getProvider('a');`)).toBe(1);
+  });
+
+  it('a property or a type member with the same name is not a use', () => {
+    expect(count(`import { getProvider } from '../config/providers'; const o = { getProvider: 1 }; o.getProvider; type T = { getProvider: number };`)).toBe(0);
+  });
+});
+
+describe('3.3c: the table of what is left must be exactly right (G5)', () => {
+  const table = (uses: Record<string, number>): Record<string, { uses: number; reason: string }> => Object.fromEntries(Object.entries(uses).map(([f, n]) => [f, { uses: n, reason: 'because' }]));
+
+  it('is equal when the numbers are equal', () => {
+    expect(residualMismatches({ 'src/a.ts': 2, 'src/b.ts': 1 }, table({ 'src/a.ts': 2, 'src/b.ts': 1 }))).toEqual([]);
+    expect(residualMismatches({}, {})).toEqual([]);
+  });
+
+  it('fails when a file uses the names more often than the table excuses', () => {
+    expect(residualMismatches({ 'src/a.ts': 3 }, table({ 'src/a.ts': 2 }))).toEqual(['src/a.ts: 3 use(s), the table excuses 2']);
+  });
+
+  it('fails when a file that is not in the table uses them', () => {
+    expect(residualMismatches({ 'src/a.ts': 1, 'src/new.ts': 1 }, table({ 'src/a.ts': 1 }))).toEqual(['src/new.ts: 1 use(s) of getProvider/PROVIDERS and no entry in the table']);
+  });
+
+  it('fails when a use went away and the table still excuses it: fewer uses, or none at all', () => {
+    expect(residualMismatches({ 'src/a.ts': 1 }, table({ 'src/a.ts': 2 }))).toEqual(['src/a.ts: 1 use(s), the table still excuses 2 (update the table)']);
+    expect(residualMismatches({}, table({ 'src/a.ts': 2 }))).toEqual(['src/a.ts: no use left, the table still excuses 2 (remove the entry)']);
+  });
+
+  it('fails for an entry without a reason or without a use', () => {
+    expect(residualMismatches({ 'src/a.ts': 1 }, { 'src/a.ts': { uses: 1, reason: ' ' } })).toEqual(['src/a.ts: an entry needs at least one use and a reason']);
+    expect(residualMismatches({}, { 'src/a.ts': { uses: 0, reason: 'x' } })).toEqual([
+      'src/a.ts: no use left, the table still excuses 0 (remove the entry)', 'src/a.ts: an entry needs at least one use and a reason',
+    ]);
+  });
+
+  it('on a scratch tree: a new use, a new file, a use that went away', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codeep-guard-residual-'));
+    try {
+      const put = (rel: string, text: string) => { mkdirSync(join(dir, rel, '..'), { recursive: true }); writeFileSync(join(dir, rel), text); };
+      put('src/config/providers.ts', `export function getProvider() { return null; }\nexport const PROVIDERS = {};\n`);
+      put('src/a.ts', `import { getProvider, PROVIDERS } from './config/providers';\nexport const x = [getProvider('a'), PROVIDERS];\n`);
+      put('src/b.ts', `import { getProvider } from './config/providers';\nexport const y = getProvider('a');\n`);
+      put('src/c.ts', `export const z = 1;\n`);
+      const { residual } = scanTree(dir);
+      expect(residual).toEqual({ 'src/a.ts': 2, 'src/b.ts': 1 });
+      expect(residualMismatches(residual, table({ 'src/a.ts': 2, 'src/b.ts': 1 }))).toEqual([]);
+      expect(residualMismatches(residual, table({ 'src/a.ts': 1, 'src/b.ts': 1 }))).toEqual(['src/a.ts: 2 use(s), the table excuses 1']);
+      expect(residualMismatches(residual, table({ 'src/a.ts': 2 }))).toEqual(['src/b.ts: 1 use(s) of getProvider/PROVIDERS and no entry in the table']);
+      put('src/b.ts', `export const y = 1;\n`);
+      expect(residualMismatches(scanTree(dir).residual, table({ 'src/a.ts': 2, 'src/b.ts': 1 }))).toEqual(['src/b.ts: no use left, the table still excuses 1 (remove the entry)']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('every entry of the real table has a reason that says what the use is for', () => {
+    for (const [file, entry] of Object.entries(RESIDUAL_OLD_IDENTITY_USES)) {
+      expect(entry.reason.length, file).toBeGreaterThan(40);
+      expect(entry.uses, file).toBeGreaterThan(0);
+      expect(isOracle(file), file).toBe(false);
+      expect(isHarness(file), file).toBe(false);
+    }
   });
 });

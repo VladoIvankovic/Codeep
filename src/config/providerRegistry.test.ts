@@ -6,11 +6,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  BUILT_IN_SOURCE, contextWindowFor, isFlatFee, MAX_CACHED_PROVIDERS, MAX_RESOLUTIONS_PER_PROVIDER, outputLimitFor, protocolIdOf, providerFor, registryStats,
+  BUILT_IN_SOURCE, contextWindowFor, DECLARATION_ORDER, declaredProviders, DISPLAY_ORDER, isFlatFee, listProviders, MAX_CACHED_PROVIDERS,
+  MAX_RESOLUTIONS_PER_PROVIDER, outputLimitFor, protocolIdOf, providerFor, providerIds, providerInfo, registryStats,
   replacementFor, resetProviderSource, resolveFor, setProviderSource,
 } from './providerRegistry';
 import type { ProviderSource } from './providerRegistry';
 import { LEGACY_PROVIDER_IDS } from './legacyTemplates/generate';
+import { getProviderList, legacyCatalogueForGolden } from './providers';
 import { parse, resolveModel } from '../providers';
 import type { ProviderConfig } from '../providers';
 
@@ -311,5 +313,293 @@ describe('replacementFor: the retired id and what replaced it, on this provider,
       expect(replacementFor(id, 'name'), id).toBeUndefined();
     }
     expect(() => replacementFor(undefined as unknown as string, undefined as unknown as string)).not.toThrow();
+  });
+});
+
+
+// ---------------------------------------------------------------- what a provider IS (step 3.3c)
+
+/** The seed: the 3.14.0 catalogue, deep-copied, read as the independent witness of every derived value. */
+const SEED = legacyCatalogueForGolden();
+
+describe('the orders of the built-in providers are literals that equal the seed (G1)', () => {
+  it('DECLARATION_ORDER is Object.keys(PROVIDERS) of 3.14.0, in that order', () => {
+    expect([...DECLARATION_ORDER]).toEqual(Object.keys(SEED.providers));
+  });
+
+  it('DISPLAY_ORDER is the DISPLAY_ORDER of 3.14.0, in that order', () => {
+    expect([...DISPLAY_ORDER]).toEqual(SEED.displayOrder);
+  });
+
+  it('both name each of the 24 bundled templates exactly once (a template added without the literals fails here)', () => {
+    expect(new Set(DECLARATION_ORDER).size).toBe(24);
+    expect([...DECLARATION_ORDER].sort()).toEqual([...LEGACY_PROVIDER_IDS].sort());
+    expect([...DISPLAY_ORDER].sort()).toEqual([...LEGACY_PROVIDER_IDS].sort());
+  });
+
+  it('the two orders differ, as they did: the first declared is z.ai, the first displayed is anthropic', () => {
+    expect(providerIds()[0]).toBe('z.ai');
+    expect(listProviders()[0].id).toBe('anthropic');
+    expect(declaredProviders()[0].id).toBe('z.ai');
+  });
+
+  it('providerIds() and declaredProviders() are the declaration order; listProviders() is the display order', () => {
+    expect([...providerIds()]).toEqual(Object.keys(SEED.providers));
+    expect(declaredProviders().map((p) => p.id)).toEqual(Object.keys(SEED.providers));
+    expect(listProviders().map((p) => p.id)).toEqual(SEED.displayOrder);
+  });
+});
+
+describe('providerInfo equals what the 3.14.0 catalogue says, for every provider (G2: the seed test)', () => {
+  /** SCHEMA 21 #12: the placeholder model list of Ollama is gone. The one named exception to "models equal". */
+  const NO_PLACEHOLDER = new Set(['ollama']);
+  const withoutQuery = (url: string | undefined): string | undefined => url?.replace(/[?#].*$/, '');
+
+  it.each(Object.keys(SEED.providers))('%s: name, description, hint, flags, default model, picker models, link', (id) => {
+    const old = SEED.providers[id];
+    const info = providerInfo(id)!;
+    expect(info, id).not.toBeNull();
+    expect(info.id).toBe(id);
+    expect(info.name).toBe(old.name);
+    expect(info.description).toBe(old.description);
+    expect(info.hint).toBe(old.hint);
+    expect(info.flatFee).toBe(old.flatFee === true);
+    expect(info.noApiKey).toBe(old.noApiKey === true);
+    expect(info.dynamicModels).toBe(old.dynamicModels === true);
+    // 'custom' has an empty default model in 3.14.0 ('') and setProvider writes it into a store that refuses undefined
+    expect(info.defaultModel).toBe(old.defaultModel);
+    expect(typeof info.defaultModel).toBe('string');
+    if (NO_PLACEHOLDER.has(id)) {
+      expect(old.models.map((m) => m.id)).toEqual(['llama3.2']);
+      expect(info.models).toEqual([]);
+    } else {
+      expect(info.models.map((m) => [m.id, m.name, m.description])).toEqual(old.models.map((m) => [m.id, m.name, m.description]));
+    }
+    // the link: equal, except for a referral or tracking query (G4, SCHEMA 20 Q11)
+    expect(info.keyUrl).toBe(withoutQuery(old.subscribeUrl));
+  });
+
+  it('TEMPLATE ISSUE: none. Of the 24 links exactly two change, z.ai and minimax, by losing their query and nothing else', () => {
+    const changed = Object.keys(SEED.providers).filter((id) => providerInfo(id)!.keyUrl !== SEED.providers[id].subscribeUrl);
+    expect(changed).toEqual(['z.ai', 'minimax']);
+    expect(SEED.providers['z.ai'].subscribeUrl).toBe('https://z.ai/subscribe?ic=NXYNXZOV14');
+    expect(providerInfo('z.ai')!.keyUrl).toBe('https://z.ai/subscribe');
+    expect(SEED.providers.minimax.subscribeUrl).toBe('https://platform.minimax.io/subscribe/coding-plan?code=2lWvoWUhrp&source=link');
+    expect(providerInfo('minimax')!.keyUrl).toBe('https://platform.minimax.io/subscribe/coding-plan');
+  });
+
+  it('a provider with no link has no keyUrl key at all (anthropic, ollama, custom)', () => {
+    for (const id of ['anthropic', 'ollama', 'custom']) expect('keyUrl' in providerInfo(id)!, id).toBe(false);
+  });
+
+  it('listProviders() is the old getProviderList(): ids, names, descriptions, key flag, in the same order', () => {
+    const old = getProviderList();
+    const now = listProviders();
+    expect(now.map((p) => p.id)).toEqual(old.map((p) => p.id));
+    expect(now.map((p) => p.name)).toEqual(old.map((p) => p.name));
+    expect(now.map((p) => p.description)).toEqual(old.map((p) => p.description));
+    expect(now.map((p) => p.noApiKey)).toEqual(old.map((p) => p.noApiKey === true));
+    expect(now.map((p) => p.keyUrl)).toEqual(old.map((p) => withoutQuery(p.subscribeUrl)));
+  });
+
+  it('the picker models of every provider are the visible ones: never hidden, retired or orphan entries', () => {
+    for (const id of Object.keys(SEED.providers)) {
+      const visible = providerFor(id)!.models.list.filter((e) => !e.hidden && !e.replacedBy).map((e) => e.id);
+      expect(providerInfo(id)!.models.map((m) => m.id), id).toEqual(visible);
+    }
+    // glm-5.2 is retired on z.ai, modelscope's Coder is replaced, openrouter carries 60+ hidden rows
+    expect(providerInfo('z.ai')!.models.map((m) => m.id)).toEqual(['glm-5.3', 'glm-5.3-flash']);
+    expect(providerInfo('openrouter')!.models.length).toBeLessThan(providerFor('openrouter')!.models.list.length);
+  });
+});
+
+describe('providerInfo: unknown providers', () => {
+  it('is null for an unknown id, a degenerate one and a name of Object.prototype (3.14.0 found a function or an object, SCHEMA 21 #15)', () => {
+    for (const id of ['no-such-provider', '', ' ', 'Z.AI', 'z.ai ', 'constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) {
+      expect(providerInfo(id), JSON.stringify(id)).toBeNull();
+    }
+    expect(providerInfo(undefined as unknown as string)).toBeNull();
+    expect(providerInfo(null as unknown as string)).toBeNull();
+  });
+
+  it('is the same frozen object on every call, and nobody can change what another caller reads', () => {
+    const a = providerInfo('anthropic')!;
+    expect(providerInfo('anthropic')).toBe(a);
+    expect(Object.isFrozen(a)).toBe(true);
+    expect(Object.isFrozen(a.models)).toBe(true);
+    expect(Object.isFrozen(a.models[0])).toBe(true);
+    expect(Object.isFrozen(listProviders())).toBe(false); // a fresh array each time is fine; its entries are the frozen ones
+    expect(listProviders()[0]).toBe(a);
+  });
+});
+
+// ---- providers the templates do not have: every rule is proven on an id that is NOT the literal the old code compared
+
+/** A provider with a protocol entry (or none), for the rules of the identity view. */
+function shaped(id: string, extra: Record<string, unknown> = {}, protocols: object[] = [{ protocol: 'openai-chat', baseUrl: 'https://x.example.test/v1' }]): ProviderConfig {
+  return { id, name: `Name of ${id}`, kind: 'generic', envKey: [], flatFee: false, protocols, quirks: {}, families: [], request: {}, models: { list: [], endpoint: null }, ...extra } as unknown as ProviderConfig;
+}
+function sourceOf(list: ProviderConfig[], order?: { ids?: () => readonly string[]; displayOrder?: () => readonly string[] }): ProviderSource {
+  const byId = new Map(list.map((p) => [p.id, p]));
+  return { get: (id) => byId.get(id) ?? null, ids: order?.ids ?? (() => list.map((p) => p.id)), ...(order?.displayOrder ? { displayOrder: order.displayOrder } : {}) };
+}
+
+describe('providerInfo: the rules, on injected providers', () => {
+  it('noApiKey comes from the auth of the protocol the CLI starts on: none and bearer-optional need no key, bearer and x-api-key do', () => {
+    setProviderSource(sourceOf([
+      shaped('keyless-x', {}, [{ protocol: 'openai-chat', baseUrl: 'https://a.example.test/v1', auth: 'none' }]),
+      shaped('optional-x', {}, [{ protocol: 'openai-chat', baseUrl: 'https://b.example.test/v1', auth: 'bearer-optional' }]),
+      shaped('bearer-x', {}, [{ protocol: 'openai-chat', baseUrl: 'https://c.example.test/v1', auth: 'bearer' }]),
+      shaped('default-x', {}, [{ protocol: 'openai-chat', baseUrl: 'https://d.example.test/v1' }]),
+      shaped('xkey-x', {}, [{ protocol: 'anthropic', baseUrl: 'https://e.example.test', auth: 'x-api-key' }]),
+      shaped('noproto-x', {}, []),
+    ]));
+    expect(providerInfo('keyless-x')!.noApiKey).toBe(true);
+    expect(providerInfo('optional-x')!.noApiKey).toBe(true);
+    expect(providerInfo('bearer-x')!.noApiKey).toBe(false);
+    expect(providerInfo('default-x')!.noApiKey).toBe(false);
+    expect(providerInfo('xkey-x')!.noApiKey).toBe(false);
+    expect(providerInfo('noproto-x')!.noApiKey).toBe(false);
+  });
+
+  it('the auth that counts is the one of the FIRST protocol the CLI would start on, not any entry', () => {
+    setProviderSource(sourceOf([
+      shaped('first-keyless', {}, [
+        { protocol: 'openai-chat', baseUrl: 'https://a.example.test/v1', auth: 'none' },
+        { protocol: 'anthropic', baseUrl: 'https://a.example.test', auth: 'x-api-key' },
+      ]),
+      shaped('second-keyless', {}, [
+        { protocol: 'openai-chat', baseUrl: 'https://b.example.test/v1', auth: 'bearer' },
+        { protocol: 'anthropic', baseUrl: 'https://b.example.test', auth: 'none' },
+      ]),
+    ]));
+    expect(providerInfo('first-keyless')!.noApiKey).toBe(true);
+    expect(providerInfo('second-keyless')!.noApiKey).toBe(false);
+  });
+
+  it('a provider of kind ollama needs no key by default even under another id (the auth default of the kind, SCHEMA 3)', () => {
+    setProviderSource(sourceOf([shaped('local-x', { kind: 'ollama' })]));
+    expect(providerInfo('local-x')!.noApiKey).toBe(true);
+    expect(providerInfo('local-x')!.kind).toBe('ollama');
+  });
+
+  it('dynamicModels is whether models.endpoint is set, whatever the provider is called', () => {
+    setProviderSource(sourceOf([
+      shaped('live-x', { models: { list: [], endpoint: '/models' } }),
+      shaped('static-x', { models: { list: [{ id: 'm' }], endpoint: null } }),
+    ]));
+    expect(providerInfo('live-x')!.dynamicModels).toBe(true);
+    expect(providerInfo('static-x')!.dynamicModels).toBe(false);
+  });
+
+  it('defaultModel is the field of the file, else the first VISIBLE entry, else the empty string', () => {
+    setProviderSource(sourceOf([
+      shaped('field-x', { defaultModel: 'second', models: { list: [{ id: 'first' }, { id: 'second' }], endpoint: null } }),
+      shaped('first-x', { models: { list: [{ id: 'old', hidden: true }, { id: 'gone', replacedBy: 'new' }, { id: 'new' }, { id: 'other' }], endpoint: null } }),
+      shaped('none-x', { models: { list: [], endpoint: '/models' } }),
+    ]));
+    expect(providerInfo('field-x')!.defaultModel).toBe('second'); // not the first of the list (3.14.0: "the default model is not always the first")
+    expect(providerInfo('first-x')!.defaultModel).toBe('new');
+    expect(providerInfo('none-x')!.defaultModel).toBe('');
+  });
+
+  it('models lists visible entries with name and description (id and empty text when the entry has none), in list order', () => {
+    setProviderSource(sourceOf([shaped('m-x', { models: { list: [
+      { id: 'a', name: 'Alpha', description: 'first' }, { id: 'b' }, { id: 'c', hidden: true, name: 'C' }, { id: 'd', replacedBy: 'a' }, { id: 'e', name: 'Echo' },
+    ], endpoint: null } })]));
+    expect(providerInfo('m-x')!.models).toEqual([
+      { id: 'a', name: 'Alpha', description: 'first' }, { id: 'b', name: 'b', description: '' }, { id: 'e', name: 'Echo', description: '' },
+    ]);
+  });
+
+  it('description is empty text when absent; hint and keyUrl are absent keys when the file has none', () => {
+    setProviderSource(sourceOf([shaped('bare-x'), shaped('full-x', { description: 'D', hint: 'H', keyUrl: 'https://keys.example.test/new' })]));
+    const bare = providerInfo('bare-x')!;
+    expect(bare.description).toBe('');
+    expect('hint' in bare).toBe(false);
+    expect('keyUrl' in bare).toBe(false);
+    expect(providerInfo('full-x')).toMatchObject({ description: 'D', hint: 'H', keyUrl: 'https://keys.example.test/new' });
+  });
+
+  it('flatFee is the flag of the file', () => {
+    setProviderSource(sourceOf([shaped('plan-x', { flatFee: true }), shaped('pay-x', { flatFee: false })]));
+    expect(providerInfo('plan-x')!.flatFee).toBe(true);
+    expect(providerInfo('pay-x')!.flatFee).toBe(false);
+  });
+});
+
+describe('the order of the providers of a source (G1)', () => {
+  const a = shaped('a-x');
+  const b = shaped('b-x');
+  const c = shaped('c-x');
+
+  it('the display order is displayOrder first, then what it leaves out in the order of the source; the declared order is ids()', () => {
+    setProviderSource(sourceOf([a, b, c], { displayOrder: () => ['c-x', 'a-x'] }));
+    expect([...providerIds()]).toEqual(['a-x', 'b-x', 'c-x']);
+    expect(declaredProviders().map((p) => p.id)).toEqual(['a-x', 'b-x', 'c-x']);
+    expect(listProviders().map((p) => p.id)).toEqual(['c-x', 'a-x', 'b-x']);
+  });
+
+  it('without displayOrder the pickers list in the order of the source (a providers.json has one order)', () => {
+    setProviderSource(sourceOf([c, a, b]));
+    expect(listProviders().map((p) => p.id)).toEqual(['c-x', 'a-x', 'b-x']);
+    expect(providerIds()[0]).toBe('c-x');
+  });
+
+  it('the first declared provider is the fallback and is not the first displayed one when the orders differ', () => {
+    setProviderSource(sourceOf([a, b, c], { displayOrder: () => ['b-x'] }));
+    expect(providerIds()[0]).toBe('a-x');
+    expect(listProviders()[0].id).toBe('b-x');
+  });
+
+  it('skips ids the source does not answer, drops duplicates, ignores what is not text, and never throws', () => {
+    setProviderSource(sourceOf([a, b], {
+      ids: () => ['a-x', 'ghost', 'a-x', 7 as unknown as string, 'b-x'],
+      displayOrder: () => ['ghost', 'b-x', 'b-x', 'a-x', null as unknown as string],
+    }));
+    expect([...providerIds()]).toEqual(['a-x', 'b-x']);
+    expect(listProviders().map((p) => p.id)).toEqual(['b-x', 'a-x']);
+    setProviderSource({ get: () => null, ids: () => { throw new Error('boom'); }, displayOrder: () => { throw new Error('boom'); } });
+    expect([...providerIds()]).toEqual([]);
+    expect([...listProviders()]).toEqual([]);
+    setProviderSource({ get: (id) => (id === 'a-x' ? a : null), ids: () => ['a-x'], displayOrder: () => { throw new Error('boom'); } });
+    expect(listProviders().map((p) => p.id)).toEqual(['a-x']);
+  });
+
+  it('an id that displayOrder names and ids() does not offer is not listed (a display order cannot add a provider), 3.3c review R15', () => {
+    setProviderSource({ get: (id) => (id === 'a-x' ? a : id === 'b-x' ? b : null), ids: () => ['a-x'], displayOrder: () => ['b-x', 'a-x'] });
+    expect(listProviders().map((p) => p.id)).toEqual(['a-x']);
+  });
+
+  it('a config that names another id than the one asked for is not that provider: an alias neither answers nor lists (3.3c review R3c-2)', () => {
+    setProviderSource({ get: (id) => (id === 'alias-x' ? a : null), ids: () => ['alias-x'] });
+    expect(providerFor('alias-x')).toBeNull();
+    expect(providerInfo('alias-x')).toBeNull();
+    expect([...listProviders()]).toEqual([]);
+    expect(resolveFor('alias-x', 'm').known).toBe(false);
+  });
+
+  it('the built-in source is enumerable and every id it offers answers get() with a config of that id (what the 3.5 loader must also be)', () => {
+    const ids = BUILT_IN_SOURCE.ids();
+    expect(ids).toBe(DECLARATION_ORDER);
+    expect(ids).toHaveLength(24);
+    for (const id of ids) expect(BUILT_IN_SOURCE.get(id)?.id, id).toBe(id);
+  });
+
+  it('a source that cannot enumerate lists nothing, and still answers providerInfo by id', () => {
+    setProviderSource({ get: (id) => (id === 'a-x' ? a : null) });
+    expect([...providerIds()]).toEqual([]);
+    expect([...listProviders()]).toEqual([]);
+    expect([...declaredProviders()]).toEqual([]);
+    expect(providerInfo('a-x')!.name).toBe('Name of a-x');
+  });
+
+  it('resetProviderSource brings the built-in lists back', () => {
+    setProviderSource(sourceOf([a]));
+    expect(listProviders()).toHaveLength(1);
+    resetProviderSource();
+    expect(listProviders()).toHaveLength(24);
+    expect(BUILT_IN_SOURCE.ids()).toBe(DECLARATION_ORDER);
+    expect(BUILT_IN_SOURCE.displayOrder!()).toBe(DISPLAY_ORDER);
   });
 });

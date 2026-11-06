@@ -41,7 +41,7 @@ import { homedir } from 'os';
 import { listProjectDir, readProjectFile } from './projectPaths.js';
 import { config } from '../config/index.js';
 import { getProvider } from '../config/providers.js';
-import { replacementFor } from '../config/providerRegistry.js';
+import { providerInfo, replacementFor } from '../config/providerRegistry.js';
 import type { ToolCall } from './tools.js';
 
 export type PersonalityScope = 'builtin' | 'project' | 'global';
@@ -193,9 +193,10 @@ export function isPersonalityModelPreferenceValid(personality: Personality): boo
   if (preference.toLowerCase() === 'automatic') return true;
   const exact = exactModelPreference(preference);
   if (!exact) return false;
-  const provider = getProvider(exact.providerId);
+  // whether the provider exists, whether its models come from the network and which models its picker lists: the registry (step 3.3c)
+  const provider = providerInfo(exact.providerId);
   if (!provider) return false;
-  return provider.dynamicModels === true || provider.models.some(item => item.id === exact.model);
+  return provider.dynamicModels || provider.models.some(item => item.id === exact.model);
 }
 
 /** Parse both custom-bot/v1 and the original web builder's heading format. */
@@ -726,6 +727,8 @@ export function resolvePersonalityRuntimeModel(
   const exact = exactModelPreference(preference);
   if (!exact) return null;
   const { providerId, model } = exact;
+  // The validity check above already asked the registry whether the provider exists. What is left is the WIRE: which protocols
+  // it offers and the one it starts on, which stay on the old catalogue until the protocol moves (3.3d, spec G3).
   const provider = getProvider(providerId);
   if (!provider) return null;
   const protocol = providerId === current.providerId && provider.protocols[current.protocol]

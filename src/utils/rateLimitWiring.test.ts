@@ -45,7 +45,8 @@ describe('rate-limit wiring (P0 regression)', () => {
 
   it('local (no-key) providers bypass the API limiter in agentChat', () => {
     // Ollama & co must not consume shared quota — there is none to protect.
-    expect(agentChatSource).toMatch(/isNoApiKeyProvider\(providerId\)[\s\S]{0,200}checkApiRateLimit|checkApiRateLimit[\s\S]{0,200}isNoApiKeyProvider/);
+    // (since step 3.3c the registry says which providers those are; agentChat.request.test.ts proves the behaviour, this keeps the shape)
+    expect(agentChatSource).toMatch(/providerInfo\(providerId\)\?\.noApiKey[\s\S]{0,200}checkApiRateLimit|checkApiRateLimit[\s\S]{0,200}providerInfo\(providerId\)\?\.noApiKey/);
   });
 
   it('execute_command goes through the command rate limiter', () => {

@@ -15,12 +15,17 @@
  * lists) are parked on their home providers by the generator (`ORPHAN_ROWS`); a drift that REMOVES a home widens `1-not-own`
  * for that pair and is pinned by a control, one that ADDS a home narrows it and fails loudly.
  *
- * Step 3.3b. Four entries:
+ * Steps 3.3b and 3.3c. Six entries (the first four are 3.3b's, the last two were added in 3.3c):
  *   1-not-own          SCHEMA 21 #1 and #12  price, cost, cache rates and the reports of an id the provider does not list
  *   15-prototype-names SCHEMA 21 #15         ids (or providers) named like a member of Object.prototype: 3.x answered a function,
  *                                            a NaN cost, a report that threw, a "replacement" that was Object itself
  *   15.4-negative-reported  (no number)      a negative amount reported by a provider is not taken; the cost is the priced one
  *   e4-pricing-per-provider  SCHEMA 21 #1    the table of `/usage --detail` lists the active provider's visible models
+ *   15-persona-prototype-provider SCHEMA 21 #15 (added in 3.3c)  a bot pinned to `constructor/<model>`: isPersonalityModelPreferenceValid THREW
+ *                            ("Cannot read properties of undefined (reading 'some')"), the provider is unknown now and the bot is just not valid
+ *   15-rewind-prototype-provider SCHEMA 21 #15 (added in 3.3c)  /rewind of a checkpoint whose PROVIDER is named like a member of Object.prototype:
+ *                            3.14.0's setProvider accepted it (this corpus' config spy let it write undefined; the real store throws
+ *                            there), setProvider refuses it now and the checkpoint is restored on the active provider
  * #9 (price, replacement and Responses by the raw match) produces no difference at all: both sides are raw.
  * Also NOT here, on purpose: a last-digit difference of a printed money figure (the corpus compares those with a
  * tolerance of one unit, knowledge.ts putText) and a number that differs in the 12th digit (relative tolerance).
@@ -292,6 +297,37 @@ function acceptsPricingTable(d: CellDifference): boolean {
   return Array.isArray(old) && old.length > 40 && JSON.stringify(now) === JSON.stringify(expectedPricingLines(d.spec.provider)) && d.newCells.command === 'ok';
 }
 
+/**
+ * A checkpoint of a provider named like a member of Object.prototype, restored while another provider is active: every live
+ * cell is the one of the UNKNOWN provider's checkpoint in the same situation (the provider's own id aside, where the text names
+ * it). Only the `switch` scenario calls setProvider; `same` cannot occur for a provider that is not in the catalogue.
+ */
+function acceptsRewindPrototypeProvider(d: CellDifference, live: ReadonlyMap<string, Cells>): boolean {
+  const { kind, provider, model, cls, scenario, full } = d.spec;
+  if (kind !== 'rewind' || scenario !== 'switch' || !PROTOTYPE_NAMES.has(provider)) return false;
+  // a model that is a prototype name too ('constructor', 'name', 'length') has its own entry for the model and the text
+  // (15-prototype-names); this one takes what that entry does not, so that no difference has two
+  if (acceptsPrototype(d, live)) return false;
+  const baseline = live.get(JSON.stringify(['rewind', 'no-such-provider', model, cls, 'switch', full]));
+  if (!baseline) return false;
+  // the baseline names the unknown provider where a text names the provider; put the case's own id there (the other way round would also rewrite a model called like the provider)
+  return JSON.stringify(baseline).split('no-such-provider').join(provider) === JSON.stringify(d.newCells);
+}
+
+/**
+ * A bot whose model preference names a provider that is a member of Object.prototype: 3.x took the function for a provider and
+ * threw on its (missing) model list; now every cell is the unknown provider's (not valid, no runtime). The old cells must show
+ * the throw: that is the defect.
+ */
+function acceptsPersonaPrototypeProvider(d: CellDifference, live: ReadonlyMap<string, Cells>): boolean {
+  const { kind, provider, model, cls, scenario, full } = d.spec;
+  if (kind !== 'persona' || !PROTOTYPE_NAMES.has(provider)) return false;
+  if (typeof d.oldCells.thrown !== 'string' || !d.oldCells.thrown.startsWith('throw: Cannot read properties of undefined')) return false;
+  const baseline = live.get(JSON.stringify(['persona', 'no-such-provider', model, cls, scenario, full]));
+  if (!baseline) return false;
+  return JSON.stringify(baseline).split('no-such-provider').join(provider) === JSON.stringify(d.newCells);
+}
+
 const PROVIDER_LIST: readonly string[] = Object.keys(CAT.providers);
 const NON_GLOBAL: readonly string[] = PROVIDER_LIST.filter((p) => !GLOBAL_PROVIDERS.has(p));
 
@@ -319,6 +355,20 @@ export const ALLOWANCES: readonly Allowance[] = [
     accepts: acceptsNegativeReported,
     mustHitProviders: ['anthropic', 'z.ai', 'openai', 'deepseek', 'kimi'],
     mustHitModels: ['claude-opus-5-5', 'zzz-no-such-model'],
+  },
+  {
+    id: '15-persona-prototype-provider',
+    schema: '15 (3.3c spec G4)',
+    reason: 'A bot pinned to a provider named like a member of Object.prototype made isPersonalityModelPreferenceValid throw (the function has no model list); the provider is unknown now, the bot is not valid and has no runtime, like one pinned to any unknown provider',
+    accepts: acceptsPersonaPrototypeProvider,
+    mustHitProviders: ['constructor', '__proto__', 'toString'],
+  },
+  {
+    id: '15-rewind-prototype-provider',
+    schema: '15 (3.3c spec G4)',
+    reason: 'A checkpoint of a provider named like a member of Object.prototype: 3.x setProvider took it for a provider (and, in the real store, threw on the model); it is an unknown provider now, setProvider changes nothing and the checkpoint is restored on the active provider like one of any unknown provider',
+    accepts: acceptsRewindPrototypeProvider,
+    mustHitProviders: ['constructor', '__proto__', 'toString'],
   },
   {
     id: 'e4-pricing-per-provider',

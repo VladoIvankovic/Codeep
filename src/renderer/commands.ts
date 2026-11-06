@@ -37,8 +37,8 @@ import { pinAgentConfirmation } from './agentConfirmation';
 import { moveSessionPermissions } from '../utils/permissionScope';
 import { getProjectContext } from '../utils/project';
 import { getCurrentVersion } from '../utils/update';
-import { getProviderList, getProvider, agentTurnReasoningNote, REASONING_TIERS, type ReasoningTier, type OpenAIWire } from '../config/providers';
-import { protocolIdOf, replacementFor, resolveFor } from '../config/providerRegistry';
+import { getProvider, agentTurnReasoningNote, REASONING_TIERS, type ReasoningTier, type OpenAIWire } from '../config/providers';
+import { listProviders, protocolIdOf, providerInfo, replacementFor, resolveFor } from '../config/providerRegistry';
 import { availableTiers, displayTier, reasoningFields, selectableTiers } from '../providers/index';
 import { setProjectContext } from '../api/index';
 import { AppExecutionContext, runSkill, runCommandChain } from './agentExecution';
@@ -119,14 +119,12 @@ export async function handleCommand(
     case 'version': {
       const version = getCurrentVersion();
       const provider = getCurrentProvider();
-      const providers = getProviderList();
-      const providerInfo = providers.find(p => p.id === provider.id);
-      ctx.app.notify(`Codeep v${version} • ${providerInfo?.name} • ${config.get('model')}`);
+      ctx.app.notify(`Codeep v${version} • ${providerInfo(provider.id)?.name} • ${config.get('model')}`);
       break;
     }
 
     case 'provider': {
-      const providers = getProviderList();
+      const providers = listProviders();
       const providerItems = providers.map(p => ({
         key: p.id,
         label: p.name,
@@ -217,12 +215,19 @@ export async function handleCommand(
       }
 
       const providerId = config.get('provider');
-      const { isDynamicModelsProvider, isNoApiKeyProvider: _noKey } = await import('../config/providers');
-      if (isDynamicModelsProvider(providerId)) {
-        if (providerId === 'openrouter') {
+      const identity = providerInfo(providerId);
+      // The four flows below are the ones that exist: OpenRouter (by kind), ModelScope and custom (by id, see the comment inside), Ollama
+      // (by kind). A generic provider with a model endpoint that is none of them has no flow of its own yet (the fetch of SCHEMA 8.3
+      // arrives with the wire, step 3.3d), so it gets the static picker instead of being sent to Ollama's /api/tags (3.3c review, R3c-3).
+      const hasOwnFlow = identity?.dynamicModels && (identity.kind === 'openrouter' || identity.kind === 'ollama' || providerId === 'modelscope' || providerId === 'custom');
+      if (identity && hasOwnFlow) {
+        // OpenRouter is a KIND (its own catalogue shape, SCHEMA 8.3); ModelScope and custom are both generic providers with a
+        // model endpoint and stay on their id below: they print different texts and take their address from different places
+        // (a fixed base here, the `customBaseUrl` setting there), which is the wire and moves in 3.3d.
+        if (identity.kind === 'openrouter') {
           ctx.app.notify('Fetching OpenRouter catalog…');
           const { fetchOpenRouterModels } = await import('../config/index');
-          const apiKey = (await import('../config/index')).getApiKey('openrouter');
+          const apiKey = (await import('../config/index')).getApiKey(providerId);
           const models = await fetchOpenRouterModels(apiKey || undefined);
           if (!models || models.length === 0) {
             ctx.app.notify('Could not fetch OpenRouter models (network? key?). Using built-in shortlist.');
@@ -280,6 +285,7 @@ export async function handleCommand(
           });
           break;
         }
+        // What is left is Ollama's flow (kind `ollama`; `hasOwnFlow` sent nothing else here)
         const { fetchOllamaModels } = await import('../config/index');
         ctx.app.notify('Fetching models from Ollama...');
         const ollamaModels = await fetchOllamaModels();
@@ -317,15 +323,13 @@ export async function handleCommand(
     case 'status': {
       const { getGithubId, getSyncToken } = await import('../config/index.js');
       const provider = getCurrentProvider();
-      const providers = getProviderList();
-      const providerInfo = providers.find(p => p.id === provider.id);
       const model = config.get('model') as string;
       const githubId = getGithubId();
       // Linked means a sync token, as `/account`, `codeep account sync` and the
       // welcome block decide it; the GitHub id is only what this shows of it.
       const linked = Boolean(getSyncToken());
       const lines: string[] = ['## Status', ''];
-      lines.push(`**Provider**   ${providerInfo?.name ?? provider.id}  ·  ${model}`);
+      lines.push(`**Provider**   ${providerInfo(provider.id)?.name ?? provider.id}  ·  ${model}`);
       if (ctx.projectContext) {
         lines.push(`**Project**    ${ctx.projectContext.name}  (${ctx.projectContext.type})`);
         lines.push(`**Access**     ${ctx.hasWriteAccess ? 'Read & Write' : 'Read only'}`);
@@ -1195,8 +1199,8 @@ Format: use headers per category, only include categories where you found issues
     }
 
     case 'login': {
-      const providers = getProviderList();
-      ctx.app.showLogin(providers.map(p => ({ id: p.id, name: p.name, description: p.description, subscribeUrl: p.subscribeUrl, noApiKey: p.noApiKey })), async (result) => {
+      const providers = listProviders();
+      ctx.app.showLogin(providers.map(p => ({ id: p.id, name: p.name, description: p.description, subscribeUrl: p.keyUrl, noApiKey: p.noApiKey })), async (result) => {
         if (result) {
           setProvider(result.providerId);
           try {
@@ -1211,7 +1215,7 @@ Format: use headers per category, only include categories where you found issues
     }
 
     case 'logout': {
-      const providers = getProviderList();
+      const providers = listProviders();
       const currentProvider = getCurrentProvider();
       const configuredProviders = providers
         .filter(p => !!getApiKey(p.id))

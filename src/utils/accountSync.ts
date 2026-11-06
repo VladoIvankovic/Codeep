@@ -34,7 +34,7 @@ import {
   setApiKey,
   setProvider,
 } from '../config/index.js';
-import { PROVIDERS, getProviderList, isNoApiKeyProvider } from '../config/providers.js';
+import { declaredProviders, listProviders, providerInfo } from '../config/providerRegistry.js';
 import { KEY_SYNC_DISCLOSURE, KEY_SYNC_ON } from '../commands/core/keysync.js';
 import {
   describeSyncFailure,
@@ -233,7 +233,7 @@ async function keysAllowed(keysFlag: boolean, io: SyncIO): Promise<boolean> {
 /** Whether a provider that needs a key has one here, stored or from the
  *  environment — loadAllApiKeys() has put both in the cache by now. */
 function machineHasApiKey(): boolean {
-  return Object.entries(PROVIDERS).some(([id, provider]) => !provider.noApiKey && getApiKey(id) !== '');
+  return declaredProviders().some(provider => !provider.noApiKey && getApiKey(provider.id) !== '');
 }
 
 /**
@@ -308,9 +308,9 @@ async function pullAndStoreKeys(keysFlag: boolean, io: SyncIO): Promise<boolean>
 async function chooseProvider(stored: string[], keysFlag: boolean, io: SyncIO): Promise<void> {
   if (!keysFlag && !io.stdoutIsTTY) return;
   const current = config.get('provider');
-  if (isNoApiKeyProvider(current)) return;
+  if (providerInfo(current)?.noApiKey === true) return;
   if (await loadApiKey(current).catch(() => '')) return;
-  const next = getProviderList().find(provider => stored.includes(provider.id));
+  const next = listProviders().find(provider => stored.includes(provider.id));
   if (!next) return;
   setProvider(next.id);
   io.log(`  Using ${next.name} — change it with /provider`);
@@ -381,7 +381,9 @@ export async function runAccountPush(options: Omit<AccountSyncOptions, 'keys' | 
   if (isKeySyncEnabled()) {
     const keys: Record<string, string> = {};
     const fromEnvironment: string[] = [];
-    for (const [providerId, provider] of Object.entries(PROVIDERS)) {
+    // in the order the catalogue DECLARES the providers (not the order the pickers show them): it is the order the skipped ones are named in
+    for (const provider of declaredProviders()) {
+      const providerId = provider.id;
       const key = await loadStoredApiKey(providerId);
       if (key) keys[providerId] = key;
       else if (envApiKey(providerId)) fromEnvironment.push(provider.name);
