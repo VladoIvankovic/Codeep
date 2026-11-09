@@ -83,7 +83,7 @@ import { gatherSmartContext, formatSmartContext, extractTargetFile } from './sma
 import { planTasks, formatTaskPlan, TaskPlan, SubTask } from './taskPlanner';
 import { getTaskContextPrompt } from './taskContext';
 import { getLastUsage } from './tokenTracker';
-import { contextWindowFor } from '../config/providerRegistry';
+import { contextWindowFor, providerKind } from '../config/providerRegistry';
 import { looksUnfinished } from './unfinishedReply';
 import { NO_REPLY, isNotAnAnswer, toolTurnPlaceholder, withoutPlaceholderLines, withoutToolTurnPlaceholders } from './toolTurnPlaceholder';
 import { alwaysAllowScope } from './permissionScope';
@@ -1489,8 +1489,8 @@ export async function runAgent(
         }
       }
 
-      // Warn the user if Ollama model fails to produce tool calls early on
-      if (toolCalls.length === 0 && iteration <= 2 && providerId === 'ollama') {
+      // Warn the user if an Ollama model (a provider of kind ollama) fails to produce tool calls early on
+      if (toolCalls.length === 0 && iteration <= 2 && providerKind(providerId) === 'ollama') {
         const model = String(chatRuntime.model ?? config.get('model'));
         const paramMatch = model.toLowerCase().match(/(\d+(?:\.\d+)?)b/);
         const params = paramMatch ? parseFloat(paramMatch[1]) : null;

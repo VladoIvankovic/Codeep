@@ -964,3 +964,81 @@ describe('provider identity at the launch (step 3.3c)', () => {
     }
   });
 });
+
+describe('Ollama at the launch follows the KIND of the active provider (step 3.3f K5)', () => {
+  const entry = (id: string, kind: string): Record<string, unknown> => ({
+    id, name: `Name of ${id}`, kind, envKey: [], flatFee: false, quirks: {}, families: [], request: {},
+    protocols: [{ protocol: 'openai-chat', baseUrl: 'http://localhost:11434/v1', auth: 'none' }], models: { list: [], endpoint: null },
+  });
+  const notices = () => called('notify').map((c) => String(c.args[0]));
+  /** Launch with `active` as the provider, the given providers injected, and a running Ollama (two models) behind fetchOllamaModels. */
+  const launchWith = async (active: string, injected: Array<Record<string, unknown>>) => {
+    startup.before = ({ config, registry }) => {
+      const added = new Map(injected.map((p) => [String(p.id), p]));
+      registry.setProviderSource({
+        get: (id) => (added.get(id) as never) ?? registry.BUILT_IN_SOURCE.get(id),
+        ids: () => [...registry.BUILT_IN_SOURCE.ids!(), ...added.keys()],
+        displayOrder: () => [...registry.BUILT_IN_SOURCE.displayOrder!(), ...added.keys()],
+      });
+      config.config.set('provider', active);
+      vi.mocked(config.fetchOllamaModels).mockReset();
+      vi.mocked(config.fetchOllamaModels).mockResolvedValue([{ name: 'llama3.2' }, { name: 'qwen3' }] as never);
+    };
+    return launch('--yolo');
+  };
+  const keep = async (): Promise<() => void> => {
+    const { config } = await import('../config/index');
+    const store = config as unknown as { get(key: string): unknown; set(key: string, value: unknown): void };
+    const saved = ['provider', 'model', 'protocol'].map((key) => [key, store.get(key)] as const);
+    return () => { for (const [key, value] of saved) store.set(key, value); };
+  };
+
+  it('a generic provider is offered a running Ollama at the start and is not health-checked', async () => {
+    const restore = await keep();
+    try {
+      const { config } = await launchWith('openai', []);
+      await vi.waitFor(() => expect(notices().some((n) => n.startsWith('Ollama detected (2 models: llama3.2, qwen3)'))).toBe(true));
+      const asked = vi.mocked(config.fetchOllamaModels).mock.calls.length;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(vi.mocked(config.fetchOllamaModels).mock.calls.length).toBe(asked);
+    } finally { restore(); }
+  });
+
+  it('a provider of kind ollama under ANOTHER id is not offered Ollama and IS health-checked every 30 seconds', async () => {
+    const restore = await keep();
+    try {
+      const { config } = await launchWith('my-local', [entry('my-local', 'ollama')]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.mocked(config.fetchOllamaModels)).not.toHaveBeenCalled();
+      expect(notices().some((n) => n.startsWith('Ollama detected'))).toBe(false);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(vi.mocked(config.fetchOllamaModels)).toHaveBeenCalledTimes(1);
+      vi.mocked(config.fetchOllamaModels).mockResolvedValue(null as never);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(vi.mocked(config.fetchOllamaModels)).toHaveBeenCalledTimes(2);
+      expect(notices()).toContain('⚠ Ollama is not responding. Check if it is still running.');
+    } finally { restore(); }
+  });
+
+  it('a provider CALLED ollama whose kind is generic is offered Ollama like any other and is not health-checked', async () => {
+    const restore = await keep();
+    try {
+      const { config } = await launchWith('ollama', [entry('ollama', 'generic')]);
+      await vi.waitFor(() => expect(notices().some((n) => n.startsWith('Ollama detected'))).toBe(true));
+      const asked = vi.mocked(config.fetchOllamaModels).mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(vi.mocked(config.fetchOllamaModels).mock.calls.length).toBe(asked);
+    } finally { restore(); }
+  });
+
+  it('the built-in ollama keeps its behaviour: no offer, a check every 30 seconds', async () => {
+    const restore = await keep();
+    try {
+      const { config } = await launchWith('ollama', []);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.mocked(config.fetchOllamaModels)).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(vi.mocked(config.fetchOllamaModels)).toHaveBeenCalledTimes(1);
+    } finally { restore(); }
+  });
+});

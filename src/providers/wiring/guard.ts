@@ -1,123 +1,98 @@
 /**
- * The guard of steps 3.3a, 3.3b, 3.3c, 3.3d and 3.3e (A5, B5, C3, W5, V4): no production file outside the oracle set may use the old functions that the
- * callers were rewired away from. It reads the files with the TypeScript parser. It first finds the imports of each WATCHED
- * MODULE (src/config/providers, src/utils/tokenTracker, any relative spelling) and then looks at the NAMES taken from it:
- * `import { a as b }`, `import x = require()`, a re-export (`export { a } from`, `export * from`, `export * as ns from`), a
- * dynamic `import()` or `require()` (a computed specifier cannot be followed and counts), and a namespace (`import * as p`,
- * `const p = await import()`): `p.name` and `p['name']` are checked by name and ANY other use of the namespace (destructuring
- * it, passing it on, aliasing it, `Object.values(p)`) counts, because after that the names are no longer visible. An import in
- * the position of a type (`import('...').OpenAIWire`, `typeof import('...').fn`) is checked by the name it takes, and any use of
- * `createRequire` in production is a violation (nothing here needs it, and what it loads cannot be followed). Oracle files
- * are scanned for re-exports of a watched module too (a re-export there would let a caller reach an old function through a file
- * that is not the old module). What it does NOT see: a function reached through a module that is not a watched one and is not
- * an oracle file. A caller that keeps importing a function this guard does not list (`getProviderMcpEndpoints`, the record
- * store and the formatters of tokenTracker) is not a violation; `getProvider` and `PROVIDERS` are COUNTED, see below.
+ * The guard that closes step 3.3 (steps 3.3a to 3.3f). In its final state it says four things about the production code of the CLI (every .ts file under src/ that
+ * is not an oracle file, not the harness in src/providers/wiring/ and not a test); it reads the files with the TypeScript parser.
  *
- * The oracle set is the code the golden test (src/providers/golden) uses as its independent witness until step 3.7:
- * src/config/providers.ts and src/utils/tokenTracker.ts themselves, the legacy templates and their generator, the golden
- * test, scripts/** (outside src) and src/utils/catalogueExport.ts.
+ * 1. The old tables are not read. Two modules are WATCHED: src/config/providers.ts (the 3.x catalogue of providers) and src/utils/tokenTracker.ts (its price, cache and
+ *    context tables). For each, a list of ALLOWED names says what production may still take from it (ALLOWED_FROM_PROVIDERS, ALLOWED_FROM_TRACKER); every other
+ *    export of the module is forbidden BY DEFINITION, also an export added to the old module later. The allowed lists are measured from the production code and
+ *    each name has its reason; the test fails when an allowed name is not exported by the module any more or no production file uses it. All the ways in are
+ *    followed: `import { a as b }`, a type import, a re-export (`export { a } from`, `export *`, `export * as ns`), `import x = require()`, a dynamic `import()` or
+ *    `require()` (a computed specifier cannot be followed and counts), a namespace (`import * as p`, `const p = await import()`: `p.name` and `p['name']` are checked
+ *    by name and ANY other use of the namespace, destructuring, aliasing, passing on, counts), a type-position import (`import('...').X`, `typeof import('...').fn`)
+ *    and every use of `createRequire`. Oracle files are scanned for re-exports of a watched module (a re-export there would hand the old names on).
+ * 2. What is counted. `getProvider` and `PROVIDERS` are allowed but COUNTED per file (RESIDUAL_OLD_IDENTITY_USES: the key variable names, step 3.4, and the hosted tools,
+ *    phases 5 and 6); `getProviderMcpEndpoints` is KEPT (hosted tools). The table must be exactly equal to the measured numbers.
+ * 3. Behaviour is not keyed on a provider's NAME. A comparison of a provider id with the id of a built-in provider (idLiterals.ts has the rule: `providerId === 'ollama'`,
+ *    `config.get('provider') !== 'x'`, `case 'x':` over such an expression; not protocols, not kinds, not sub-command names) is counted per file (RESIDUAL_ID_LITERALS),
+ *    and what is left is two files: config/index.ts (4: the key variables of `z.ai`, 3.4, and the address overrides of `ollama`, `custom` and `openai`, 3.6) and
+ *    renderer/commands.ts (4: the model-list flows of `modelscope` and `custom`, 3.5). The ids come from the registry, not from a list written here.
+ * 4. `extractOpenAIUsage` is called with exactly ONE argument (scanSingleArgument): a second argument (the provider id) would run the oracle's `google` branch, and any
+ *    other use of the name (`.map(extractOpenAIUsage)`, an alias passed on) hides the arguments. The rule for Google's thinking tokens is `completionWithGap` of
+ *    src/utils/kindRules.ts, by kind.
  *
- * Round by round: 3.3a rewired the request values (the first list below), 3.3b the knowledge about a model (price, cost, cache
- * rate, context, flat fee, replacement: the second and the added names of the first), 3.3c the identity of a provider (the list,
- * the models of a picker, whether a key is needed, whether the models are fetched: four more names of the first list; the name,
- * the default model and the like were `getProvider` and `PROVIDERS`, see below), 3.3d the wire and the meta (which protocol a request
- * uses, native tools, no-stream, the two notes, the stored protocol and the switch: nine more functions, and three names that moved to
- * src/config/openaiWire.ts), 3.3e the address and the auth header of a request (`getProviderBaseUrl`, `getProviderAuthHeader`: the entry of the
- * registry, src/config/providerRequest.ts; the old `validateApiKey` existence check went with them), and 3.3f ends with a guard for ALL old
- * functions except the ones KEPT_ON_THE_OLD_MODULE names on purpose (the branches by id, `REASONING_TIERS` and the rest are its work).
+ * What it does NOT see (known, contrived, not closed): a function reached through a module that is neither watched nor an oracle file, an absolute-path or `file:` specifier,
+ * `eval`, a file that is not .ts/.tsx (none exist under src/); an id carried under another name (`const p = config.get('provider'); p === 'ollama'`, `currentProvider`,
+ * `String(providerId)`, `this.config.get('provider')`), a test through a list or a Set (`['ollama'].includes(id)`), a lookup table keyed by id (the display names of
+ * `buildIdentityLine` in api/index.ts are one: step 3.5 reads `providerInfo(id)?.name` instead), a variable that holds the literal. What it DOES see besides `providerId`,
+ * `provider` and `providerName`: a property named `id` (`provider.id === 'ollama'`). A production file may not import a `__fixtures__` directory (those files are never scanned).
  *
- * `getProvider` and `PROVIDERS` are not forbidden but COUNTED (step 3.3c, G5): what is left of them is a table of file -> number of
- * uses -> reason (RESIDUAL_OLD_IDENTITY_USES). The test fails when a file uses them more often than the table says, when a file
- * that is not in the table uses them, and when a use went away and the table still excuses it, so that an old excuse cannot
- * stay behind. A "use" is a reference to the imported binding (the name, an alias, a destructured dynamic import), a member of
- * a namespace (`ns.getProvider`, `ns['PROVIDERS']`) or a re-export of the name. Reaching the residual names through a namespace
- * that is passed on, destructured or aliased is a violation, as for every other name of the module.
+ * The oracle set is the code the golden test (src/providers/golden) uses as its independent witness until step 3.7: src/config/providers.ts and src/utils/tokenTracker.ts
+ * themselves, the legacy templates and their generator, the golden test, scripts/** (outside src) and src/utils/catalogueExport.ts. Step 3.7 deletes them and this
+ * guard with them.
  */
 import ts from 'typescript';
+import { scanIdLiterals } from './idLiterals';
+import type { IdLiteralHit } from './idLiterals';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
-/** The functions of src/config/providers.ts that 3.3a (request values) and 3.3b (flat fee, replacement) replaced by src/providers or the registry. */
-export const REWIRED_FUNCTIONS: readonly string[] = [
-  // 3.3a, A2 and A3: output limits, timeouts, sampling, thinking
-  'modelRejectsSamplingParams',
-  'requiresDefaultTemperature',
-  'minResponseTokensFor',
-  'getEffectiveMaxTokens',
-  'responsesMaxOutputTokens',
-  'minRequestTimeoutMsFor',
-  'usesMaxCompletionTokens',
-  'modelSupportsReasoningEffort',
-  'availableReasoningTiers',
-  'resolveReasoningTier',
-  'reasoningParamsFor',
-  // 3.3b, B3 and B4: flat fee (isFlatFee of the registry), retired models (replacementFor of the registry)
-  'isFlatFeeProvider',
-  'replacementModelFor',
-  // 3.3c: the list of the pickers (listProviders), the models of a picker (providerInfo(id).models), whether a key is needed
-  // (providerInfo(id).noApiKey), whether the models are fetched (providerInfo(id).dynamicModels)
-  'getProviderList',
-  'getProviderModels',
-  'isNoApiKeyProvider',
-  'isDynamicModelsProvider',
-  // 3.3d: which protocol a request uses (selectAgentWire of src/config/providerWire.ts), native tools, no-stream, the two notes and the predicates
-  // under them, the Responses dialect, the switch (src/config/openaiWire.ts)
-  'supportsNativeTools',
-  'providerNoStreamWithTools',
-  'chatCompletionsCannotCallTools',
-  'toolsForceReasoningOff',
-  'openAIWireApi',
-  'openAIWireSetting',
-  'responsesDialectFor',
-  'agentTurnReasoningNote',
-  'agentToolsNote',
-  // 3.3e: where a request goes and how it is signed (defaultBaseUrlFor, requestHeadersFor of src/config/providerRequest.ts)
-  'getProviderBaseUrl',
-  'getProviderAuthHeader',
-  // the read-only seams of step 3.2: the whole old catalogue and the retired map. Oracle and harness use them, production never.
-  'legacyCatalogueForGolden',
-  'retiredModelReplacements',
-];
+/**
+ * The guard works in the REVERSE direction (step 3.3f, K10): it does not list what is forbidden, it lists what is ALLOWED. Every export of a watched module
+ * that is not on its allowed list is forbidden by definition, including exports added later, so a function nobody thought of cannot become the way back to
+ * the old tables. (Until 3.3e there were three lists of forbidden names, REWIRED_FUNCTIONS, MOVED_WITH_THE_SWITCH and REWIRED_TRACKER_FUNCTIONS; the names
+ * on them are forbidden now because they are not on the lists below, and guard.test.ts keeps them as a historical corpus that must stay forbidden.)
+ */
+
+/** What production may still take from src/config/providers.ts: the two COUNTED names (RESIDUAL_OLD_IDENTITY_USES) and the one KEPT name. */
+export const ALLOWED_FROM_PROVIDERS: readonly string[] = ['getProvider', 'PROVIDERS', 'getProviderMcpEndpoints'];
 
 /**
- * Names of src/config/providers.ts that are not functions and moved with the switch to src/config/openaiWire.ts in 3.3d (H1): the types
- * `OpenAIWire` and `OpenAIWireSetting` and the constant `DEFAULT_OPENAI_WIRE_API`. Production imports them from the new file. They are watched
- * with the functions, so a type import from the old module is as much a violation as a call.
+ * What production may still take from src/utils/tokenTracker.ts, each name with the reason it is not old knowledge about a provider (measured from the
+ * production code at step 3.3f; guard.test.ts fails when a name here is no longer exported by the module, or no production file uses it).
  */
-export const MOVED_WITH_THE_SWITCH: readonly string[] = ['OpenAIWire', 'OpenAIWireSetting', 'DEFAULT_OPENAI_WIRE_API'];
+export const ALLOWED_FROM_TRACKER: Readonly<Record<string, string>> = {
+  recordTokenUsage: 'the record store: writes one record per model reply (usage, model, provider, reported cost)',
+  getTokenRecords: 'the record store: reads the records of a session',
+  getRecordCount: 'the record store: how many records there are',
+  // (runWithTokenScope, createTokenScope and resetTokenTracking are also the record store but no production file takes them from this module: 3.3f measured it. A
+  // production file that starts to must add the name here with its reason.)
+  getLastUsage: 'the record store: the last record',
+  formatTokenCount: 'a formatter of a count of tokens (no provider knowledge)',
+  formatTokenThreshold: 'a formatter of a token threshold (no provider knowledge)',
+  formatCacheReadRates: 'a formatter of a list of cache read rates (the rates themselves come from the registry)',
+  extractAnthropicUsage: 'reads the Anthropic wire format of a reply (no provider knowledge)',
+  extractResponsesUsage: 'reads the Responses wire format of a reply (no provider knowledge)',
+  responsesReportedCost: 'reads the cost a Responses reply reports (the xAI ticks); a wire format',
+  extractOpenAIUsage: 'reads the OpenAI wire format of a reply; allowed ONLY with one argument (the oracle\'s `providerId` branch for google is never reached: completionWithGap in utils/kindRules.ts decides by kind)',
+  TokenUsage: 'a type: the shape of a usage record',
+  LongPromptPrice: 'a type: the shape of a long-prompt price tier, named by the /cost screen helpers (the numbers come from the registry)',
+};
 
 /**
- * The functions of src/utils/tokenTracker.ts that 3.3b replaced by src/utils/costReport.ts (price, cost, cache, report,
- * pricing table) and the registry (context window). The record store of tokenTracker (recordTokenUsage, getTokenRecords,
- * getRecordCount, runWithTokenScope, createTokenScope, resetTokenTracking, getLastUsage) and its formatters (formatTokenCount,
- * formatTokenThreshold, formatCacheReadRates) are shared and are NOT listed. getSessionStats IS listed: its token totals are the
- * store's, but its cost fields (estimatedCost, billableCost, hasFlatFeeUsage) come from the old tables, so a new caller of it
- * would get the old prices (review 3.3b, R3b-3); costReport.getSessionStats is the one production code reads. The read-only
- * seam legacyTokenTablesForGolden (every old table) is listed too.
+ * A module the guard watches. With `allowed`, every name the module exports that is not in it is forbidden (the rule of step 3.3f); with `names` (only
+ * the tests of the scanner's mechanisms use it) exactly those names are forbidden.
  */
-export const REWIRED_TRACKER_FUNCTIONS: readonly string[] = [
-  'getModelContextWindow',
-  'getCostBreakdown',
-  'getCacheStats',
-  'formatCostReport',
-  'getPricingTable',
-  'cacheReadRateFor',
-  'cacheWriteRateFor',
-  'getSessionStats',
-  'legacyTokenTablesForGolden',
-];
-
-/** A module the guard watches and the names of it that production code may no longer use. */
 export interface WatchedModule {
   /** Path from the repo root, without extension. */
   module: string;
-  names: readonly string[];
+  allowed?: readonly string[];
+  names?: readonly string[];
 }
 
 export const WATCHED: readonly WatchedModule[] = [
-  { module: 'src/config/providers', names: [...REWIRED_FUNCTIONS, ...MOVED_WITH_THE_SWITCH] },
-  { module: 'src/utils/tokenTracker', names: REWIRED_TRACKER_FUNCTIONS },
+  { module: 'src/config/providers', allowed: ALLOWED_FROM_PROVIDERS },
+  { module: 'src/utils/tokenTracker', allowed: Object.keys(ALLOWED_FROM_TRACKER) },
 ];
+
+/** The names of a watched module that production must not use, as a predicate (`has` = forbidden). */
+export function forbiddenOf(w: WatchedModule): { has(name: string): boolean } {
+  if (w.allowed !== undefined) {
+    const allowed = new Set(w.allowed);
+    return { has: (name) => !allowed.has(name) };
+  }
+  const names = new Set(w.names ?? []);
+  return { has: (name) => names.has(name) };
+}
 
 /**
  * The two names of the old catalogue that production code still uses after 3.3e, for what is NOT the identity, the wire or the address of a
@@ -149,7 +124,7 @@ export const RESIDUAL_OLD_IDENTITY_USES: Readonly<Record<string, ResidualUse>> =
 };
 
 /**
- * What the templates do not carry and the final guard (3.3f) will keep allowing on purpose: the hosted tools (Z.AI MCP
+ * What the templates do not carry and the final guard keeps allowing on purpose: the hosted tools (Z.AI MCP
  * endpoints) belong to phases 5 and 6 (SCHEMA 17), and `groupLabel` has no field. `PROVIDERS` is a constant and is not named
  * here, but the 4 uses of it in utils/mcpIntegration.ts are KEPT for the same reason: they stay as a row of
  * RESIDUAL_OLD_IDENTITY_USES, so a 3.3e author who deletes that table because "everything moved" must keep that row.
@@ -194,6 +169,7 @@ export function isHarness(relPath: string): boolean {
 export function importsOracleOrHarness(target: string): boolean {
   const base = target.replace(/\.(js|ts)$/, '').replace(/\/index$/, '');
   if (base === 'src/config/legacyTemplates/bundle') return false;
+  if (/(^|\/)__fixtures__(\/|$)/.test(base)) return true; // fixtures are for tests; a production file importing one would bring unscanned code in (review E-2)
   return base === 'src/utils/catalogueExport' || base === 'src/config/legacyTemplates' || base.startsWith('src/config/legacyTemplates/') ||
     base === 'src/providers/golden' || base.startsWith('src/providers/golden/') || base === 'src/providers/wiring' || base.startsWith('src/providers/wiring/');
 }
@@ -240,15 +216,15 @@ export function scanSource(repoRoot: string, fileRel: string, text: string, watc
   const source = ts.createSourceFile(fileRel, text, ts.ScriptTarget.Latest, true, fileRel.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const out: Violation[] = [];
   /** Namespace identifier -> the names that are forbidden on it (those of the module it holds). */
-  const namespaces = new Map<string, ReadonlySet<string>>();
+  const namespaces = new Map<string, { has(name: string): boolean }>();
   const flag = (name: string, how: string) => out.push({ file: fileRel, name, how });
-  const moduleOf = (specifier: string): ReadonlySet<string> | null => {
+  const moduleOf = (specifier: string): { has(name: string): boolean } | null => {
     const found = watchedModuleFor(repoRoot, fileRel, specifier, watched);
     // every import form passes through here with its specifier, so this is also where a production file importing an oracle or
     // harness file is seen (the old MODULES are guarded by name below; these files are guarded by being off limits)
     const target = targetOf(repoRoot, fileRel, specifier);
     if (target !== null && importsOracleOrHarness(target)) flag('*', `imports ${target}, an oracle or harness file`);
-    return found ? new Set(found.names) : null;
+    return found ? forbiddenOf(found) : null;
   };
 
   const visit = (node: ts.Node): void => {
@@ -333,7 +309,7 @@ export function scanSource(repoRoot: string, fileRel: string, text: string, watc
   if (namespaces.size > 0) {
     const uses = (node: ts.Node): void => {
       if (ts.isIdentifier(node) && namespaces.has(node.text) && isReference(node)) {
-        const names = namespaces.get(node.text) as ReadonlySet<string>;
+        const names = namespaces.get(node.text) as { has(name: string): boolean };
         const parent = node.parent;
         if (ts.isPropertyAccessExpression(parent) && parent.expression === node) {
           if (names.has(parent.name.text)) flag(parent.name.text, `${node.text}.${parent.name.text}`);
@@ -362,7 +338,7 @@ export function scanReexports(repoRoot: string, fileRel: string, text: string, w
     if (!ts.isExportDeclaration(node) || !node.moduleSpecifier || !ts.isStringLiteral(node.moduleSpecifier)) continue;
     const found = watchedModuleFor(repoRoot, fileRel, node.moduleSpecifier.text, watched);
     if (!found) continue;
-    const names = new Set(found.names);
+    const names = forbiddenOf(found);
     if (!node.exportClause) out.push({ file: fileRel, name: '*', how: `re-exports everything of ${found.module}` });
     else if (ts.isNamespaceExport(node.exportClause)) out.push({ file: fileRel, name: '*', how: `export * as ${node.exportClause.name.text} of ${found.module}` });
     else for (const el of node.exportClause.elements) {
@@ -468,13 +444,199 @@ export function countResidualUses(repoRoot: string, fileRel: string, text: strin
 }
 
 /**
- * Every production file under `<repoRoot>/src` with the violations of those outside the oracle set and the harness, and how often
- * each of them still uses the residual names of the old catalogue (only files that do).
+ * The names a file takes from the watched modules, whatever they are (an import of any form counts, a namespace member counts by its name). Found by running the
+ * scanner with an EMPTY allowed list, so that every name is a "violation"; the guard uses it to say which allowed names production really uses.
  */
-export function scanTree(repoRoot: string, watched: readonly WatchedModule[] = WATCHED): { scanned: string[]; violations: Violation[]; residual: Record<string, number> } {
+export function namesTaken(repoRoot: string, fileRel: string, text: string, modules: readonly string[]): { module: string; name: string }[] {
+  const out: { module: string; name: string }[] = [];
+  for (const module of modules) {
+    for (const v of scanSource(repoRoot, fileRel, text, [{ module, allowed: [] }])) if (v.name !== '*') out.push({ module, name: v.name });
+  }
+  return out;
+}
+
+/** The names a module exports, read from its source with the TypeScript parser (functions, classes, constants, types, interfaces, enums, `export { a as b }`). */
+export function exportsOfModule(text: string, fileName = 'module.ts'): string[] {
+  const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const names: string[] = [];
+  const exported = (node: ts.Node): boolean => (ts.getCombinedModifierFlags(node as ts.Declaration) & ts.ModifierFlags.Export) !== 0;
+  for (const node of source.statements) {
+    if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isEnumDeclaration(node)) && node.name && exported(node)) {
+      names.push(node.name.text);
+    } else if (ts.isVariableStatement(node) && exported(node)) {
+      for (const d of node.declarationList.declarations) {
+        if (ts.isIdentifier(d.name)) names.push(d.name.text);
+        else for (const el of d.name.elements) if (ts.isBindingElement(el) && ts.isIdentifier(el.name)) names.push(el.name.text);
+      }
+    } else if (ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)) {
+      for (const el of node.exportClause.elements) names.push(el.name.text);
+    }
+  }
+  return [...new Set(names)];
+}
+
+/**
+ * What is wrong with the allowed lists (empty when right): an allowed name that the module does not export (it went away, or was never there), and an allowed
+ * name that no production file uses (the list may not excuse more than production needs). `taken` is what production takes, per module (`namesTaken`).
+ */
+export function allowedListProblems(
+  watched: readonly WatchedModule[],
+  exportsByModule: Readonly<Record<string, readonly string[]>>,
+  taken: readonly { module: string; name: string }[],
+): string[] {
+  const out: string[] = [];
+  for (const w of watched) {
+    if (w.allowed === undefined) continue;
+    const exports = new Set(exportsByModule[w.module] ?? []);
+    const used = new Set(taken.filter((t) => t.module === w.module).map((t) => t.name));
+    for (const name of w.allowed) {
+      if (!exports.has(name)) out.push(`${w.module}: allowed name ${name} is not exported by the module`);
+      else if (!used.has(name)) out.push(`${w.module}: allowed name ${name} is used by no production file (remove it from the list)`);
+    }
+    if (new Set(w.allowed).size !== w.allowed.length) out.push(`${w.module}: the allowed list names something twice`);
+  }
+  return out;
+}
+
+/**
+ * Calls of `extractOpenAIUsage` that are not a plain call with exactly ONE argument (step 3.3f K4, K10 c): a second argument (the provider id: the oracle's google
+ * branch would run), a spread, and every other use of the name (`.map(extractOpenAIUsage)`, an alias passed on, assigned or returned), because after that the
+ * arguments are not visible. Follows a named import with or without an alias, a destructured dynamic import or require, and a namespace member.
+ */
+export function scanSingleArgument(repoRoot: string, fileRel: string, text: string, module = 'src/utils/tokenTracker', name = 'extractOpenAIUsage'): Violation[] {
+  const source = ts.createSourceFile(fileRel, text, ts.ScriptTarget.Latest, true, fileRel.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const watched: readonly WatchedModule[] = [{ module, names: [name] }];
+  const locals = new Set<string>();
+  const namespaces = new Set<string>();
+  const out: Violation[] = [];
+  const isModule = (specifier: string): boolean => watchedModuleFor(repoRoot, fileRel, specifier, watched) !== null;
+  const flag = (how: string) => out.push({ file: fileRel, name, how });
+  const collect = (node: ts.Node): void => {
+    // `export { extractOpenAIUsage } from '<tracker>'` would hand the function to a file nobody watches (a facade): the one-argument rule could not follow it (review E-1)
+    if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier) && isModule(node.moduleSpecifier.text) &&
+        node.exportClause && ts.isNamedExports(node.exportClause)) {
+      for (const el of node.exportClause.elements) if ((el.propertyName ?? el.name).text === name) flag(`${name} re-exported (a facade): the arguments of its calls would no longer be visible`);
+    }
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && isModule(node.moduleSpecifier.text)) {
+      const clause = node.importClause;
+      if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+        for (const el of clause.namedBindings.elements) if ((el.propertyName ?? el.name).text === name) locals.add(el.name.text);
+      }
+      if (clause?.namedBindings && ts.isNamespaceImport(clause.namedBindings)) namespaces.add(clause.namedBindings.name.text);
+      if (clause?.name) namespaces.add(clause.name.text);
+    }
+    if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) && ts.isStringLiteralLike(node.moduleReference.expression) && isModule(node.moduleReference.expression.text)) {
+      namespaces.add(node.name.text);
+    }
+    if (ts.isCallExpression(node) && node.arguments.length > 0 && ts.isStringLiteralLike(node.arguments[0]) &&
+        (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require')) && isModule(node.arguments[0].text)) {
+      let holder: ts.Node = node.parent;
+      if (ts.isAwaitExpression(holder) || ts.isParenthesizedExpression(holder)) holder = holder.parent;
+      if (ts.isVariableDeclaration(holder) && ts.isObjectBindingPattern(holder.name)) {
+        for (const el of holder.name.elements) {
+          const imported = el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName : el.name;
+          if (ts.isIdentifier(imported) && imported.text === name && ts.isIdentifier(el.name)) locals.add(el.name.text);
+        }
+      } else if (ts.isVariableDeclaration(holder) && ts.isIdentifier(holder.name)) {
+        namespaces.add(holder.name.text);
+      }
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(source);
+  const check = (reference: ts.Expression, what: string): void => {
+    const parent = reference.parent;
+    if (ts.isCallExpression(parent) && parent.expression === reference) {
+      if (parent.arguments.length !== 1 || ts.isSpreadElement(parent.arguments[0])) flag(`${what} called with ${parent.arguments.length} argument(s) or a spread: ${name} takes ONE`);
+    } else {
+      flag(`${what} used other than as a call with one argument (passed on, aliased, mapped or returned)`);
+    }
+  };
+  const visit = (node: ts.Node): void => {
+    // `ReturnType<typeof extractOpenAIUsage>` names the type of the function, it calls and passes on nothing
+    const inTypeQuery = (n: ts.Node): boolean => ts.isTypeQueryNode(n.parent) || (ts.isQualifiedName(n.parent) && ts.isTypeQueryNode(n.parent.parent));
+    if (ts.isIdentifier(node) && !ts.isImportSpecifier(node.parent) && !inTypeQuery(node) && isReference(node)) {
+      if (locals.has(node.text)) check(node, node.text);
+      else if (namespaces.has(node.text)) {
+        const parent = node.parent;
+        if (ts.isPropertyAccessExpression(parent) && parent.expression === node) {
+          if (parent.name.text === name) check(parent, `${node.text}.${name}`);
+        } else if (ts.isElementAccessExpression(parent) && parent.expression === node) {
+          if (!ts.isStringLiteralLike(parent.argumentExpression)) flag(`${node.text}[...] with a computed key`);
+          else if (parent.argumentExpression.text === name) check(parent, `${node.text}['${name}']`);
+        } else {
+          flag(`the namespace ${node.text} used as a value (destructured, aliased or passed on)`);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  if (locals.size > 0 || namespaces.size > 0) visit(source);
+  return out;
+}
+
+export interface IdLiteralUse {
+  /** How many comparisons of a provider id with the id of a built-in provider the file still has (see idLiterals.ts for the rule). */
+  uses: number;
+  /** What each is for and which step removes it. */
+  reason: string;
+}
+
+/**
+ * The table of step 3.3f (K10 b): the id-literal comparisons that production code still has, per file, with the reason. The test compares it with what the rule
+ * measures (idLiteralMismatches): EXACTLY equal, so a count can neither grow, nor appear in a file that is not listed, nor stay excused after the use is gone.
+ * The seven other files that had them at 8c56370 (api/index.ts 7, main.ts 2, agent.ts 1, agentChat.ts 4, agentStream.ts 1) are at 0 and have no row.
+ */
+export const RESIDUAL_ID_LITERALS: Readonly<Record<string, IdLiteralUse>> = {
+  'src/config/index.ts': {
+    uses: 4,
+    reason: '`z.ai` (envApiKey: the names of the key variables, step 3.4) and the three address overrides in resolveBaseUrl: `ollama` (ollamaUrl), `custom` (customBaseUrl), `openai` (OPENAI_BASE_URL); settings of the client tied to an id (migration: step 3.6)',
+  },
+  'src/renderer/commands.ts': {
+    uses: 4,
+    reason: 'the model-list flows of `modelscope` and `custom` in /provider and /model: `hasOwnFlow` (2 comparisons), the modelscope flow, the custom flow (step 3.5: `models.endpoint` of the provider file)',
+  },
+};
+
+/** What differs between the id-literal counts measured in the tree and the table (empty when exactly equal). Pure, so the test can attack it with made-up numbers. */
+export function idLiteralMismatches(measured: Readonly<Record<string, number>>, table: Readonly<Record<string, IdLiteralUse>> = RESIDUAL_ID_LITERALS): string[] {
+  const out: string[] = [];
+  for (const [file, uses] of Object.entries(measured)) {
+    if (!Object.prototype.hasOwnProperty.call(table, file)) out.push(`${file}: ${uses} comparison(s) of a provider id with a built-in id and no entry in the table`);
+    else if (uses > table[file].uses) out.push(`${file}: ${uses} comparison(s), the table excuses ${table[file].uses}`);
+    else if (uses < table[file].uses) out.push(`${file}: ${uses} comparison(s), the table still excuses ${table[file].uses} (update the table)`);
+  }
+  for (const file of Object.keys(table)) {
+    if (!Object.prototype.hasOwnProperty.call(measured, file)) out.push(`${file}: no comparison left, the table still excuses ${table[file].uses} (remove the entry)`);
+    if (table[file].reason.trim() === '' || table[file].uses < 1) out.push(`${file}: an entry needs at least one comparison and a reason`);
+  }
+  return out;
+}
+
+export interface TreeScan {
+  scanned: string[];
+  violations: Violation[];
+  residual: Record<string, number>;
+  /** Id-literal comparisons per file (only when `ids` was given), and the hits behind them. */
+  idLiterals: Record<string, number>;
+  idHits: IdLiteralHit[];
+  /** What each production file takes from the watched modules. */
+  taken: { file: string; module: string; name: string }[];
+}
+
+/**
+ * Every production file under `<repoRoot>/src` with the violations of those outside the oracle set and the harness, how often each of them still uses the
+ * residual names of the old catalogue (only files that do), the id-literal comparisons (when `ids`, the ids of the built-in providers, is given), the calls of
+ * `extractOpenAIUsage` that do not have exactly one argument (counted as violations), and the names taken from the watched modules.
+ */
+export function scanTree(repoRoot: string, watched: readonly WatchedModule[] = WATCHED, ids?: ReadonlySet<string>): TreeScan {
   const scanned: string[] = [];
   const violations: Violation[] = [];
   const residual: Record<string, number> = {};
+  const idLiterals: Record<string, number> = {};
+  const idHits: IdLiteralHit[] = [];
+  const taken: { file: string; module: string; name: string }[] = [];
+  const modules = watched.map((w) => w.module);
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir)) {
       const full = join(dir, entry);
@@ -491,10 +653,16 @@ export function scanTree(repoRoot: string, watched: readonly WatchedModule[] = W
       scanned.push(rel);
       const text = readFileSync(full, 'utf8');
       violations.push(...scanSource(repoRoot, rel, text, watched));
+      violations.push(...scanSingleArgument(repoRoot, rel, text));
+      for (const t of namesTaken(repoRoot, rel, text, modules)) taken.push({ file: rel, ...t });
       const uses = countResidualUses(repoRoot, rel, text);
       if (uses > 0) residual[rel] = uses;
+      if (ids) {
+        const hits = scanIdLiterals(rel, text, ids);
+        if (hits.length > 0) { idLiterals[rel] = hits.length; idHits.push(...hits); }
+      }
     }
   };
   walk(join(repoRoot, 'src'));
-  return { scanned, violations, residual };
+  return { scanned, violations, residual, idLiterals, idHits, taken };
 }

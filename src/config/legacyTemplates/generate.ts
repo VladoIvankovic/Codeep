@@ -46,10 +46,11 @@
  *     groupLabel, the display order of getProviderList().
  *
  * RECIPES FOR LATER STEPS
- *   3.3 (wire the callers, in five rounds: 3.3a DID the request values, 3.3b DID the knowledge about a model (below), 3.3c DID the
+ *   3.3 (wire the callers, in six rounds: 3.3a DID the request values, 3.3b DID the knowledge about a model (below), 3.3c DID the
  *     identity of a provider (providerInfo / listProviders in src/config/providerRegistry.ts), 3.3d DID the wire and the meta
- *     (src/config/providerWire.ts, openaiWire.ts) and 3.3e does the addresses, the auth and the headers, the id-branches, and the
- *     end of the old module's use): a caller that asked `modelRejectsSamplingParams(model) || requiresDefaultTemperature(p)`
+ *     (src/config/providerWire.ts, openaiWire.ts), 3.3e DID the addresses, the auth and the headers (src/config/providerRequest.ts) and
+ *     3.3f DID the behaviour by kind instead of by id (providerKind, src/utils/kindRules.ts), the native system, the last moved types
+ *     (src/config/reasoningTiers.ts) and the final guard; the keys are 3.4): a caller that asked `modelRejectsSamplingParams(model) || requiresDefaultTemperature(p)`
  *     asks `!resolveModel(provider, model).supports.temperature`; `minResponseTokensFor(model, tier)` is
  *     `outputFloor(resolved, tier)`; `getEffectiveMaxTokens(p, n)` is `applyOutputCaps(n, { providerMax: quirks.maxOutputTokens,
  *     modelMax: resolved.maxOutputTokens })`; the chat() limit is `outputLimit({ requested, protocol, tier, providerMax, model })`

@@ -1966,3 +1966,64 @@ describe('/protocol, /thinking, /login and /rewind ask the registry for the prot
     });
   });
 });
+
+// ─── What /thinking tells about the model (step 3.3f K9: sites C01 C02 C04 C05 of the 3.3a review T-3 had only the corpus) ────────────────────────
+describe('/thinking says what the active model and protocol do with each tier', () => {
+  const saved: Record<string, unknown> = {};
+  beforeEach(() => {
+    for (const k of ['provider', 'model', 'protocol', 'reasoningEffort', 'openaiWireApi'] as const) saved[k] = config.get(k);
+    config.set('openaiWireApi', 'chat');
+    config.set('reasoningEffort', 'auto');
+  });
+  afterEach(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) config.delete(k as 'openaiWireApi');
+      else config.set(k as 'provider', v as string);
+    }
+  });
+  const on = (provider: string, model: string, protocol: 'openai' | 'anthropic' = 'openai') => {
+    config.set('provider', provider);
+    config.set('model', model);
+    config.set('protocol', protocol);
+  };
+  const run = async (...args: string[]): Promise<string> => {
+    const { ctx, notices, messages } = makeCtx(projectDir);
+    await handleCommand('thinking', args, ctx);
+    return [...notices, ...messages.map((m) => m.content)].join('\n');
+  };
+
+  it('C01: the list offered for an unknown tier starts with auto, then the tiers the model distinguishes', async () => {
+    on('openai', 'gpt-6.1-sol');
+    expect(await run('nonsense')).toBe('Usage: /thinking auto · /thinking low · /thinking medium · /thinking high · /thinking max');
+    on('kimi-api', 'kimi-k3');
+    expect(await run('nonsense')).toBe('Usage: /thinking auto · /thinking low · /thinking high · /thinking max');
+  });
+
+  it('C02: a tier the model runs as another one says so, and a tier it runs as itself says nothing', async () => {
+    on('kimi-api', 'kimi-k3');
+    expect(await run('medium')).toContain('(kimi-k3 runs this as "high")');
+    expect(await run('low')).not.toContain('runs this as');
+    expect(await run('max')).not.toContain('runs this as');
+    on('openai', 'gpt-6.1-sol');
+    expect(await run('low')).not.toContain('runs this as');
+  });
+
+  it('C04: the field named is the one of the ACTIVE protocol (MiniMax: output_config on its Anthropic protocol, reasoning_effort on the OpenAI one)', async () => {
+    on('minimax', 'MiniMax-M3.1-Flash', 'anthropic');
+    expect(await run('high')).toContain('{"output_config":{"effort":"high"}}');
+    on('minimax', 'MiniMax-M3.1-Flash', 'openai');
+    const text = await run('high');
+    expect(text).toContain('{"reasoning_effort":"high"}');
+    expect(text).not.toContain('output_config');
+  });
+
+  it('C05: a model without a graded thinking control says so, in the command and in the status; a model with one does not', async () => {
+    on('ollama', 'llama3.2');
+    expect(await run('high')).toContain('has no graded thinking control');
+    config.set('reasoningEffort', 'high');
+    expect(await run()).toContain('**Effective**  not sent — this model has no graded thinking control');
+    on('openai', 'gpt-6.1-sol');
+    expect(await run('high')).not.toContain('has no graded thinking control');
+    expect(await run()).not.toContain('not sent — this model has no graded thinking control');
+  });
+});

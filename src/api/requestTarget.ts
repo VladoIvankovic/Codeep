@@ -26,6 +26,11 @@
  * below) and build nothing themselves; the sixth, the key check (`validateApiKey`), signs the CANDIDATE key it was handed with
  * `requestHeadersFor`, because it checks a key that is not stored yet.
  *
+ * KIND (step 3.3f). What the CLI does differently per kind of provider (OpenRouter's body fields and cost, Ollama's transport, Google's token rule) is read from the
+ * registry by the id in the snapshot (`providerKind`, src/config/providerRegistry.ts), NOT carried in it: the source of the providers does not change while a process
+ * runs (3.3). LIMIT FOR STEP 3.5: when provider files can be loaded again in the middle of a run, the snapshot has to carry the `kind` of the provider it was taken for,
+ * like its address and key, or a reload between two attempts of one request could change what an attempt does.
+ *
  * STILL TO COME (step 3.4), the part of the old "STEP 3.3 MUST WIDEN IT" note that this step does not do:
  *   - `apiKey` has to be the key stored for (provider id, origin of `baseUrl`) (SCHEMA 16.1: a stored key is sent only to the origin
  *     it was stored for), and an environment variable (an `envKey`, a `${NAME}`) may be read only for an approved triple (provider id,

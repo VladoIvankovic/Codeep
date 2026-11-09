@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   BUILT_IN_SOURCE, contextWindowFor, DECLARATION_ORDER, declaredProviders, defaultStoredProtocol, DISPLAY_ORDER, isFlatFee, listProviders,
   MAX_CACHED_PROVIDERS, MAX_RESOLUTIONS_PER_PROVIDER, offeredStoredProtocols, outputLimitFor, protocolIdOf, providerFor, providerIds,
-  providerInfo, registryStats, replacementFor, resetProviderSource, resolveFor, setProviderSource, storedProtocolId,
+  providerInfo, providerKind, registryStats, replacementFor, resetProviderSource, resolveFor, setProviderSource, storedProtocolId,
 } from './providerRegistry';
 import type { ProviderSource } from './providerRegistry';
 import { LEGACY_PROVIDER_IDS } from './legacyTemplates/generate';
@@ -669,5 +669,44 @@ describe('offeredStoredProtocols and defaultStoredProtocol against the seed (H9)
     expect(offeredStoredProtocols('gem-only')).toEqual([]);
     setProviderSource(make('resp-then-chat', [{ ...chat, protocol: 'openai-responses' }, chat]));
     expect(offeredStoredProtocols('resp-then-chat')).toEqual(['openai']);
+  });
+});
+
+describe('providerKind (step 3.3f K1, K12): the kind of a provider from the registry, by id', () => {
+  it('the three built-in kinds are read from the entry, the other 21 are generic', () => {
+    const kinds = Object.fromEntries(LEGACY_PROVIDER_IDS.map((id) => [id, providerKind(id)]));
+    expect(kinds.openrouter).toBe('openrouter');
+    expect(kinds.ollama).toBe('ollama');
+    expect(kinds.google).toBe('google');
+    expect(LEGACY_PROVIDER_IDS.filter((id) => kinds[id] !== 'generic').sort()).toEqual(['google', 'ollama', 'openrouter']);
+    for (const id of LEGACY_PROVIDER_IDS) expect(providerKind(id), id).toBe(providerFor(id)!.kind);
+  });
+
+  it('an unknown provider, an empty id and the members of Object.prototype are generic: never undefined, never an exception', () => {
+    for (const id of ['', ' ', 'nope', 'Z.AI', 'OpenRouter', 'constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf', 'isPrototypeOf', 'a'.repeat(5000)]) {
+      expect(() => providerKind(id), id).not.toThrow();
+      expect(providerKind(id), id).toBe('generic');
+    }
+    // not a string at all (a stale setting): the same answer
+    for (const odd of [undefined, null, 5, {}, []]) expect(providerKind(odd as never)).toBe('generic');
+  });
+
+  it('follows the source: an injected provider has the kind of ITS entry whatever its id, and a name that is not the entry has none', () => {
+    const template = BUILT_IN_SOURCE.get('openai')!;
+    const entry = (id: string, kind: string) => ({ ...template, id, kind }) as never;
+    setProviderSource({
+      ids: () => ['my-router', 'openrouter', 'ollama'],
+      get: (id) => (id === 'my-router' ? entry(id, 'openrouter') : id === 'openrouter' ? entry(id, 'generic') : id === 'ollama' ? entry(id, 'ollama') : null),
+    });
+    expect(providerKind('my-router')).toBe('openrouter');
+    expect(providerKind('openrouter')).toBe('generic');
+    expect(providerKind('ollama')).toBe('ollama');
+    expect(providerKind('google')).toBe('generic');
+  });
+
+  it('a source that throws, or answers another id, gives generic (the same safety as providerFor)', () => {
+    setProviderSource({ get: (id) => { if (id === 'boom') throw new Error('x'); return id === 'alias' ? ({ ...BUILT_IN_SOURCE.get('ollama')!, id: 'ollama' } as never) : null; } });
+    expect(providerKind('boom')).toBe('generic');
+    expect(providerKind('alias')).toBe('generic');
   });
 });

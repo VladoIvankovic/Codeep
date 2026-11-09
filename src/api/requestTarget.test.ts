@@ -234,16 +234,19 @@ describe('chat() on the Anthropic protocol', () => {
     ]);
     expect(calls.map(c => c.headers['x-api-key'])).toEqual([KEY_A, KEY_A]);
     for (const c of calls) expect(JSON.stringify(c)).not.toContain(KEY_B);
-    // The native system parameter is chosen by the provider the request was made for.
+    // Every Anthropic-protocol request carries the native system field (#6, step 3.3f); before, the provider the request was made for decided.
     for (const c of calls) expect(c.body.system).toBeDefined();
   });
 
-  it('uses the other provider\'s emulation (no native system parameter) when that is who it was started for', async () => {
+  it('keeps the provider it was started for when the active one flips to `anthropic`: its address and its Bearer header, and (since #6, step 3.3f) the same native system field as every Anthropic-protocol request', async () => {
     useConfig('z.ai', 'anthropic');
     installFetch({ flipTo: 'anthropic', protocol: 'anthropic' });
     await chat('hello');
     for (const c of calls) {
-      expect(c.body.system).toBeUndefined(); // a flip to 'anthropic' must not switch it to the native form
+      // 3.3e: no `system` here (Z.AI got made-up turns, `anthropic` alone the field), and the test said a flip must not switch it to the native form. Since #6 every
+      // Anthropic-protocol chat() sends the field, so the flip cannot change it; what the flip must not change is whose request it is
+      expect(Array.isArray(c.body.system) && (c.body.system as unknown[]).length === 1).toBe(true);
+      expect(JSON.stringify(c.body).split('Understood.').length - 1).toBe(0);
       // Z.AI's Anthropic entry says `auth: bearer` (SCHEMA 21 #4)
       expect(c.headers.Authorization).toBe(`Bearer ${KEY_B}`);
       expect(c.headers['x-api-key']).toBeUndefined();

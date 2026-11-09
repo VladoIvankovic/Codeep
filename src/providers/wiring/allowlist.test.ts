@@ -89,8 +89,8 @@ describe('#5 explains a tools request that became the text-tool request, for Ast
       expect(ok('gpt-6-astra', 'proxy', field, '"x"', '<absent>'), field).toBeNull();
     }
   });
-  it('is one entry among six, each difference has at most one explanation', () => {
-    expect(ALLOWANCES.map((a) => a.id)).toEqual(['7-cap-on-plain-chat', '2-model-cap-128000', '5-tools-on-chat', '12-no-stand-in-key', '4-zai-anthropic-bearer', '18-openrouter-attribution']);
+  it('is one entry among seven, each difference has at most one explanation', () => {
+    expect(ALLOWANCES.map((a) => a.id)).toEqual(['6-native-system', '7-cap-on-plain-chat', '2-model-cap-128000', '5-tools-on-chat', '12-no-stand-in-key', '4-zai-anthropic-bearer', '18-openrouter-attribution']);
   });
 });
 
@@ -161,5 +161,63 @@ describe('the header entries state what the whole case becomes (negative control
     expect(classify(hdr('chat-openai', 'openrouter', [branded], [{ ...branded, 'http-referer': 'https://other.test' }], 'r[0].headers.http-referer'))).toBeNull();
     // the Anthropic paths do not exist for OpenRouter
     expect(classify(hdr('chat-anthropic', 'openrouter', [plain], [branded], 'r[0].headers.http-referer'))).toBeNull();
+  });
+});
+
+// Step 3.3f: #6, the native system field of a plain chat() on the Anthropic protocol, with the controls written WITH it. The entry states what `messages` and `system`
+// of every request of the case become, so each control is a case that is nearly right.
+describe('#6 explains the made-up turns turning into a cached system field, for the five providers and for a plain chat() only (negative controls)', () => {
+  const PROMPT = '<708:da428460>';
+  const fake = [{ content: PROMPT, role: 'user' }, { content: 'Understood.', role: 'assistant' }, { content: 'hello', role: 'user' }];
+  const system = [{ cache_control: { type: 'ephemeral' }, text: PROMPT, type: 'text' }];
+  const shape = (body: Record<string, unknown>[]) => ({ r: body.map((b) => ({ body: b, headers: {}, method: 'POST', url: 'https://x.test/v1/messages', via: 'fetch' })), t: [60000], x: 'ok' });
+  const nativeBody = { max_tokens: 1, messages: [{ content: 'hello', role: 'user' }], model: 'm', stream: false, system };
+  const diff6 = (provider: string, path: string, oldBodies: Record<string, unknown>[], newBodies: Record<string, unknown>[], field = 'r[0].body.messages[0].content'): FieldDifference => ({
+    key: 'k', spec: { path, provider, model: 'm', tier: 'auto', tools: 0, maxTokens: 1, temperature: 0.7, variant: '' } as never, field, old: 'x', new: 'y',
+    oldShape: shape(oldBodies), newShape: shape(newBodies),
+  });
+  const oldBody = { max_tokens: 1, messages: fake, model: 'm', stream: false };
+
+  it('accepts the real shape for each of the five, on every field it changes', () => {
+    for (const provider of ['deepseek', 'minimax', 'minimax-cn', 'z.ai', 'z.ai-cn']) {
+      for (const field of ['r[0].body.messages[0].content', 'r[0].body.messages[1].role', 'r[0].body.messages[2]', 'r[0].body.system', 'r[0].body.system[0].text', 'r[0].body.system[0].cache_control.type']) {
+        expect(classify(diff6(provider, 'chat-anthropic', [oldBody], [nativeBody], field)), `${provider} ${field}`).toBe('6-native-system');
+      }
+    }
+  });
+
+  it('does not accept another provider (anthropic had the field already; the others have no Anthropic protocol), another path, or another field', () => {
+    for (const provider of ['anthropic', 'openai', 'google', 'openrouter', 'ollama', 'no-such-provider', 'constructor']) expect(classify(diff6(provider, 'chat-anthropic', [oldBody], [nativeBody])), provider).toBeNull();
+    // the agent turn, the text-tool turn and the planner already sent the field: a difference there is a bug
+    for (const path of ['agent-anthropic', 'fallback-anthropic', 'planner-anthropic', 'chat-openai', 'validate']) expect(classify(diff6('deepseek', path, [oldBody], [nativeBody])), path).toBeNull();
+    expect(classify(diff6('deepseek', 'chat-anthropic', [oldBody], [nativeBody], 'r[0].body.max_tokens'))).toBeNull();
+    expect(classify(diff6('deepseek', 'chat-anthropic', [oldBody], [nativeBody], 'r[0].headers.x-api-key'))).toBeNull();
+  });
+
+  it('does not accept the right change plus one more, or a wrong value', () => {
+    const wrong = (patch: Record<string, unknown>) => classify(diff6('deepseek', 'chat-anthropic', [oldBody], [{ ...nativeBody, ...patch }]));
+    expect(wrong({})).toBe('6-native-system');
+    // the made-up turns kept, a second block, no cache marker, two markers, another text, the message changed, a message lost
+    expect(wrong({ messages: fake })).toBeNull();
+    expect(wrong({ system: [...system, { text: 'S', type: 'text' }] })).toBeNull();
+    expect(wrong({ system: [{ text: PROMPT, type: 'text' }] })).toBeNull();
+    expect(wrong({ system: [{ cache_control: { type: 'ephemeral' }, text: PROMPT, type: 'text', extra: 1 }] })).toBeNull();
+    expect(wrong({ system: [{ cache_control: { type: 'ephemeral' }, text: 'other', type: 'text' }] })).toBeNull();
+    expect(wrong({ system: [{ cache_control: { type: 'ephemeral' }, text: PROMPT, type: 'text' }, { cache_control: { type: 'ephemeral' }, text: PROMPT, type: 'text' }] })).toBeNull();
+    expect(wrong({ messages: [{ content: 'other', role: 'user' }] })).toBeNull();
+    expect(wrong({ messages: [] })).toBeNull();
+    expect(wrong({ messages: [{ content: 'hello', role: 'user' }, { content: 'hello', role: 'user' }] })).toBeNull();
+  });
+
+  it('does not accept an old case that did not have the made-up turns, or already had a system field', () => {
+    expect(classify(diff6('deepseek', 'chat-anthropic', [nativeBody], [nativeBody]))).toBeNull();
+    expect(classify(diff6('deepseek', 'chat-anthropic', [{ ...oldBody, system }], [nativeBody]))).toBeNull();
+    expect(classify(diff6('deepseek', 'chat-anthropic', [{ ...oldBody, messages: [{ content: PROMPT, role: 'assistant' }, ...fake.slice(1)] }], [nativeBody]))).toBeNull();
+    expect(classify(diff6('deepseek', 'chat-anthropic', [{ ...oldBody, messages: [fake[0], { content: 'OK', role: 'assistant' }, fake[2]] }], [nativeBody]))).toBeNull();
+  });
+
+  it('with two requests (a retry) both must have moved', () => {
+    expect(classify(diff6('deepseek', 'chat-anthropic', [oldBody, oldBody], [nativeBody, nativeBody]))).toBe('6-native-system');
+    expect(classify(diff6('deepseek', 'chat-anthropic', [oldBody, oldBody], [nativeBody, oldBody]))).toBeNull();
   });
 });

@@ -5,10 +5,12 @@
  * Pure functions that carry SCHEMA.md (schemaVersion 1) in code: the loader and validator, the
  * resolver (canon, matching, merge, resolveModel), reasoning, limits, price,
  * sampling, protocol and header functions, and the self-correction reader.
- * Step 3.3 is wiring the callers (3.3a to 3.3d are done): the CLI reads it through src/config/providerRegistry.ts (providers,
- * resolved models, identity) and src/config/providerWire.ts (protocol choice, native tools, notes). The addresses, the auth
- * headers, the keys and the hosted tools still come from the old catalogue (3.3e, 3.4, phases 5 and 6). The old catalogue
- * (src/config/providers.ts, tokenTracker.ts) is untouched and stays as the oracle of the golden test until step 3.7.
+ * Step 3.3 is done (3.3a to 3.3f): the CLI reads it through src/config/providerRegistry.ts (providers, resolved models, identity, the
+ * kind of a provider), src/config/providerWire.ts (protocol choice, native tools, notes) and src/config/providerRequest.ts (the address,
+ * the auth mode and the headers of a request); what it does differently per kind of provider (OpenRouter, Ollama, Google) is decided by
+ * the `kind` of the entry, not by a name. The names of the key variables and the hosted tools are still the old catalogue (3.4, phases 5
+ * and 6). The old catalogue (src/config/providers.ts, tokenTracker.ts) is untouched and stays as the oracle of the golden test until
+ * step 3.7; src/providers/wiring/guard.ts lists the few names production may still take from it.
  */
 
 // types

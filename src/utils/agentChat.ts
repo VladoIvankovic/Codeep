@@ -22,13 +22,14 @@ import { formatCommandIndex } from './commandIndex';
 import { syncProgress, generateProjectId } from './codeepCloud';
 import { openAIWireSetting, type OpenAIWire } from '../config/openaiWire';
 import { noStreamWithToolsFor, selectAgentWire } from '../config/providerWire';
-import { outputLimitFor, protocolIdOf, providerInfo, resolveFor, type Resolution } from '../config/providerRegistry';
+import { outputLimitFor, protocolIdOf, providerInfo, providerKind, resolveFor, type Resolution } from '../config/providerRegistry';
 import { reasoningFields } from '../providers/index';
 import type { TierRequest } from '../providers/index';
 import { recordTokenUsage, extractOpenAIUsage, extractAnthropicUsage, extractResponsesUsage, responsesReportedCost } from './tokenTracker';
 import { parseOpenAIToolCalls, parseAnthropicToolCalls, parseToolCalls, parseResponsesFunctionCalls } from './toolParsing';
 import { formatToolDefinitions, getOpenAITools, getAnthropicTools, AdditionalToolDef } from './tools';
 import { readOpenRouterPreferences } from './openrouterPrefs';
+import { completionWithGap, openRouterBodyFields, reportedCostFor } from './kindRules';
 import { checkApiRateLimit } from './ratelimit';
 import { ApiError } from '../api/index';
 import { snapshotRequestTarget, ollamaNativeBase, requestHeaders, type RequestTarget } from '../api/requestTarget';
@@ -564,18 +565,15 @@ export async function agentChat(
       // body so we get per-call cost (skips our local pricing lookup), and
       // optionally a provider-routing preferences object the user set via
       // `/openrouter prefer …`.
-      const openRouterExtras: Record<string, unknown> = {};
-      if (providerId === 'openrouter') {
-        openRouterExtras.usage = { include: true };
-        const prefs = readOpenRouterPreferences();
-        if (prefs) openRouterExtras.provider = prefs;
-      }
+      // The kind of the provider decides (SCHEMA 6), not its name; the preferences are read for OpenRouter only.
+      const kind = providerKind(providerId);
+      const openRouterExtras = openRouterBodyFields(kind, kind === 'openrouter' ? readOpenRouterPreferences() : null);
 
       // Opt-in native Ollama transport for AGENT mode. When `ollamaNativeApi`
       // is on, route through /api/chat (honors num_ctx + keep_alive + the real
       // context window) and parse native tool_calls. OFF by default → the /v1
       // path below runs unchanged. Returns the agent response directly.
-      if (providerId === 'ollama' && config.get('ollamaNativeApi') === true) {
+      if (kind === 'ollama' && config.get('ollamaNativeApi') === true) {
         const { streamOllamaNativeChat, getOllamaContextLength } = await import('../api/ollamaNative.js');
         // The snapshot's address without its /v1, not a second read of the setting.
         const ollamaUrl = ollamaNativeBase(target);
@@ -690,17 +688,15 @@ export async function agentChat(
     }
 
     const data = await response.json();
-    // OpenAI-format usage takes the provider id: Google's compat endpoint leaves
-    // thinking out of completion_tokens (see extractOpenAIUsage).
-    const usage = protocol === 'openai' ? extractOpenAIUsage(data, providerId) : extractAnthropicUsage(data);
+    // OpenAI-format usage takes the kind of the provider: Google's compat endpoint leaves
+    // thinking out of completion_tokens (see completionWithGap in kindRules.ts).
+    const kindNow = providerKind(providerId);
+    const usage = protocol === 'openai' ? completionWithGap(kindNow, extractOpenAIUsage(data)) : extractAnthropicUsage(data);
     if (usage) {
       // OpenRouter returns the authoritative per-call cost in
       // `usage.cost` (USD). Use it instead of our local pricing table
       // since the catalog has 100+ models we don't track ourselves.
-      const reportedCost = providerId === 'openrouter' && typeof data?.usage?.cost === 'number'
-        ? data.usage.cost
-        : undefined;
-      recordTokenUsage(usage, model, providerId, reportedCost);
+      recordTokenUsage(usage, model, providerId, reportedCostFor(kindNow, data));
     }
 
     if (protocol === 'openai') {
@@ -955,12 +951,10 @@ export async function agentChatFallback(
       content = await handleStream(response.body, protocol, onChunk);
     } else {
       const data = await response.json();
-      const fallbackUsage = protocol === 'openai' ? extractOpenAIUsage(data, providerId) : extractAnthropicUsage(data);
+      const fallbackKind = providerKind(providerId);
+      const fallbackUsage = protocol === 'openai' ? completionWithGap(fallbackKind, extractOpenAIUsage(data)) : extractAnthropicUsage(data);
       if (fallbackUsage) {
-        const reportedCost = providerId === 'openrouter' && typeof data?.usage?.cost === 'number'
-          ? data.usage.cost
-          : undefined;
-        recordTokenUsage(fallbackUsage, model, providerId, reportedCost);
+        recordTokenUsage(fallbackUsage, model, providerId, reportedCostFor(fallbackKind, data));
       }
       // Anthropic by block type: `content[0]` is a thinking block on a model
       // that thinks first, and reading it returned "" for a real reply.

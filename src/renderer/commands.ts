@@ -37,7 +37,7 @@ import { pinAgentConfirmation } from './agentConfirmation';
 import { moveSessionPermissions } from '../utils/permissionScope';
 import { getProjectContext } from '../utils/project';
 import { getCurrentVersion } from '../utils/update';
-import { REASONING_TIERS, type ReasoningTier } from '../config/providers';
+import { REASONING_TIERS, type ReasoningTier } from '../config/reasoningTiers';
 import type { OpenAIWire } from '../config/openaiWire';
 import { agentTurnReasoningNoteFor } from '../config/providerWire';
 import { listProviders, offeredStoredProtocols, protocolIdOf, providerInfo, replacementFor, resolveFor } from '../config/providerRegistry';

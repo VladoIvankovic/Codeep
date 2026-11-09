@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ─── Hoisted mocks ────────────────────────────────────────────────────────────
 const { mockRecordTokenUsage, mockExtractOpenAIUsage, mockExtractAnthropicUsage,
@@ -24,6 +24,7 @@ vi.mock('./toolParsing', () => ({
 vi.mock('./tools', () => ({}));
 
 import { handleStream, handleOpenAIAgentStream, handleAnthropicAgentStream } from './agentStream';
+import { injectProviders, resetProviderSource } from './__fixtures__/kindProviders';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -287,5 +288,61 @@ describe('handleStream — Anthropic decline', () => {
 
     const openai = [sseData({ choices: [{ delta: { content: 'ok' } }] }), 'data: [DONE]'];
     expect(await handleStream(makeSSEStream(openai), 'openai', vi.fn())).toBe('ok');
+  });
+});
+
+// ─── The kind of the provider decides what is recorded (step 3.3f K2 to K4, K11) ────────────────────────────────────────────────────────────────
+describe('handleOpenAIAgentStream — cost and thinking tokens follow the kind of the provider', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockParseOpenAIToolCalls.mockReturnValue([]);
+    mockParseToolCalls.mockReturnValue([]);
+    mockExtractOpenAIUsage.mockReturnValue(null);
+  });
+  afterEach(() => resetProviderSource());
+
+  const run = (provider: string, usage: string | Record<string, unknown>) =>
+    handleOpenAIAgentStream(makeSSEStream([sseData({ choices: [{ delta: { content: 'ok' } }] }), typeof usage === 'string' ? `data: ${usage}` : sseData(usage), 'data: [DONE]']), vi.fn(), 'm', provider);
+  const GAP = { promptTokens: 47, completionTokens: 7, totalTokens: 207 };
+
+  it('records the cost the reply reports for a provider of kind openrouter (any id) and none for a generic provider called openrouter', async () => {
+    injectProviders([{ id: 'my-router', from: 'openrouter' }, { id: 'openrouter', from: 'openrouter', kind: 'generic' }]);
+    mockExtractOpenAIUsage.mockReturnValue({ promptTokens: 10, completionTokens: 5, totalTokens: 15 });
+    await run('my-router', { choices: [], usage: { cost: 0.0123 } });
+    expect(mockRecordTokenUsage).toHaveBeenCalledTimes(1);
+    expect(mockRecordTokenUsage.mock.calls[0][3]).toBe(0.0123);
+    mockRecordTokenUsage.mockClear();
+    await run('openrouter', { choices: [], usage: { cost: 0.0123 } });
+    expect(mockRecordTokenUsage).toHaveBeenCalledTimes(1);
+    expect(mockRecordTokenUsage.mock.calls[0][3]).toBeUndefined();
+  });
+
+  it('a cost that is not finite (JSON 1e999) is not recorded as a cost: it falls back to the price list (the new minor difference, K3)', async () => {
+    mockExtractOpenAIUsage.mockReturnValue({ promptTokens: 10, completionTokens: 5, totalTokens: 15 });
+    await run('openrouter', '{"choices":[],"usage":{"cost":1e999}}');
+    expect(mockRecordTokenUsage).toHaveBeenCalledTimes(1);
+    expect(mockRecordTokenUsage.mock.calls[0][3]).toBeUndefined();
+  });
+
+  it('adds Google\'s thinking tokens for a provider of kind google (any id), not for a generic provider called google; extractOpenAIUsage gets ONE argument', async () => {
+    injectProviders([{ id: 'my-gemini', from: 'google' }, { id: 'google', from: 'google', kind: 'generic' }]);
+    mockExtractOpenAIUsage.mockImplementation(() => ({ ...GAP }));
+    await run('my-gemini', { choices: [], usage: { any: 1 } });
+    expect((mockRecordTokenUsage.mock.calls[0][0] as { completionTokens: number }).completionTokens).toBe(160);
+    mockRecordTokenUsage.mockClear();
+    await run('google', { choices: [], usage: { any: 1 } });
+    expect((mockRecordTokenUsage.mock.calls[0][0] as { completionTokens: number }).completionTokens).toBe(7);
+    for (const call of mockExtractOpenAIUsage.mock.calls) expect(call.length).toBe(1);
+  });
+
+  it('an unknown provider and a name from Object.prototype are generic: no cost, no gap, no exception', async () => {
+    mockExtractOpenAIUsage.mockImplementation(() => ({ ...GAP }));
+    for (const id of ['no-such-provider', 'constructor', '__proto__', 'toString']) {
+      mockRecordTokenUsage.mockClear();
+      await run(id, { choices: [], usage: { cost: 1 } });
+      expect(mockRecordTokenUsage, id).toHaveBeenCalledTimes(1);
+      expect(mockRecordTokenUsage.mock.calls[0][3], id).toBeUndefined();
+      expect((mockRecordTokenUsage.mock.calls[0][0] as { completionTokens: number }).completionTokens, id).toBe(7);
+    }
   });
 });

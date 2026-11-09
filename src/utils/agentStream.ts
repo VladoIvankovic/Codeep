@@ -5,6 +5,8 @@
  */
 
 import { recordTokenUsage, extractOpenAIUsage, extractAnthropicUsage } from './tokenTracker';
+import { completionWithGap, reportedCostFor } from './kindRules';
+import { providerKind } from '../config/providerRegistry';
 import { parseOpenAIToolCalls, parseAnthropicToolCalls, parseToolCalls } from './toolParsing';
 import { ToolCall } from './tools';
 import type { NativeTurn } from '../api/responses';
@@ -165,14 +167,12 @@ export async function handleOpenAIAgentStream(
   }
 
   if (usageData) {
-    // The provider id matters: Google's compat usage leaves thinking out of
-    // completion_tokens (see extractOpenAIUsage).
-    const usage = extractOpenAIUsage(usageData, providerId);
+    // The kind of the provider matters: Google's compat usage leaves thinking out of
+    // completion_tokens (see completionWithGap in kindRules.ts).
+    const kind = providerKind(providerId);
+    const usage = completionWithGap(kind, extractOpenAIUsage(usageData));
     if (usage) {
-      const reportedCost = providerId === 'openrouter' && typeof (usageData as { usage?: { cost?: number } })?.usage?.cost === 'number'
-        ? (usageData as { usage: { cost: number } }).usage.cost
-        : undefined;
-      recordTokenUsage(usage, model, providerId, reportedCost);
+      recordTokenUsage(usage, model, providerId, reportedCostFor(kind, usageData));
     }
   }
 

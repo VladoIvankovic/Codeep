@@ -12,6 +12,9 @@
  * attribution headers on every request of the entry). Each states what the WHOLE case must become (the headers are compared as a map by name), so it
  * cannot excuse a second auth header or a changed body; the corpus of addressAllowlist.ts (address.json) has the same entries over the key states.
  *
+ * Step 3.3f adds #6 (the native `system` field of a plain chat() on the Anthropic protocol for deepseek, minimax, minimax-cn, z.ai and z.ai-cn). The usage corpus
+ * (usageAllowlist.ts, usage.json) has the same entry over histories with and without `system` messages (K6b); this corpus only has the empty history.
+ *
  * Step 3.3a, A4. Two entries, both about the output limit:
  *   #7  the provider's output cap now applies to plain chat() as well (3.14.0 capped agent turns and Responses only);
  *   #2  the model-level cap of 128000 on Opus 5.5, Sonnet 5.5 and Haiku 5.5 (SCHEMA 21 #2; the spec of 3.3a does not list
@@ -169,7 +172,43 @@ function acceptsOpenRouterAttribution(d: FieldDifference): boolean {
   });
 }
 
+// ---- 3.3f: SCHEMA 21 #6, the native system field of a plain chat() on the Anthropic protocol
+
+/** The five providers that got two made-up turns instead of a `system` field in 3.3e (`anthropic` already had the field), written out. */
+export const FAKE_TURN_PROVIDERS: readonly string[] = ['deepseek', 'minimax', 'minimax-cn', 'z.ai', 'z.ai-cn'];
+const SYSTEM_FIELD = /^r\[\d+\]\.body\.(messages|system)(\.|\[|$)/;
+
+/**
+ * #6: for every request of the case the new `messages` are the old ones without the first two (the made-up turns "user: <prompt>", "assistant: Understood.")
+ * and the new `system` is exactly one cached text block holding that prompt. Only these two fields of the body are compared (the others are other differences
+ * and need their own entry), but both completely.
+ */
+function acceptsNativeSystem(d: FieldDifference): boolean {
+  if (!FAKE_TURN_PROVIDERS.includes(d.spec.provider) || d.spec.path !== 'chat-anthropic' || !SYSTEM_FIELD.test(d.field)) return false;
+  const before = asRecord(d.oldShape)?.r;
+  const after = asRecord(d.newShape)?.r;
+  if (!Array.isArray(before) || !Array.isArray(after) || before.length === 0 || before.length !== after.length) return false;
+  return before.every((request, i) => {
+    const old = asRecord(asRecord(request)?.body);
+    const now = asRecord(asRecord(after[i])?.body);
+    const oldMessages = old?.messages;
+    if (old === null || now === null || !Array.isArray(oldMessages) || oldMessages.length < 3 || old.system !== undefined) return false;
+    const [prompt, ack] = [asRecord(oldMessages[0]), asRecord(oldMessages[1])];
+    if (prompt?.role !== 'user' || ack?.role !== 'assistant' || ack.content !== 'Understood.') return false;
+    const expected = { messages: oldMessages.slice(2), system: [{ cache_control: { type: 'ephemeral' }, text: prompt.content, type: 'text' }] };
+    return JSON.stringify(sortDeep({ messages: now.messages, system: now.system })) === JSON.stringify(sortDeep(expected));
+  });
+}
+
 export const ALLOWANCES: readonly Allowance[] = [
+  {
+    id: '6-native-system',
+    schema: '6 (3.3f, decision Q3 of the owner)',
+    reason: 'A plain chat() on the Anthropic protocol sends the system prompt in the top-level `system` field with one cache_control marker for deepseek, minimax, minimax-cn, z.ai and z.ai-cn too (3.3e: two made-up turns at the head of `messages`, for the provider `anthropic` alone the field). The agent turn already sent the field to all of them',
+    accepts: acceptsNativeSystem,
+    mustHitProviders: [...FAKE_TURN_PROVIDERS],
+    mustHitPairs: FAKE_TURN_PROVIDERS.map((p) => `${p}|chat-anthropic`),
+  },
   {
     id: '7-cap-on-plain-chat',
     schema: '7',

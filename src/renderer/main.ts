@@ -39,6 +39,7 @@ import {
 } from '../utils/project';
 import { getCurrentVersion, checkForUpdates, getUpdateInstructions } from '../utils/update';
 import { listProviders, providerInfo, resolveFor } from '../config/providerRegistry';
+import { OLLAMA_HEALTH_INTERVAL_MS, shouldCheckOllamaHealth, shouldOfferOllama } from './ollamaWatch';
 import { onLearnedNotice } from '../api/selfCorrection';
 import { displayTier } from '../providers/index';
 import { getRecordCount } from '../utils/tokenTracker';
@@ -1003,8 +1004,8 @@ Commands (in chat):
     }
   }).catch(() => { /* ignore update check failures */ });
 
-  // Auto-detect Ollama on startup — suggest switching if it's running and provider isn't ollama
-  if (config.get('provider') !== 'ollama') {
+  // Auto-detect Ollama on startup — suggest switching if it's running and the active provider is not of kind ollama
+  if (shouldOfferOllama(config.get('provider'))) {
     (async () => {
       try {
         const { fetchOllamaModels } = await import('../config/index.js');
@@ -1017,10 +1018,10 @@ Commands (in chat):
     })();
   }
 
-  // Ollama health check — ping every 30s while Ollama is the active provider
+  // Ollama health check — ping every 30s while a provider of kind ollama is the active provider
   let ollamaWasDown = false;
   const ollamaHealthInterval = setInterval(async () => {
-    if (config.get('provider') !== 'ollama') return;
+    if (!shouldCheckOllamaHealth(config.get('provider'))) return;
     try {
       const { fetchOllamaModels } = await import('../config/index.js');
       const result = await fetchOllamaModels();
@@ -1034,7 +1035,7 @@ Commands (in chat):
         app.notify('✓ Ollama is back online.');
       }
     } catch { /* ignore */ }
-  }, 30_000);
+  }, OLLAMA_HEALTH_INTERVAL_MS);
   // Clean up on exit
   process.on('exit', () => clearInterval(ollamaHealthInterval));
 

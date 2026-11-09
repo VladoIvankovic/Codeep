@@ -4,31 +4,21 @@ import { Message, config, resolveBaseUrl, describeUnsendableKey } from '../confi
 import { withRetry, isNetworkError } from '../utils/retry';
 import { checkApiRateLimit } from '../utils/ratelimit';
 import { ProjectContext } from '../utils/project';
-import { defaultStoredProtocol, outputLimitFor, protocolIdOf, providerFor, providerInfo, resolveFor } from '../config/providerRegistry';
+import { defaultStoredProtocol, outputLimitFor, protocolIdOf, providerFor, providerInfo, providerKind, resolveFor } from '../config/providerRegistry';
 import { keyRequired, requestHeadersFor } from '../config/providerRequest';
+import type { AuthMode } from '../providers/index';
 import { reasoningFields, requestTimeoutMs } from '../providers/index';
 import type { TierRequest } from '../providers/index';
 import { logApiRequest, logApiResponse } from '../utils/logger';
 import { loadProjectIntelligence, generateContextFromIntelligence, ProjectIntelligence } from '../utils/projectIntelligence';
 import { loadProjectRules } from '../utils/agent';
 import { recordTokenUsage, extractOpenAIUsage, extractAnthropicUsage } from '../utils/tokenTracker';
+import { completionWithGap, openRouterBodyFields, reportedCostFor } from '../utils/kindRules';
 import { anthropicText, anthropicRefusalNotice } from './anthropicContent';
 import { assertAuthHeaderSent, keyNotConfigured, snapshotRequestTarget, ollamaNativeBase, requestHeaders, type RequestTarget } from './requestTarget';
 import { ApiError } from './apiError';
 import { bodyForRetry, learnedOmissions, newCorrectionRun, type CorrectionRun } from './selfCorrection';
 
-/**
- * OpenRouter returns the authoritative per-call USD in `usage.cost` when
- * the request opts in via `usage: { include: true }`. Pull it here so
- * every chat() / streamChat() / etc. path records the real cost instead
- * of our local pricing estimate. Returns undefined for non-OpenRouter
- * providers or when the field is missing (older OpenRouter API responses).
- */
-function openRouterReportedCost(providerId: string, data: unknown): number | undefined {
-  if (providerId !== 'openrouter') return undefined;
-  const cost = (data as { usage?: { cost?: unknown } } | null)?.usage?.cost;
-  return typeof cost === 'number' && Number.isFinite(cost) ? cost : undefined;
-}
 import { getTaskContextPrompt } from '../utils/taskContext';
 
 // Error messages by language
@@ -190,7 +180,10 @@ function parseApiError(status: number, body: string): string {
  * the headers (src/api/requestTarget.ts, built once by buildRequestHeaders), and
  * `requestHeaders(target)` hands them over.
  */
-function refuseUnsendableKey(apiKey: string): void {
+function refuseUnsendableKey(apiKey: string, auth: AuthMode): void {
+  // An entry that sends no key (`auth: none`, Ollama) is not refused for the key that is stored: nothing of it leaves (step 3.3f K8; the planner and the
+  // agent turns never refused it). `bearer-optional` sends the key when there is one, so it is refused like `bearer`.
+  if (auth === 'none') return;
   const problem = describeUnsendableKey(apiKey);
   if (problem) {
     throw new ApiError(`This API key cannot be used: ${problem}. Re-copy it and run /login to set it again.`, 400);
@@ -304,7 +297,7 @@ export async function chat(
     
     // Translate errors to user-friendly messages
     if (isNetworkError(error)) {
-      if (providerId === 'ollama') {
+      if (providerKind(providerId) === 'ollama') {
         const ollamaUrl = ollamaNativeBase(target);
         throw new Error(`Cannot connect to Ollama at ${ollamaUrl}. Make sure Ollama is running and OLLAMA_HOST=0.0.0.0 is set.`);
       }
@@ -475,7 +468,7 @@ async function chatOpenAI(
   // The headers are the snapshot's: the auth header, and whatever the entry adds (OpenRouter's attribution headers are the entry's, not
   // a behaviour of the provider kind: SCHEMA 6). A key that cannot be sent is refused here, before any request AND before the request
   // timer and the abort listener exist: a refusal after them leaves both armed (3.3e review A-2).
-  refuseUnsendableKey(apiKey);
+  refuseUnsendableKey(apiKey, target.auth);
   const headers = requestHeaders(target);
 
   // Create abort controller with timeout flag to distinguish from user cancel
@@ -491,10 +484,11 @@ async function chatOpenAI(
     abortSignal.addEventListener('abort', onExternalAbort, { once: true });
   }
 
-  // Lazy-loaded preferences object — only attached for openrouter so we
+  // Lazy-loaded preferences object — only attached for a provider of kind openrouter (SCHEMA 6) so we
   // never send the field to providers that don't understand it.
+  const kind = providerKind(providerId);
   let openRouterProvider: unknown = undefined;
-  if (providerId === 'openrouter') {
+  if (kind === 'openrouter') {
     const { readOpenRouterPreferences } = await import('../utils/openrouterPrefs');
     openRouterProvider = readOpenRouterPreferences() ?? undefined;
   }
@@ -507,8 +501,7 @@ async function chatOpenAI(
     ...(omitTemperature ? {} : { temperature }),
     ...(useCompletionTokens ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens }),
     ...reasoningFields(resolved, protocolIdOf('openai'), resolution.provider.kind, tier, false),
-    ...(providerId === 'openrouter' ? { usage: { include: true } } : {}),
-    ...(openRouterProvider ? { provider: openRouterProvider } : {}),
+    ...openRouterBodyFields(kind, openRouterProvider),
   };
   const requestBody = JSON.stringify(body);
 
@@ -517,7 +510,7 @@ async function chatOpenAI(
     // route through /api/chat so num_ctx + keep_alive apply and the real context
     // window is used. OFF by default → falls through to the /v1 shim below
     // unchanged. Plain chat sends no tools, so the native call is simple here.
-    if (providerId === 'ollama' && config.get('ollamaNativeApi') === true) {
+    if (kind === 'ollama' && config.get('ollamaNativeApi') === true) {
       const { streamOllamaNativeChat, getOllamaContextLength } = await import('./ollamaNative.js');
       // The address of the snapshot, without its /v1 — not a second read of the setting.
       const ollamaUrl = ollamaNativeBase(target);
@@ -545,7 +538,7 @@ async function chatOpenAI(
     }
 
     // Use node:http for Ollama — bypasses undici connection pooling (AggregateError in Node v24)
-    if (providerId === 'ollama') {
+    if (kind === 'ollama') {
       const nodeStream = await httpRequest(`${baseUrl}/chat/completions`, {
         method: 'POST', headers, body: requestBody, timeout,
       });
@@ -559,8 +552,8 @@ async function chatOpenAI(
           nodeStream.on('error', reject);
         });
         const parsed = JSON.parse(text) as OpenAIResponse;
-        const usage = extractOpenAIUsage(parsed, providerId);
-        if (usage) recordTokenUsage(usage, model, providerId, openRouterReportedCost(providerId, parsed));
+        const usage = completionWithGap(kind, extractOpenAIUsage(parsed));
+        if (usage) recordTokenUsage(usage, model, providerId, reportedCostFor(kind, parsed));
         return stripThinkTags(parsed.choices[0]?.message?.content || '');
       }
     }
@@ -598,10 +591,10 @@ async function chatOpenAI(
       return handleOpenAIStream(response.body, onChunk!, providerId, model);
     } else {
       const data = await response.json() as OpenAIResponse;
-      // The provider id matters here: Google's compat usage leaves thinking
-      // out of completion_tokens (see extractOpenAIUsage).
-      const usage = extractOpenAIUsage(data, providerId);
-      if (usage) recordTokenUsage(usage, model, providerId, openRouterReportedCost(providerId, data));
+      // The kind of the provider matters here: Google's compat usage leaves thinking
+      // out of completion_tokens (see completionWithGap in utils/kindRules.ts).
+      const usage = completionWithGap(kind, extractOpenAIUsage(data));
+      if (usage) recordTokenUsage(usage, model, providerId, reportedCostFor(kind, data));
       const content = data.choices[0]?.message?.content || '';
       return stripThinkTags(content);
     }
@@ -656,12 +649,13 @@ async function handleNodeStream(
 ): Promise<string> {
   const chunks: string[] = [];
   let buffer = '';
+  const kind = providerKind(provider);
   // Last usage seen, recorded once: see handleOpenAIStream.
   let finalUsage: {
     usage: NonNullable<ReturnType<typeof extractOpenAIUsage>>;
     model: string;
     provider: string;
-    cost: ReturnType<typeof openRouterReportedCost>;
+    cost: number | undefined;
   } | null = null;
   const recordFinalUsage = (): void => {
     if (!finalUsage) return;
@@ -685,8 +679,8 @@ async function handleNodeStream(
           const content = parsed.choices?.[0]?.delta?.content;
           if (content) { chunks.push(content); onChunk(content); }
           if (parsed.usage) {
-            const usage = extractOpenAIUsage(parsed, provider);
-            if (usage) finalUsage = { usage, model: parsed.model || model, provider, cost: openRouterReportedCost(provider, parsed) };
+            const usage = completionWithGap(kind, extractOpenAIUsage(parsed));
+            if (usage) finalUsage = { usage, model: parsed.model || model, provider, cost: reportedCostFor(kind, parsed) };
           }
         } catch { /* ignore parse errors */ }
       }
@@ -709,6 +703,7 @@ async function handleOpenAIStream(
   const decoder = new TextDecoder();
   const chunks: string[] = [];
   let buffer = '';
+  const kind = providerKind(providerId);
   // The reply's usage, taken from the LAST chunk that carries one and recorded
   // once. OpenAI sends it on the final chunk only, but Google's compat stream
   // puts it on more than one (the owner's run of 2026-10-14: both chunks of a
@@ -718,7 +713,7 @@ async function handleOpenAIStream(
     usage: NonNullable<ReturnType<typeof extractOpenAIUsage>>;
     model: string;
     provider: string;
-    cost: ReturnType<typeof openRouterReportedCost>;
+    cost: number | undefined;
   } | null = null;
   const recordFinalUsage = (): void => {
     if (!finalUsage) return;
@@ -752,9 +747,9 @@ async function handleOpenAIStream(
             // keep the latest one and record it after the stream.
             if (parsed.usage) {
               const provider = providerId;
-              const usage = extractOpenAIUsage(parsed, provider);
+              const usage = completionWithGap(kind, extractOpenAIUsage(parsed));
               const m = parsed.model || modelOverride || 'unknown';
-              if (usage) finalUsage = { usage, model: m, provider, cost: openRouterReportedCost(provider, parsed) };
+              if (usage) finalUsage = { usage, model: m, provider, cost: reportedCostFor(kind, parsed) };
             }
           } catch {
             // Ignore parse errors
@@ -776,6 +771,9 @@ async function handleOpenAIStream(
   return stripThinkTags(chunks.join(''));
 }
 
+/** The user turn put in front of a history that starts with the assistant (see chatAnthropic). Pinned by api/index.test.ts and, written out, by usageAllowlist.ts. */
+export const LEADING_USER_TURN = '(continuing an earlier conversation)';
+
 async function chatAnthropic(
   target: RequestTarget,
   message: string,
@@ -789,16 +787,21 @@ async function chatAnthropic(
   // From the snapshot taken when chat() began (see chatOpenAI).
   const { providerId, baseUrl, apiKey } = target;
   
-  // Use native system parameter for Anthropic, fake turns for other providers
-  const useNativeSystem = providerId === 'anthropic';
-  const messages = useNativeSystem
-    ? [...history, { role: 'user' as const, content: message }]
-    : [
-        { role: 'user' as const, content: systemPrompt },
-        { role: 'assistant' as const, content: 'Understood.' },
-        ...history,
-        { role: 'user' as const, content: message },
-      ];
+  // The system prompt goes in the top-level `system` field of every Anthropic-protocol request, with a cache marker (SCHEMA 21 #6; 3.x did that for the
+  // provider `anthropic` only and gave the others two made-up turns, "user: <prompt>" and "assistant: Understood."). The Messages API takes only `user`
+  // and `assistant` in `messages`, so a `system` message of the history (the session-title and the earlier-summary calls pass one) is not a turn: it
+  // moves to the `system` field as a further text block after the cached one, in the order it appeared (step 3.3f K6b); the other messages keep their order.
+  // A system message without text (nothing, blanks, or a content that is not a string: a hand-edited session file) adds no block: the API refuses an empty one.
+  const systemMessages = history.filter((m) => m.role === 'system' && typeof m.content === 'string' && m.content.trim() !== '');
+  const messages: { role: 'user' | 'assistant'; content: string }[] = [
+    ...history.filter((m): m is Message & { role: 'user' | 'assistant' } => m.role !== 'system'),
+    { role: 'user' as const, content: message },
+  ];
+  // The conversation has to START with a `user` turn on this wire. The made-up first turn of 3.3e (the five providers of #6) always guaranteed it; without it a
+  // history that starts with the assistant (the tail of `/compact` with an odd number of kept messages, or an MCP sampling request that opens with an
+  // assistant turn) would go out as it is (step 3.3f review C-1). A short neutral user turn goes first then, for all six providers, so nothing in the
+  // history is dropped and nothing depends on the name of the provider.
+  if (messages[0].role === 'assistant') messages.unshift({ role: 'user', content: LEADING_USER_TURN });
 
   const stream = Boolean(onChunk);
   const resolution = resolveFor(providerId, model);
@@ -813,7 +816,7 @@ async function chatAnthropic(
 
   // The snapshot's headers: x-api-key (or the bearer of an entry that says so) and anthropic-version (see chatOpenAI). Refused here, before
   // the request timer and the abort listener exist (3.3e review A-2).
-  refuseUnsendableKey(apiKey);
+  refuseUnsendableKey(apiKey, target.auth);
   const headers = requestHeaders(target);
 
   // Create abort controller with timeout flag to distinguish from user cancel
@@ -836,9 +839,10 @@ async function chatAnthropic(
     // cacheable prompt (it varies by model: 512 tokens on Sonnet 5.5, 1,024
     // on Sonnet 5 — Anthropic's Sonnet 5.5 migration guide) Anthropic
     // silently skips caching — no error.
-    const cachedSystem = useNativeSystem
-      ? { system: [{ type: 'text' as const, text: systemPrompt, cache_control: { type: 'ephemeral' as const } }] }
-      : {};
+    const system = [
+      { type: 'text' as const, text: systemPrompt, cache_control: { type: 'ephemeral' as const } },
+      ...systemMessages.map((m) => ({ type: 'text' as const, text: m.content })),
+    ];
     const omitTemperature = !resolved.supports.temperature || learnedOmissions(providerId, baseUrl, model).has('temperature');
     const body: Record<string, unknown> = {
       model,
@@ -849,7 +853,7 @@ async function chatAnthropic(
       ...(omitTemperature ? {} : { temperature }),
       ...reasoningFields(resolved, protocolIdOf('anthropic'), resolution.provider.kind, tier, false),
       stream,
-      ...cachedSystem,
+      system,
     };
     let response = await fetch(`${baseUrl}/v1/messages`, {
       method: 'POST',
@@ -1023,9 +1027,9 @@ export async function validateApiKey(apiKey: string, providerId?: string): Promi
     return { valid: false, error: `No endpoint configured for ${provider}` };
   }
 
-  // Build headers: the key the caller wants checked, refused early if it cannot be sent
-  refuseUnsendableKey(apiKey);
+  // Build headers: the key the caller wants checked, refused early if it cannot be sent AND the entry would send it (not for `auth: none`, K8)
   const signed = requestHeadersFor(provider, protocol, apiKey);
+  refuseUnsendableKey(apiKey, signed.auth);
   if (keyRequired(signed.auth) && apiKey === '') {
     return { valid: false, error: 'API key not configured' };
   }

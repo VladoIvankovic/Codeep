@@ -114,6 +114,7 @@ import { createSecureStorage } from './keychain';
 import { callSessionTool, callSessionVirtualTool } from './mcpRegistry';
 import { readAuditRuns } from './auditLog';
 import type { VerifyResult } from './verify';
+import { injectProviders, resetProviderSource } from './__fixtures__/kindProviders';
 
 const say = (content: string): ChatResponse => ({ content, toolCalls: [], usedNativeTools: true });
 const use = (...toolCalls: Array<[string, Record<string, unknown>]>): ChatResponse => ({
@@ -1649,5 +1650,40 @@ describe('an "always allow" answer', () => {
 
     // Within a run the second `echo` is refused without asking; the next run asks again.
     expect(asked).toEqual(['echo', 'echo']);
+  });
+});
+
+describe('the small-model warning of an Ollama run follows the KIND of the provider (step 3.3f K5)', () => {
+  const warningsFor = async (providerId: string, model: string): Promise<string[]> => {
+    const chunks: string[] = [];
+    setScript(() => say('Here is my answer.'));
+    await runAgent('x', ctx(), { autoVerify: false, maxIterations: 4, onChunk: (c) => chunks.push(c), modelOverride: { providerId, model, protocol: 'openai' } });
+    return chunks.filter((c) => c.includes('Model too small'));
+  };
+  afterEach(() => resetProviderSource());
+
+  it('warns for a provider of kind ollama under another id, with the text of 3.14.0 and the model and size in it', async () => {
+    injectProviders([{ id: 'my-local', from: 'ollama' }]);
+    const warned = await warningsFor('my-local', 'llama3.2:3b');
+    expect(warned.length).toBeGreaterThan(0);
+    expect(warned[0]).toBe('\n\n⚠️ **Model too small for agent mode** — `llama3.2:3b` (3B) does not reliably support tool calling. Use a 7B+ model (e.g. `qwen2.5-coder:7b`) or set Agent Mode to Manual/Off in `/settings`.\n');
+  });
+
+  it('warns the same number of times as the built-in ollama does (the count is part of the behaviour)', async () => {
+    injectProviders([{ id: 'my-local', from: 'ollama' }]);
+    expect((await warningsFor('my-local', 'phi:0.5b')).length).toBe((await warningsFor('ollama', 'phi:0.5b')).length);
+    expect((await warningsFor('ollama', 'phi:0.5b')).length).toBeGreaterThan(0);
+  });
+
+  it('does not warn for a generic provider called ollama, nor for the built-in providers that are not of that kind', async () => {
+    injectProviders([{ id: 'ollama', from: 'ollama', kind: 'generic' }, { id: 'openai', from: 'openai' }]);
+    expect(await warningsFor('ollama', 'llama3.2:3b')).toEqual([]);
+    expect(await warningsFor('openai', 'llama3.2:3b')).toEqual([]);
+  });
+
+  it('does not warn at 7B and above or when the name carries no size (unchanged)', async () => {
+    injectProviders([{ id: 'my-local', from: 'ollama' }]);
+    for (const model of ['qwen3:14b', 'qwen2.5-coder:7b', 'mistral', 'x:7b', 'llama3']) expect(await warningsFor('my-local', model), model).toEqual([]);
+    expect((await warningsFor('my-local', 'x:6.99b')).length).toBeGreaterThan(0);
   });
 });

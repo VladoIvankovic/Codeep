@@ -396,9 +396,13 @@ describe('SCHEMA 21 divergences without a cell of their own', () => {
 
   // Source-text witnesses (#6 and #8 below) read the 3.x files and go red in step 3.3 BY DESIGN, when the line they witness
   // is replaced. Delete or update each one in 3.3 together with that change; do not "repair" the code to turn them green.
-  it('#6 native system with cache_control on every Anthropic-wire request: 3.x gave it to the provider `anthropic` only', () => {
+  // #6 was updated in step 3.3f; #8 waits for 3.6 (the default temperature).
+  it('#6 native system with cache_control on every Anthropic-wire request: 3.x gave it to the provider `anthropic` only; since step 3.3f chat() sends it to all six', () => {
+    // Updated in step 3.3f (K6): the 3.x line `const useNativeSystem = providerId === 'anthropic'` is gone, `system` is always present and no made-up turns are built.
     const chat = readText('../../api/index.ts');
-    expect(chat).toContain("const useNativeSystem = providerId === 'anthropic';");
+    expect(chat).not.toContain('useNativeSystem');
+    expect(chat).not.toContain("'Understood.'");
+    expect(chat).toContain("cache_control: { type: 'ephemeral' as const }");
     const cat = legacyCatalogueForGolden();
     const withAnthropicWire = Object.entries(cat.providers).filter(([, p]) => p.protocols.anthropic).map(([id]) => id);
     const changed = withAnthropicWire.filter((id) => id !== 'anthropic');

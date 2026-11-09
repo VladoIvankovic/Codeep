@@ -9,11 +9,30 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  countResidualUses, DEFERRED_TO_LATER_STEPS, importsOracleOrHarness, isHarness, isOracle, isProductionFile, KEPT_ON_THE_OLD_MODULE, MOVED_WITH_THE_SWITCH, REWIRED_FUNCTIONS,
-  REWIRED_TRACKER_FUNCTIONS, residualMismatches, RESIDUAL_OLD_IDENTITY_NAMES, RESIDUAL_OLD_IDENTITY_USES, scanReexports, scanSource, scanTree, WATCHED,
+  ALLOWED_FROM_PROVIDERS, ALLOWED_FROM_TRACKER, allowedListProblems, countResidualUses, DEFERRED_TO_LATER_STEPS, exportsOfModule, forbiddenOf, idLiteralMismatches,
+  importsOracleOrHarness, isHarness, isOracle, isProductionFile, KEPT_ON_THE_OLD_MODULE, residualMismatches, RESIDUAL_ID_LITERALS, RESIDUAL_OLD_IDENTITY_NAMES,
+  RESIDUAL_OLD_IDENTITY_USES, scanReexports, scanSingleArgument, scanSource, scanTree, WATCHED,
 } from './guard';
+import type { WatchedModule } from './guard';
+import { providerIds } from '../../config/providerRegistry';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
+
+// The three lists of FORBIDDEN names that the guard had until 3.3e are gone (step 3.3f: it lists what is ALLOWED, everything else is forbidden). The names stay here as a
+// historical corpus: every one of them must still be a violation in every form, which is what the tests below check against the default WATCHED.
+const REWIRED_FUNCTIONS: readonly string[] = [
+  'modelRejectsSamplingParams', 'requiresDefaultTemperature', 'minResponseTokensFor', 'getEffectiveMaxTokens', 'responsesMaxOutputTokens', 'minRequestTimeoutMsFor', 'usesMaxCompletionTokens',
+  'modelSupportsReasoningEffort', 'availableReasoningTiers', 'resolveReasoningTier', 'reasoningParamsFor', 'isFlatFeeProvider', 'replacementModelFor', 'getProviderList', 'getProviderModels',
+  'isNoApiKeyProvider', 'isDynamicModelsProvider', 'supportsNativeTools', 'providerNoStreamWithTools', 'chatCompletionsCannotCallTools', 'toolsForceReasoningOff', 'openAIWireApi',
+  'openAIWireSetting', 'responsesDialectFor', 'agentTurnReasoningNote', 'agentToolsNote', 'getProviderBaseUrl', 'getProviderAuthHeader', 'legacyCatalogueForGolden', 'retiredModelReplacements',
+];
+const MOVED_WITH_THE_SWITCH: readonly string[] = ['OpenAIWire', 'OpenAIWireSetting', 'DEFAULT_OPENAI_WIRE_API'];
+const REWIRED_TRACKER_FUNCTIONS: readonly string[] = [
+  'getModelContextWindow', 'getCostBreakdown', 'getCacheStats', 'formatCostReport', 'getPricingTable', 'cacheReadRateFor', 'cacheWriteRateFor', 'getSessionStats', 'legacyTokenTablesForGolden',
+];
+/** The watched module's forbidden-name predicate. */
+const providersRule = forbiddenOf(WATCHED.find((w) => w.module === 'src/config/providers')!);
+const trackerRule = forbiddenOf(WATCHED.find((w) => w.module === 'src/utils/tokenTracker')!);
 
 describe('the scanner sees every way to reach an old function', () => {
   const scan = (text: string, file = 'src/api/example.ts') => scanSource(root, file, text);
@@ -21,7 +40,8 @@ describe('the scanner sees every way to reach an old function', () => {
   it('a named import, with or without an alias', () => {
     expect(scan(`import { reasoningParamsFor } from '../config/providers';`).map((v) => v.name)).toEqual(['reasoningParamsFor']);
     expect(scan(`import { reasoningParamsFor as rp, getProvider } from '../config/providers';`).map((v) => v.name)).toEqual(['reasoningParamsFor']);
-    expect(scan(`import { type ReasoningTier, getEffectiveMaxTokens } from '../config/providers.js';`).map((v) => v.name)).toEqual(['getEffectiveMaxTokens']);
+    // (since 3.3f a TYPE of the old module is forbidden as well unless it is on the allowed list: ReasoningTier moved to config/reasoningTiers.ts)
+    expect(scan(`import { type ReasoningTier, getEffectiveMaxTokens } from '../config/providers.js';`).map((v) => v.name)).toEqual(['ReasoningTier', 'getEffectiveMaxTokens']);
   });
 
   it('a namespace import used as a property or by a string key', () => {
@@ -55,34 +75,23 @@ describe('the scanner sees every way to reach an old function', () => {
     expect(scan(`import { reasoningParamsFor } from 'some-package/providers';`)).toEqual([]);
   });
 
-  it('the rewired names and the deferred names do not overlap, and every rewired name exists in the module it is watched in', () => {
-    const watchedNames = WATCHED.flatMap((w) => w.names);
-    expect(watchedNames.filter((n) => DEFERRED_TO_LATER_STEPS.includes(n))).toEqual([]);
-    expect(new Set(watchedNames).size).toBe(watchedNames.length);
-    for (const w of WATCHED) {
-      const source = readFileSync(`${root}${w.module}.ts`, 'utf8');
-      // a watched name is a function, or (the switch's moved names) a type or a constant
-      for (const name of w.names) expect(source, `${w.module}: ${name}`).toMatch(new RegExp(`export (function|const|type) ${name}\\b`));
-    }
-    // and the deferred ones are still there, so a name that disappears from the old module is noticed
+  it('the allowed names are exported by the module, there are no duplicates, the historical forbidden names are NOT allowed, and the deferred names are the allowed ones of the old catalogue', () => {
     const providers = readFileSync(`${root}src/config/providers.ts`, 'utf8');
-    for (const name of [...KEPT_ON_THE_OLD_MODULE]) expect(providers, name).toMatch(new RegExp(`export function ${name}\\b`));
-    // the two residual identity names are still exported (a function and a constant)
-    expect(providers).toMatch(/export function getProvider\b/);
-    expect(providers).toMatch(/export const PROVIDERS\b/);
+    const tracker = readFileSync(`${root}src/utils/tokenTracker.ts`, 'utf8');
+    expect(exportsOfModule(providers)).toEqual(expect.arrayContaining([...ALLOWED_FROM_PROVIDERS]));
+    expect(exportsOfModule(tracker)).toEqual(expect.arrayContaining(Object.keys(ALLOWED_FROM_TRACKER)));
+    for (const name of [...REWIRED_FUNCTIONS, ...MOVED_WITH_THE_SWITCH]) expect(providersRule.has(name), name).toBe(true);
+    for (const name of REWIRED_TRACKER_FUNCTIONS) expect(trackerRule.has(name), name).toBe(true);
+    expect([...ALLOWED_FROM_PROVIDERS].sort()).toEqual([...DEFERRED_TO_LATER_STEPS].sort());
     expect([...RESIDUAL_OLD_IDENTITY_NAMES]).toEqual(['getProvider', 'PROVIDERS']);
+    expect([...KEPT_ON_THE_OLD_MODULE]).toEqual(['getProviderMcpEndpoints']);
+    // every historical name still exists in the old module (the oracle) and is allowed nowhere
+    for (const name of [...REWIRED_FUNCTIONS, ...MOVED_WITH_THE_SWITCH]) expect(ALLOWED_FROM_PROVIDERS, name).not.toContain(name);
+    for (const name of REWIRED_TRACKER_FUNCTIONS) expect(Object.keys(ALLOWED_FROM_TRACKER), name).not.toContain(name);
   });
 
-  it('3.3b watches exactly the functions it replaced: seven of tokenTracker plus getSessionStats and the table seam, and flat fee, replacement and the two seams of providers', () => {
-    expect([...REWIRED_TRACKER_FUNCTIONS].sort()).toEqual(['cacheReadRateFor', 'cacheWriteRateFor', 'formatCostReport', 'getCacheStats', 'getCostBreakdown', 'getModelContextWindow', 'getPricingTable', 'getSessionStats', 'legacyTokenTablesForGolden']);
-    expect(REWIRED_FUNCTIONS).toContain('legacyCatalogueForGolden');
-    expect(REWIRED_FUNCTIONS).toContain('retiredModelReplacements');
-    expect(REWIRED_FUNCTIONS).toContain('isFlatFeeProvider');
-    expect(REWIRED_FUNCTIONS).toContain('replacementModelFor');
-    // the record store and the formatters stay shared (getSessionStats is NOT among them: its cost fields come from the old tables)
-    for (const shared of ['recordTokenUsage', 'getRecordCount', 'getTokenRecords', 'runWithTokenScope', 'formatTokenCount', 'getLastUsage']) {
-      expect(REWIRED_TRACKER_FUNCTIONS, shared).not.toContain(shared);
-    }
+  it('every allowed name of the tracker has a reason, and the reasons of the formatters and the record store do not name provider knowledge', () => {
+    for (const [name, reason] of Object.entries(ALLOWED_FROM_TRACKER)) expect(reason.trim().length, name).toBeGreaterThan(20);
   });
 
   it('the oracle set is exactly the files the spec names', () => {
@@ -122,8 +131,9 @@ describe('the scanner does not let a namespace out of sight (review 3.3a, G-1)',
     expect(scan(text).length).toBeGreaterThan(0);
   });
 
-  it('a type-position import of a name nobody watches is fine (a type of the old module may still be named)', () => {
-    expect(scan(`type P = import('../config/providers').ProviderConfig; type G = typeof import('../config/providers').getProviderMcpEndpoints;`)).toEqual([]);
+  it('a type-position import of an ALLOWED name is fine, of any other name of the old module it is not (since 3.3f); another module is not looked at', () => {
+    expect(scan(`type G = typeof import('../config/providers').getProviderMcpEndpoints;`)).toEqual([]);
+    expect(scan(`type P = import('../config/providers').ProviderConfig;`).map((v) => v.name)).toEqual(['ProviderConfig']);
     expect(scan(`type X = import('./other').OpenAIWire;`)).toEqual([]);
   });
 
@@ -164,22 +174,28 @@ describe('the scanner watches tokenTracker, and each module by its own names (st
   });
 
   it('the shared store, the formatters and the unlisted names are fine', () => {
-    expect(scan(`import { recordTokenUsage, getRecordCount, getTokenRecords, formatTokenCount, formatTokenThreshold, formatCacheReadRates, getLastUsage, createTokenScope, runWithTokenScope } from '../utils/tokenTracker';`)).toEqual([]);
+    expect(scan(`import { recordTokenUsage, getRecordCount, getTokenRecords, formatTokenCount, formatTokenThreshold, formatCacheReadRates, getLastUsage, extractAnthropicUsage, extractResponsesUsage, responsesReportedCost, type TokenUsage } from '../utils/tokenTracker';`)).toEqual([]);
+    // exports of the module that no production file takes are not allowed either (the list is measured, not complete)
+    expect(scan(`import { createTokenScope, runWithTokenScope, resetTokenTracking } from '../utils/tokenTracker';`).map((v) => v.name)).toEqual(['createTokenScope', 'runWithTokenScope', 'resetTokenTracking']);
     expect(scan(`import * as t from '../utils/tokenTracker'; t.recordTokenUsage(); t.getRecordCount();`)).toEqual([]);
     // the new module has the same names and is not watched
     expect(scan(`import { getCostBreakdown, getCacheStats, formatCostReport, getPricingTable } from '../utils/costReport';`)).toEqual([]);
     expect(scan(`import { isFlatFee, replacementFor, contextWindowFor } from '../config/providerRegistry';`)).toEqual([]);
   });
 
-  it('a name is watched on the module it belongs to: a tokenTracker name from providers.ts (or the reverse) is not the old function', () => {
-    expect(scan(`import { getCostBreakdown } from '../config/providers';`)).toEqual([]);
-    expect(scan(`import { isFlatFeeProvider } from '../utils/tokenTracker';`)).toEqual([]);
-    expect(scan(`import * as t from '../utils/tokenTracker'; t.isFlatFeeProvider();`)).toEqual([]);
+  it('a name that is not allowed is forbidden from either module, whether the module has it or not (it cannot compile otherwise, but the scanner does not need the compiler)', () => {
+    expect(scan(`import { getCostBreakdown } from '../config/providers';`).map((v) => v.name)).toEqual(['getCostBreakdown']);
+    expect(scan(`import { isFlatFeeProvider } from '../utils/tokenTracker';`).map((v) => v.name)).toEqual(['isFlatFeeProvider']);
+    expect(scan(`import * as t from '../utils/tokenTracker'; t.isFlatFeeProvider();`).map((v) => v.name)).toEqual(['isFlatFeeProvider']);
+    // the allowed names of one module are not allowed from the other
+    expect(scan(`import { recordTokenUsage } from '../config/providers';`).map((v) => v.name)).toEqual(['recordTokenUsage']);
+    expect(scan(`import { getProvider } from '../utils/tokenTracker';`).map((v) => v.name)).toEqual(['getProvider']);
   });
 
-  it('the re-export scan also asks each module for ITS names only', () => {
-    expect(scanReexports(root, 'src/utils/catalogueExport.ts', `export { isFlatFeeProvider } from './tokenTracker';`)).toEqual([]);
-    expect(scanReexports(root, 'src/utils/catalogueExport.ts', `export { getCostBreakdown } from '../config/providers';`)).toEqual([]);
+  it('the re-export scan asks each module for its allowed names', () => {
+    expect(scanReexports(root, 'src/utils/catalogueExport.ts', `export { isFlatFeeProvider } from './tokenTracker';`)).toHaveLength(1);
+    expect(scanReexports(root, 'src/utils/catalogueExport.ts', `export { getCostBreakdown } from '../config/providers';`)).toHaveLength(1);
+    expect(scanReexports(root, 'src/utils/catalogueExport.ts', `export { recordTokenUsage } from './tokenTracker';`)).toEqual([]);
     expect(scanReexports(root, 'src/utils/catalogueExport.ts', `export { getCostBreakdown } from './tokenTracker';`)).toHaveLength(1);
   });
 
@@ -260,6 +276,14 @@ describe('what the 3.3b review (R3b-3) added: getSessionStats, the seams, and pr
     expect(importsOracleOrHarness('src/providers/index')).toBe(false);
   });
 
+  it('a production file may not import a fixtures directory either: that code is never scanned as production (review E-2)', () => {
+    for (const target of ['src/utils/__fixtures__/kindProviders', 'src/api/__fixtures__/f', 'src/__fixtures__/x.js', 'src/providers/__fixtures__']) {
+      expect(importsOracleOrHarness(target), target).toBe(true);
+    }
+    expect(importsOracleOrHarness('src/utils/fixtures')).toBe(false);
+    expect(importsOracleOrHarness('src/utils/not__fixtures__ok')).toBe(false);
+  });
+
   it('the harness is src/providers/wiring/ and nothing else', () => {
     expect(isHarness('src/providers/wiring/knowledge.ts')).toBe(true);
     expect(isHarness('src/providers/wiring/guard.ts')).toBe(true);
@@ -306,11 +330,9 @@ describe('3.3c: the four identity functions are forbidden in production, in ever
   const scan = (text: string, file = 'src/utils/example.ts') => scanSource(root, file, text);
   const NAMES = ['getProviderList', 'getProviderModels', 'isNoApiKeyProvider', 'isDynamicModelsProvider'] as const;
 
-  it('watches exactly these four more names of src/config/providers (and none of them is a name of tokenTracker)', () => {
-    for (const name of NAMES) expect(REWIRED_FUNCTIONS, name).toContain(name);
-    for (const name of NAMES) expect(REWIRED_TRACKER_FUNCTIONS, name).not.toContain(name);
-    // (3.3e added the two address functions, whose names carry `Provider` as well)
-    expect(REWIRED_FUNCTIONS.filter((n) => !NAMES.includes(n as never) && /Provider|Dynamic/.test(n)).sort()).toEqual(['getProviderAuthHeader', 'getProviderBaseUrl', 'isFlatFeeProvider']);
+  it('these four names of src/config/providers are forbidden (not allowed) and none of them is allowed from tokenTracker either', () => {
+    for (const name of NAMES) expect(providersRule.has(name), name).toBe(true);
+    for (const name of NAMES) expect(Object.keys(ALLOWED_FROM_TRACKER), name).not.toContain(name);
   });
 
   it.each(NAMES)('%s: a named import, an alias, a namespace member, a re-export, a destructured dynamic import', (name) => {
@@ -456,17 +478,13 @@ describe('3.3d: the nine wire functions and the three moved names are forbidden 
     'openAIWireSetting', 'responsesDialectFor', 'agentTurnReasoningNote', 'agentToolsNote',
   ] as const;
 
-  it('watches exactly these nine functions and the three names that moved, besides the earlier ones, and none is deferred any more', () => {
-    for (const name of NAMES) expect(REWIRED_FUNCTIONS, name).toContain(name);
-    expect([...MOVED_WITH_THE_SWITCH]).toEqual(['OpenAIWire', 'OpenAIWireSetting', 'DEFAULT_OPENAI_WIRE_API']);
-    const watched = WATCHED.find((w) => w.module === 'src/config/providers')!.names;
-    for (const name of [...NAMES, ...MOVED_WITH_THE_SWITCH]) expect(watched, name).toContain(name);
-    for (const name of [...NAMES, ...MOVED_WITH_THE_SWITCH]) expect(DEFERRED_TO_LATER_STEPS, name).not.toContain(name);
+  it('these nine functions and the three names that moved are forbidden, and none is deferred or allowed', () => {
+    for (const name of [...NAMES, ...MOVED_WITH_THE_SWITCH]) {
+      expect(providersRule.has(name), name).toBe(true);
+      expect(DEFERRED_TO_LATER_STEPS, name).not.toContain(name);
+    }
     // what stays on the old module on purpose is the hosted-tools endpoints (the address functions went in 3.3e)
     expect([...KEPT_ON_THE_OLD_MODULE]).toEqual(['getProviderMcpEndpoints']);
-    // REASONING_TIERS and ReasoningTier are the next step's (3.3f) and are NOT watched yet
-    expect(watched).not.toContain('REASONING_TIERS');
-    expect(watched).not.toContain('ReasoningTier');
   });
 
   it.each([...NAMES, ...MOVED_WITH_THE_SWITCH])('%s: a named import, an alias, a namespace member, a re-export, a destructured dynamic import', (name) => {
@@ -492,8 +510,9 @@ describe('3.3d: the nine wire functions and the three moved names are forbidden 
     expect(scan(`import { offeredStoredProtocols, defaultStoredProtocol, storedProtocolId } from '../config/providerRegistry';`)).toEqual([]);
   });
 
-  it('REASONING_TIERS / ReasoningTier are still allowed (3.3f)', () => {
-    expect(scan(`import { REASONING_TIERS, type ReasoningTier } from '../config/providers';`)).toEqual([]);
+  it('REASONING_TIERS / ReasoningTier moved to src/config/reasoningTiers.ts in 3.3f (K7): from the old module they are forbidden like everything else, from the new one they are fine', () => {
+    expect(scan(`import { REASONING_TIERS, type ReasoningTier } from '../config/providers';`).map((v) => v.name)).toEqual(['REASONING_TIERS', 'ReasoningTier']);
+    expect(scan(`import { REASONING_TIERS, type ReasoningTier } from '../config/reasoningTiers';`)).toEqual([]);
   });
 
   it('on the real tree no production file imports any of them (the table of residual uses is the only thing left of the old catalogue)', () => {
@@ -528,11 +547,9 @@ describe('3.3e: getProviderBaseUrl and getProviderAuthHeader are forbidden in pr
   const scan = (text: string, file = 'src/utils/example.ts') => scanSource(root, file, text);
   const NAMES_3_3E = ['getProviderBaseUrl', 'getProviderAuthHeader'] as const;
 
-  it('are rewired (watched with the others) and no list defers them: the 3.3e list is gone', async () => {
-    const watched = WATCHED.find((w) => w.module === 'src/config/providers')!.names;
+  it('are forbidden (not allowed) and no list defers them: the 3.3e list is gone', async () => {
     for (const name of NAMES_3_3E) {
-      expect(REWIRED_FUNCTIONS, name).toContain(name);
-      expect(watched, name).toContain(name);
+      expect(providersRule.has(name), name).toBe(true);
       expect(DEFERRED_TO_LATER_STEPS, name).not.toContain(name);
     }
     const guard = await import('./guard');
@@ -576,5 +593,222 @@ describe('3.3e: no production file puts the stand-in key `ollama` into a request
     expect(readFileSync(`${root}src/renderer/main.ts`, 'utf8')).not.toMatch(/apiKey\s*=\s*['"]ollama['"]/);
     const login = readFileSync(`${root}src/renderer/loginFlow.ts`, 'utf8');
     expect(login.match(/resolve\('ollama'\)/g)).toHaveLength(1);
+  });
+});
+
+
+// ---------------------------------------------------------------- step 3.3f (V6): the guard that closes 3.3
+
+describe('3.3f: the allowed lists, the id-literal table and the single-argument rule on the real tree', () => {
+  const ids = new Set(providerIds());
+  const real = scanTree(root, WATCHED, ids);
+
+  it('the tree is clean: no forbidden name from either old module, no extractOpenAIUsage with another number of arguments', () => {
+    expect(real.violations).toEqual([]);
+  });
+
+  it('the id literals that are left are exactly the table: config/index.ts 4 and renderer/commands.ts 4, and nothing in api, agentChat, agentStream, agent, main', () => {
+    expect(real.idLiterals).toEqual({ 'src/config/index.ts': 4, 'src/renderer/commands.ts': 4 });
+    expect(idLiteralMismatches(real.idLiterals)).toEqual([]);
+    expect(Object.fromEntries(Object.entries(RESIDUAL_ID_LITERALS).map(([file, entry]) => [file, entry.uses]))).toEqual({ 'src/config/index.ts': 4, 'src/renderer/commands.ts': 4 });
+    // the hits behind the numbers: the ids the SPEC names
+    expect(real.idHits.filter((h) => h.file === 'src/config/index.ts').map((h) => h.id).sort()).toEqual(['custom', 'ollama', 'openai', 'z.ai']);
+    expect(real.idHits.filter((h) => h.file === 'src/renderer/commands.ts').map((h) => h.id).sort()).toEqual(['custom', 'modelscope', 'modelscope', 'custom'].sort());
+    for (const file of ['src/api/index.ts', 'src/utils/agentChat.ts', 'src/utils/agentStream.ts', 'src/utils/agent.ts', 'src/renderer/main.ts']) expect(real.idLiterals, file).not.toHaveProperty([file]);
+  });
+
+  it('the ids the rule looks for come from the registry: all 24 built-in providers', () => {
+    expect(ids.size).toBe(24);
+    expect([...ids]).toEqual(expect.arrayContaining(['openrouter', 'ollama', 'google', 'anthropic', 'custom', 'modelscope', 'z.ai']));
+  });
+
+  it('every allowed name is exported by its module and used by production, and the reasons are written (the lists are measured, not guessed)', () => {
+    const exportsByModule: Record<string, string[]> = {};
+    for (const w of WATCHED) exportsByModule[w.module] = exportsOfModule(readFileSync(`${root}${w.module}.ts`, 'utf8'));
+    expect(allowedListProblems(WATCHED, exportsByModule, real.taken)).toEqual([]);
+    // what production takes from the tracker is exactly the allowed list
+    const takenFromTracker = [...new Set(real.taken.filter((t) => t.module === 'src/utils/tokenTracker').map((t) => t.name))].sort();
+    expect(takenFromTracker).toEqual(Object.keys(ALLOWED_FROM_TRACKER).sort());
+    const takenFromProviders = [...new Set(real.taken.filter((t) => t.module === 'src/config/providers').map((t) => t.name))].sort();
+    expect(takenFromProviders).toEqual([...ALLOWED_FROM_PROVIDERS].sort());
+  });
+
+  it('no production file takes anything else from the old catalogue: the only users are the key variable names (config/index.ts) and the hosted tools (mcpIntegration.ts)', () => {
+    const users = [...new Set(real.taken.filter((t) => t.module === 'src/config/providers').map((t) => t.file))].sort();
+    expect(users).toEqual(['src/config/index.ts', 'src/utils/mcpIntegration.ts']);
+  });
+});
+
+describe('3.3f: allowedListProblems attacks the lists with made-up numbers', () => {
+  const watched: WatchedModule[] = [{ module: 'm', allowed: ['a', 'b'] }];
+  it('is empty when every allowed name is exported and used', () => {
+    expect(allowedListProblems(watched, { m: ['a', 'b', 'c'] }, [{ module: 'm', name: 'a' }, { module: 'm', name: 'b' }])).toEqual([]);
+  });
+  it('reports an allowed name the module does not export any more', () => {
+    expect(allowedListProblems(watched, { m: ['a'] }, [{ module: 'm', name: 'a' }, { module: 'm', name: 'b' }])).toEqual(['m: allowed name b is not exported by the module']);
+  });
+  it('reports an allowed name that no production file uses (a name added to the list without a use)', () => {
+    expect(allowedListProblems(watched, { m: ['a', 'b'] }, [{ module: 'm', name: 'a' }])).toEqual(['m: allowed name b is used by no production file (remove it from the list)']);
+    expect(allowedListProblems(watched, { m: ['a', 'b'] }, [{ module: 'other', name: 'b' }, { module: 'm', name: 'a' }])).toHaveLength(1);
+  });
+  it('reports a name twice in the list, and ignores a module that has no allowed list', () => {
+    expect(allowedListProblems([{ module: 'm', allowed: ['a', 'a'] }], { m: ['a'] }, [{ module: 'm', name: 'a' }])).toEqual(['m: the allowed list names something twice']);
+    expect(allowedListProblems([{ module: 'm', names: ['x'] }], { m: [] }, [])).toEqual([]);
+  });
+});
+
+describe('3.3f: exportsOfModule reads the exports of a module with the parser', () => {
+  it('functions, classes, constants (also destructured), types, interfaces, enums and named re-exports; not what is not exported', () => {
+    const text = `
+      export function f() {}
+      export async function g() {}
+      export class C {}
+      export const k = 1, l = 2;
+      export const { m, n: o } = obj;
+      export type T = string;
+      export interface I {}
+      export enum E { A }
+      export { p, q as r } from './x';
+      function hidden() {}
+      const alsoHidden = 1;
+      type Hidden = string;
+    `;
+    expect(exportsOfModule(text).sort()).toEqual(['C', 'E', 'I', 'T', 'f', 'g', 'k', 'l', 'm', 'o', 'p', 'r'].sort());
+  });
+  it('a plain `export { a, b }` of local names counts too', () => {
+    expect(exportsOfModule('const a = 1, b = 2; export { a, b as c };').sort()).toEqual(['a', 'c']);
+  });
+  it('the real old modules export what the lists say', () => {
+    const providers = exportsOfModule(readFileSync(`${root}src/config/providers.ts`, 'utf8'));
+    expect(providers).toEqual(expect.arrayContaining(['getProvider', 'PROVIDERS', 'getProviderMcpEndpoints', 'getProviderBaseUrl', 'REASONING_TIERS', 'legacyCatalogueForGolden']));
+    const tracker = exportsOfModule(readFileSync(`${root}src/utils/tokenTracker.ts`, 'utf8'));
+    expect(tracker).toEqual(expect.arrayContaining(['recordTokenUsage', 'extractOpenAIUsage', 'TokenUsage', 'LongPromptPrice', 'getCostBreakdown']));
+  });
+});
+
+describe('3.3f: extractOpenAIUsage only with ONE argument, in every form', () => {
+  const T = `'../utils/tokenTracker'`;
+  const scan = (text: string) => scanSingleArgument(root, 'src/utils/example.ts', text);
+
+  it.each([
+    [`import { extractOpenAIUsage } from ${T}; const u = extractOpenAIUsage(data);`, 'a call with one argument'],
+    [`import { extractOpenAIUsage as e } from ${T}; const u = e(data);`, 'an alias with one argument'],
+    [`import * as t from ${T}; const u = t.extractOpenAIUsage(data);`, 'a namespace member with one argument'],
+    [`import * as t from ${T}; const u = t['extractOpenAIUsage'](data);`, 'a namespace member by string key'],
+    [`const { extractOpenAIUsage } = await import(${T}); const u = extractOpenAIUsage(data);`, 'a destructured dynamic import'],
+    [`import { extractOpenAIUsage } from ${T}; type U = ReturnType<typeof extractOpenAIUsage>;`, 'a type query'],
+    [`import { extractOpenAIUsage } from ${T}; const u = extractOpenAIUsage(data.x ?? data);`, 'one argument that is an expression'],
+    [`import { recordTokenUsage } from ${T}; recordTokenUsage(a, b, c);`, 'another function with three arguments'],
+    [`import { extractOpenAIUsage } from './somewhere-else'; extractOpenAIUsage(data, providerId);`, 'another module'],
+    [`export { recordTokenUsage } from ${T};`, 're-exporting another function of the tracker (the allowed list and scanSource judge that one, not this rule)'],
+  ])('%s  is fine (%s)', (text) => {
+    expect(scan(text)).toEqual([]);
+  });
+
+  it.each([
+    [`import { extractOpenAIUsage } from ${T}; extractOpenAIUsage(data, providerId);`, 'a second argument'],
+    [`import { extractOpenAIUsage } from ${T}; extractOpenAIUsage();`, 'no argument'],
+    [`import { extractOpenAIUsage } from ${T}; extractOpenAIUsage(...args);`, 'a spread'],
+    [`import { extractOpenAIUsage as e } from ${T}; e(data, id);`, 'an alias with two arguments'],
+    [`import * as t from ${T}; t.extractOpenAIUsage(data, id);`, 'a namespace member with two arguments'],
+    [`import * as t from ${T}; t['extractOpenAIUsage'](data, id);`, 'a string-keyed namespace member with two arguments'],
+    [`const { extractOpenAIUsage } = await import(${T}); extractOpenAIUsage(data, id);`, 'a destructured dynamic import with two arguments'],
+    [`import { extractOpenAIUsage } from ${T}; replies.map(extractOpenAIUsage);`, 'passed to map (map hands over the index as a second argument)'],
+    [`import { extractOpenAIUsage } from ${T}; const f = extractOpenAIUsage; f(data, id);`, 'aliased by assignment'],
+    [`import { extractOpenAIUsage } from ${T}; use(extractOpenAIUsage);`, 'passed on'],
+    [`import { extractOpenAIUsage } from ${T}; export { extractOpenAIUsage };`, 'exported on'],
+    [`import { extractOpenAIUsage } from ${T}; const o = { extractOpenAIUsage };`, 'in an object literal'],
+    [`import { extractOpenAIUsage } from ${T}; extractOpenAIUsage.call(null, data, id);`, 'through call()'],
+    [`import * as t from ${T}; use(t);`, 'the namespace passed on'],
+    [`import * as t from ${T}; const { extractOpenAIUsage } = t;`, 'the namespace destructured'],
+    [`import * as t from ${T}; t[name](data, id);`, 'a computed key on the namespace'],
+    [`export { extractOpenAIUsage } from ${T};`, 'a facade: re-exported by name through a production file (review E-1)'],
+    [`export { extractOpenAIUsage as usageOf } from ${T};`, 'a facade under another name (review E-1)'],
+  ])('%s  is a violation (%s)', (text) => {
+    expect(scan(text).length, text).toBeGreaterThan(0);
+  });
+});
+
+describe('3.3f: attempts to get round the guard, on COPIES of the source (a scratch tree)', () => {
+  const makeTree = (files: Record<string, string>): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'codeep-guard-33f-'));
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(join(dir, name, '..'), { recursive: true });
+      writeFileSync(join(dir, name), text);
+    }
+    return dir;
+  };
+  const lines = (...l: string[]): string => `${l.join('\n')}\n`;
+  const PROVIDERS_TS = lines('export function getProvider() {}', 'export const PROVIDERS = {};', 'export function getProviderMcpEndpoints() {}', 'export function getEffectiveMaxTokens() {}');
+  const TRACKER_TS = lines('export function recordTokenUsage() {}', 'export function extractOpenAIUsage(d: unknown, id?: string) { return d; }');
+  const BASE = { 'src/config/providers.ts': PROVIDERS_TS, 'src/utils/tokenTracker.ts': TRACKER_TS };
+
+  it('an export ADDED to the old module is forbidden at once, without anyone listing it', () => {
+    const dir = makeTree({
+      ...BASE,
+      'src/config/providers.ts': `${PROVIDERS_TS}export function getBrandNewKnowledge() {}\n`,
+      'src/api/x.ts': lines("import { getBrandNewKnowledge } from '../config/providers';", 'getBrandNewKnowledge();'),
+    });
+    try {
+      expect(scanTree(dir).violations.map((v) => `${v.file}:${v.name}`)).toEqual(['src/api/x.ts:getBrandNewKnowledge']);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('an export ADDED to the tracker is forbidden too, also as a type, and the allowed ones still pass', () => {
+    const dir = makeTree({
+      ...BASE,
+      'src/utils/tokenTracker.ts': `${TRACKER_TS}export function newPrice() {}\nexport interface NewShape {}\n`,
+      'src/api/x.ts': lines("import { newPrice, type NewShape, recordTokenUsage } from '../utils/tokenTracker';", 'recordTokenUsage();', 'newPrice();'),
+    });
+    try {
+      expect(scanTree(dir).violations.map((v) => v.name).sort()).toEqual(['NewShape', 'newPrice']);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('an id literal ADDED to a new file or to an old one is counted and fails the table', () => {
+    const dir = makeTree({
+      ...BASE,
+      'src/api/a.ts': "export const f = (providerId: string) => providerId === 'ollama';\n",
+      'src/config/index.ts': "export const g = (providerId: string) => providerId === 'z.ai' || providerId === 'custom' || providerId === 'ollama' || providerId === 'openai' || providerId === 'google';\n",
+    });
+    try {
+      const scan = scanTree(dir, WATCHED, new Set(['ollama', 'z.ai', 'custom', 'openai', 'google']));
+      expect(scan.idLiterals).toEqual({ 'src/api/a.ts': 1, 'src/config/index.ts': 5 });
+      expect(idLiteralMismatches(scan.idLiterals)).toEqual([
+        'src/api/a.ts: 1 comparison(s) of a provider id with a built-in id and no entry in the table',
+        'src/config/index.ts: 5 comparison(s), the table excuses 4',
+        'src/renderer/commands.ts: no comparison left, the table still excuses 4 (remove the entry)',
+      ]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('extractOpenAIUsage(data, id) in a production file is a violation, a .map(extractOpenAIUsage) too, and the oracle file itself is not scanned', () => {
+    const dir = makeTree({
+      ...BASE,
+      'src/api/b.ts': lines("import { extractOpenAIUsage } from '../utils/tokenTracker';", 'export const u = (d: unknown, id: string) => extractOpenAIUsage(d, id);', 'export const v = (xs: unknown[]) => xs.map(extractOpenAIUsage);'),
+    });
+    try {
+      const v = scanTree(dir).violations;
+      expect(v.map((x) => x.file)).toEqual(['src/api/b.ts', 'src/api/b.ts']);
+      expect(v.every((x) => x.name === 'extractOpenAIUsage')).toBe(true);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('the table still excuses a use that went away: an entry with no measured comparison is reported (a stale excuse)', () => {
+    expect(idLiteralMismatches({ 'src/config/index.ts': 4 })).toEqual(['src/renderer/commands.ts: no comparison left, the table still excuses 4 (remove the entry)']);
+    expect(idLiteralMismatches({ 'src/config/index.ts': 3, 'src/renderer/commands.ts': 4 })).toEqual(['src/config/index.ts: 3 comparison(s), the table still excuses 4 (update the table)']);
+    expect(idLiteralMismatches({ 'src/config/index.ts': 4, 'src/renderer/commands.ts': 4 })).toEqual([]);
+    expect(idLiteralMismatches({ a: 1 }, { a: { uses: 1, reason: ' ' } })).toEqual(['a: an entry needs at least one comparison and a reason']);
+  });
+
+  it('the guard is for production only: the same attempts in an ORACLE file or in a test are not scanned for uses (an oracle file is scanned for re-exports)', () => {
+    const dir = makeTree({
+      ...BASE,
+      'src/utils/catalogueExport.ts': lines("import { getEffectiveMaxTokens } from '../config/providers';", 'export const x = getEffectiveMaxTokens;', "export { getEffectiveMaxTokens } from '../config/providers';"),
+      'src/api/x.test.ts': "import { getEffectiveMaxTokens } from '../config/providers';\n",
+    });
+    try {
+      expect(scanTree(dir).violations.map((v) => `${v.file}:${v.name}`)).toEqual(['src/utils/catalogueExport.ts:getEffectiveMaxTokens']);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

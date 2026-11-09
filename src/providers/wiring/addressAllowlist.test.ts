@@ -27,9 +27,9 @@ const KEY = '<KEY>';
 const targetCells = (key: string, auth: H): Cells => ({ ret: { providerId: 'p', protocol: 'openai', baseUrl: 'https://x.example.test/v1', key, auth } });
 
 describe('the list', () => {
-  it('has the seven entries of step 3.3e, once each, each with a reason and the providers it must hit', () => {
+  it('has the entries of step 3.3e and the one of 3.3f (8-none-no-refusal), once each, each with a reason and the providers it must hit', () => {
     expect(ALLOWANCES.map((a) => a.id)).toEqual([
-      '4-no-stand-in-key', '5-zai-anthropic-bearer', '6-openrouter-attribution', '7-keyless-refused', '7-unsendable-refused', '3-no-entry-no-headers', '15-prototype-address',
+      '4-no-stand-in-key', '5-zai-anthropic-bearer', '6-openrouter-attribution', '7-keyless-refused', '7-unsendable-refused', '3-no-entry-no-headers', '8-none-no-refusal', '15-prototype-address',
     ]);
     for (const a of ALLOWANCES) {
       expect(a.reason.length, a.id).toBeGreaterThan(60);
@@ -266,5 +266,46 @@ describe('the entries are disjoint on the shapes of the real corpus: no case has
   it('a z.ai Anthropic request with an unsendable key is 7-unsendable, not 5', () => {
     const u = diff(spec('req', 'z.ai', 'agent|anthropic|ctrl|none'), reqCells([{ ...CT, 'x-api-key': `${KEY}\u0001` }]), { ended: `throw: ${UNSENDABLE_TEXT}`, ret: '<none>', rate: 1, requests: [] });
     expect(classify(u, new Map())).toBe('7-unsendable-refused');
+  });
+});
+
+// Step 3.3f K8: the refusal of a key that is not sent. The entry compares the new cell with the LIVE cell of the same case without a key.
+describe('8-none-no-refusal: only Ollama, only chat and the key check, only the keys describeUnsendableKey names, only "as if there were no key" (negative controls)', () => {
+  const REFUSAL = 'throw: This API key cannot be used: character 33 of the key is a zero-width space, which cannot be sent in an HTTP header. Re-copy it and run /login to set it again.';
+  const refused: Cells = { ended: REFUSAL, ret: '<none>', rate: 1, requests: [] };
+  const sent = (via = 'http'): Cells => ({ ended: 'ok', ret: '<none>', rate: 1, requests: [request({ ...CT, connection: 'close' }, { via, url: 'http://localhost:11434/v1/chat/completions' })] });
+  const at = (provider: string, path: string, key: string, stored = 'openai') => spec('req', provider, `${path}|${stored}|${key}|none`);
+  const run = (provider: string, path: string, key: string, oldCells: Cells, newCells: Cells, baseline: Cells | null = newCells, stored = 'openai'): boolean =>
+    only('8-none-no-refusal', diff(at(provider, path, key, stored), oldCells, newCells, 'ended'), baseline === null ? new Map() : live([at(provider, path, 'none', stored), baseline]));
+
+  it('accepts the real shapes: chat and validate, both named keys, both stored protocols of the key check', () => {
+    for (const key of ['zwsp', 'nbsp']) {
+      expect(run('ollama', 'chat', key, refused, sent()), `chat ${key}`).toBe(true);
+      expect(run('ollama', 'validate', key, { ...refused, ret: '<none>' }, sent('fetch'), sent('fetch')), `validate ${key}`).toBe(true);
+      expect(run('ollama', 'validate', key, refused, sent('fetch'), sent('fetch'), 'anthropic'), `validate anthropic ${key}`).toBe(true);
+    }
+  });
+
+  it('does not accept a provider that sends the key: the custom endpoint (bearer-optional) and every provider that needs one keep refusing', () => {
+    for (const provider of ['custom', 'z.ai', 'openai', 'anthropic', 'openrouter', 'google', 'no-such-provider', 'constructor']) {
+      expect(run(provider, 'chat', 'zwsp', refused, sent()), provider).toBe(false);
+      expect(run(provider, 'validate', 'zwsp', refused, sent('fetch'), sent('fetch')), `${provider} validate`).toBe(false);
+    }
+  });
+
+  it('does not accept another path (the planner and the agent turns never refused), another key state, or a kind of case other than a request', () => {
+    for (const path of ['agent', 'fallback', 'planner']) expect(run('ollama', path, 'zwsp', refused, sent()), path).toBe(false);
+    for (const key of ['keyed', 'latin', 'ctrl', 'none']) expect(run('ollama', 'chat', key, refused, sent()), key).toBe(false);
+    expect(only('8-none-no-refusal', diff(spec('target', 'ollama', 'openai|zwsp'), refused, sent(), 'ended'), live([spec('target', 'ollama', 'openai|none'), sent()]))).toBe(false);
+  });
+
+  it('does not accept a case that was not a refusal before, or that still sends nothing, or that is not what the same case without a key does', () => {
+    expect(run('ollama', 'chat', 'zwsp', sent(), sent())).toBe(false); // no refusal before
+    expect(run('ollama', 'chat', 'zwsp', { ...refused, requests: [request(CT)] }, sent())).toBe(false); // a request left before
+    expect(run('ollama', 'chat', 'zwsp', refused, refused)).toBe(false); // still refused
+    expect(run('ollama', 'chat', 'zwsp', refused, sent('fetch'), sent('http'))).toBe(false); // another transport than the keyless case
+    expect(run('ollama', 'chat', 'zwsp', refused, { ...sent(), requests: [request({ ...CT, connection: 'close', authorization: 'Bearer x' }, { via: 'http', url: 'http://localhost:11434/v1/chat/completions' })] }, sent())).toBe(false); // an auth header went out
+    expect(run('ollama', 'chat', 'zwsp', refused, sent(), null)).toBe(false); // no baseline known
+    expect(run('ollama', 'chat', 'zwsp', refused, { ...sent(), rate: 2 }, sent())).toBe(false); // one more change next to it
   });
 });

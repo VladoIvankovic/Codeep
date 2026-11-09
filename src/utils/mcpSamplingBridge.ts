@@ -89,8 +89,10 @@ export async function handleMcpSamplingRequest(
 
   // System prompt: server-provided overrides our agent default for this
   // single call. We don't wire it through chat() (no parameter slot), so
-  // we prepend a synthetic system turn to history. chat() collapses
-  // duplicate system messages, so this is safe.
+  // we prepend a synthetic system turn to history. chat() does not collapse
+  // it with its own system prompt: the OpenAI protocol sends every system
+  // message as a turn of its own, and the Anthropic protocol moves them to
+  // the end of its `system` field (step 3.3f K6b).
   if (params.systemPrompt) {
     prior.unshift({ role: 'system', content: params.systemPrompt });
   }

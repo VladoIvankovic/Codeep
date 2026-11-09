@@ -22,10 +22,13 @@
  *                          used, before the request (the agent turns and the planner sent it, a real fetch then threw on it)
  *   3-no-entry-no-headers  spec E3/H3  a target the provider cannot serve (unknown provider, a protocol it does not offer) has no headers: such a
  *                          request is refused for its address before any header is built; only the snapshot shows it
+ *   8-none-no-refusal      spec K8 (the debt A-3 of the 3.3e review, step 3.3f)  chat() and the key check no longer refuse a stored/candidate key for an entry that sends no key
+ *                          (`auth: none`, Ollama): the request goes without the auth header, like the planner's and the agent turns' always did. `bearer-optional`
+ *                          (custom) sends a key when there is one and keeps refusing
  *   15-prototype-address   SCHEMA 21 #15 (spec E11)  a provider named like a member of Object.prototype is an UNKNOWN provider now: 3.14.0 threw
  *                          "Cannot read properties of undefined" in the address and header lookups
  */
-import { canonicalJson } from './address';
+import { canonicalJson, keyOf } from './address';
 import type { CellDifference } from './address';
 
 export type Cells = Record<string, unknown>;
@@ -207,6 +210,27 @@ const exact = (expect: (d: CellDifference) => Cells | null) => (d: CellDifferenc
   return expected !== null && same(expected, d.newCells);
 };
 
+// ---- 3.3f K8: no refusal of a key that is not sent
+
+/** The key states `describeUnsendableKey` names (chat() and the key check refuse them first); `ctrl` is a header-builder matter that chat() never refused. */
+const NAMED_UNSENDABLE_KEYS = ['zwsp', 'nbsp'];
+const REFUSAL_PREFIX = 'throw: This API key cannot be used';
+
+/**
+ * Ollama (`auth: none`) with a key that has a character `describeUnsendableKey` names, on the two paths that refused it first (chat, the key check): the old
+ * cell is the refusal with no request on the wire, the new cell equals that of the same case with NO key (the request goes without an auth header). The
+ * baseline is the live cell of that sibling, so the entry can excuse nothing but "behaves as if there were no key".
+ */
+export function acceptsNoneNoRefusal(d: CellDifference, live: ReadonlyMap<string, Cells>): boolean {
+  if (d.spec.kind !== 'req' || d.spec.provider !== 'ollama') return false;
+  const [path, stored, key, override] = d.spec.scenario.split('|');
+  if (!['chat', 'validate'].includes(path) || !NAMED_UNSENDABLE_KEYS.includes(key)) return false;
+  const refused = Object.values(d.oldCells).some((v) => typeof v === 'string' && v.startsWith(REFUSAL_PREFIX)) && requestCount(d.oldCells) === 0;
+  if (!refused) return false;
+  const baseline = live.get(keyOf({ ...d.spec, scenario: [path, stored, 'none', override].join('|') }));
+  return baseline !== undefined && same(baseline, d.newCells) && requestCount(d.newCells) > 0;
+}
+
 export const ALLOWANCES: readonly Allowance[] = [
   {
     id: '4-no-stand-in-key',
@@ -260,6 +284,15 @@ export const ALLOWANCES: readonly Allowance[] = [
     accepts: exact(expectNoEntryNoHeaders),
     mustHitProviders: [UNKNOWN_PROVIDER, 'anthropic', 'ollama'],
     mustHitPairs: [`${UNKNOWN_PROVIDER}|target`, 'anthropic|target', 'ollama|target', 'openai|target', 'z.ai-api|target'],
+    pathOf: pathOfCase,
+  },
+  {
+    id: '8-none-no-refusal',
+    schema: 'K8 (debt A-3 of 3.3e)',
+    reason: 'chat() and the key check refused a stored (or candidate) key with a character that cannot be sent even for Ollama, whose entry says `auth: none` and sends no key at all; the planner and the agent turns never did. The refusal is for a key that would be sent: Ollama now answers like it does with no key (no auth header), `bearer-optional` and the others keep refusing',
+    accepts: acceptsNoneNoRefusal,
+    mustHitProviders: ['ollama'],
+    mustHitPairs: ['ollama|chat', 'ollama|validate'],
     pathOf: pathOfCase,
   },
   {

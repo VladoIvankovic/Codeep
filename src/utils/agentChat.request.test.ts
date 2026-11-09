@@ -22,12 +22,23 @@ vi.mock('../config/index', () => ({
   Message: {},
 }));
 vi.mock('./ratelimit', () => ({ checkApiRateLimit: vi.fn(() => ({ allowed: true })) }));
+// one test answers the Anthropic usage reader with a usage whose total is above prompt + completion (the real reader never does: it adds them up)
+const tracker = vi.hoisted(() => ({ anthropicUsage: null as null | { promptTokens: number; completionTokens: number; totalTokens: number } }));
+vi.mock('./tokenTracker', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./tokenTracker')>();
+  return { ...actual, extractAnthropicUsage: (data: unknown) => tracker.anthropicUsage ?? actual.extractAnthropicUsage(data) };
+});
 vi.mock('./openrouterPrefs', () => ({ readOpenRouterPreferences: vi.fn(() => null) }));
 vi.mock('./projectIntelligence', () => ({
   loadProjectIntelligence: vi.fn(() => null),
   generateContextFromIntelligence: vi.fn(() => ''),
 }));
 vi.mock('./codeepCloud', () => ({ syncProgress: vi.fn(), generateProjectId: vi.fn(() => 'p') }));
+// the opt-in native Ollama transport (step 3.3f K5): the calls are counted, nothing is sent
+vi.mock('../api/ollamaNative', () => ({
+  streamOllamaNativeChat: vi.fn(async () => ({ text: 'native', toolCalls: [], promptTokens: 3, completionTokens: 4 })),
+  getOllamaContextLength: vi.fn(async () => 4096),
+}));
 
 import { agentChat, agentChatFallback } from './agentChat';
 import { checkApiRateLimit } from './ratelimit';
@@ -35,6 +46,10 @@ import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from '../conf
 import { REASONING_TIERS } from '../config/providers';
 import { resetTokenTracking } from './tokenTracker';
 import { getSessionStats } from './costReport';
+import { getTokenRecords } from './tokenTracker';
+import { readOpenRouterPreferences } from './openrouterPrefs';
+import { streamOllamaNativeChat } from '../api/ollamaNative';
+import { injectProviders } from './__fixtures__/kindProviders';
 
 const originalFetch = global.fetch;
 let bodies: Record<string, unknown>[] = [];
@@ -481,5 +496,149 @@ describe('the API rate limiter is skipped for a provider the registry says needs
     vi.mocked(checkApiRateLimit).mockReturnValueOnce({ allowed: false, message: 'slow down' } as never);
     useModel('openai', 'some-model', 'openai');
     await expect(agentChat(messages, 'system')).rejects.toThrow('slow down');
+  });
+});
+
+// ─── The kind of the provider decides, on the native turn and on the text-tool turn (step 3.3f K2 to K5, K11) ───────────────────────────────────
+describe('agent turns — behaviour follows the kind of the provider, not its name', () => {
+  const PREFS = { order: ['up-a'], allow_fallbacks: false };
+  beforeEach(() => {
+    resetTokenTracking();
+    vi.mocked(readOpenRouterPreferences).mockReset();
+    vi.mocked(readOpenRouterPreferences).mockReturnValue(PREFS);
+    vi.mocked(streamOllamaNativeChat).mockClear();
+  });
+  afterEach(() => resetProviderSource());
+
+  const TURNS = [['agentChat', agentChat], ['agentChatFallback', agentChatFallback]] as const;
+  const runtime = (id: string) => ({ providerId: id, model: 'm', protocol: 'openai' as const });
+  const records = () => getTokenRecords();
+
+  it.each(TURNS)('%s: a provider of kind openrouter under ANOTHER id gets usage:{include:true} and the preferences; a generic one called openrouter gets neither and is not asked for them', async (name, run) => {
+    injectProviders([{ id: 'my-router', from: 'openrouter' }, { id: 'openrouter', from: 'openrouter', kind: 'generic' }]);
+    useModel('my-router', 'm', 'openai');
+    await run(messages, 'SYS', undefined, undefined, undefined, undefined, runtime('my-router'));
+    if (name === 'agentChat') {
+      expect(bodies[0].usage).toEqual({ include: true });
+      expect(bodies[0].provider).toEqual(PREFS);
+      expect(readOpenRouterPreferences).toHaveBeenCalledTimes(1);
+    }
+    vi.mocked(readOpenRouterPreferences).mockClear();
+    bodies = [];
+    useModel('openrouter', 'm', 'openai');
+    await run(messages, 'SYS', undefined, undefined, undefined, undefined, runtime('openrouter'));
+    expect(Object.keys(bodies[0])).not.toContain('usage');
+    expect(Object.keys(bodies[0])).not.toContain('provider');
+    expect(readOpenRouterPreferences).not.toHaveBeenCalled();
+  });
+
+  it.each(TURNS)('%s: the cost the reply reports is recorded for the kind openrouter under any id, once, and not for a generic provider called openrouter', async (_name, run) => {
+    injectProviders([{ id: 'my-router', from: 'openrouter' }, { id: 'openrouter', from: 'openrouter', kind: 'generic' }]);
+    reply = { choices: [{ message: { content: 'done', tool_calls: [] } }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, cost: 0.0123 } };
+    useModel('my-router', 'm', 'openai');
+    await run(messages, 'SYS', undefined, undefined, undefined, undefined, runtime('my-router'));
+    expect(records().map((r) => [r.provider, r.actualCostUsd])).toEqual([['my-router', 0.0123]]);
+    resetTokenTracking();
+    useModel('openrouter', 'm', 'openai');
+    await run(messages, 'SYS', undefined, undefined, undefined, undefined, runtime('openrouter'));
+    expect(records().map((r) => [r.provider, r.actualCostUsd])).toEqual([['openrouter', undefined]]);
+  });
+
+  it.each(TURNS)('%s: a cost that is not finite (JSON 1e999) is no cost: the new minor difference of K3 (3.3e recorded Infinity)', async (_name, run) => {
+    global.fetch = vi.fn(async () => new Response('{"choices":[{"message":{"content":"done","tool_calls":[]}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"cost":1e999}}', { status: 200 })) as typeof fetch;
+    useModel('openrouter', 'openrouter/auto', 'openai');
+    await run(messages, 'SYS', undefined, undefined, undefined, undefined, runtime('openrouter'));
+    expect(records().map((r) => r.actualCostUsd)).toEqual([undefined]);
+  });
+
+  it.each(TURNS)('%s: Google\'s thinking tokens are added for the kind google under any id and not for a generic provider called google', async (_name, run) => {
+    injectProviders([{ id: 'my-gemini', from: 'google' }, { id: 'google', from: 'google', kind: 'generic' }]);
+    reply = { choices: [{ message: { content: 'done', tool_calls: [] } }], usage: { prompt_tokens: 47, completion_tokens: 7, total_tokens: 207 } };
+    useModel('my-gemini', 'm', 'openai');
+    await run(messages, 'SYS', undefined, undefined, undefined, undefined, runtime('my-gemini'));
+    expect(records().map((r) => [r.provider, r.completionTokens])).toEqual([['my-gemini', 160]]);
+    resetTokenTracking();
+    useModel('google', 'm', 'openai');
+    await run(messages, 'SYS', undefined, undefined, undefined, undefined, runtime('google'));
+    expect(records().map((r) => [r.provider, r.completionTokens])).toEqual([['google', 7]]);
+  });
+
+  it('the thinking-token rule of kind google is for the OpenAI protocol only: on the Anthropic protocol a total above prompt + completion adds nothing', async () => {
+    injectProviders([{ id: 'g-anth', from: 'deepseek', kind: 'google' }]);
+    tracker.anthropicUsage = { promptTokens: 47, completionTokens: 7, totalTokens: 207 };
+    try {
+      reply = { content: [{ type: 'text', text: 'done' }], usage: { input_tokens: 47, output_tokens: 7 } };
+      useModel('g-anth', 'm', 'anthropic');
+      await agentChat(messages, 'SYS', undefined, undefined, undefined, undefined, { providerId: 'g-anth', model: 'm', protocol: 'anthropic' });
+      expect(getTokenRecords().map((r) => [r.provider, r.completionTokens])).toEqual([['g-anth', 7]]);
+    } finally {
+      tracker.anthropicUsage = null;
+    }
+  });
+
+  it('the opt-in native Ollama transport of an agent turn follows the kind and the setting: a provider of kind ollama under another id, yes; a generic one called ollama, no', async () => {
+    injectProviders([{ id: 'my-local', from: 'ollama' }, { id: 'ollama', from: 'ollama', kind: 'generic' }]);
+    useModel('my-local', 'llama3', 'openai', { ollamaNativeApi: true });
+    const out = await agentChat(messages, 'SYS', undefined, undefined, undefined, undefined, runtime('my-local'));
+    expect(streamOllamaNativeChat).toHaveBeenCalledTimes(1);
+    expect(out.content).toBe('native');
+    expect(bodies).toEqual([]);
+    useModel('my-local', 'llama3', 'openai', { ollamaNativeApi: false });
+    await agentChat(messages, 'SYS', undefined, undefined, undefined, undefined, runtime('my-local'));
+    expect(streamOllamaNativeChat).toHaveBeenCalledTimes(1);
+    expect(bodies.length).toBe(1);
+    useModel('ollama', 'llama3', 'openai', { ollamaNativeApi: true });
+    await agentChat(messages, 'SYS', undefined, undefined, undefined, undefined, runtime('ollama'));
+    expect(streamOllamaNativeChat).toHaveBeenCalledTimes(1);
+    expect(bodies.length).toBe(2);
+  });
+
+  it.each(['no-such-provider', 'constructor', '__proto__'])('%s: an id nobody declared is generic: it never reaches the body fields, the cost or the gap (and nothing throws a TypeError)', async (id) => {
+    useModel(id, 'm', 'openai');
+    reply = { choices: [{ message: { content: 'done', tool_calls: [] } }], usage: { prompt_tokens: 47, completion_tokens: 7, total_tokens: 207, cost: 1 } };
+    const error = await agentChat(messages, 'SYS', undefined, undefined, undefined, undefined, runtime(id)).catch((e: Error) => e);
+    expect(String((error as Error)?.message ?? '')).not.toMatch(/Cannot read properties/);
+    for (const body of bodies) {
+      expect(Object.keys(body)).not.toContain('usage');
+      expect(Object.keys(body)).not.toContain('provider');
+    }
+    expect(getTokenRecords().map((r) => [r.completionTokens, r.actualCostUsd])).toEqual([[7, undefined]]);
+  });
+});
+
+// ─── The output limit and the token field name of an agent turn (step 3.3f K9: sites G15 and G19 of the 3.3a review T-3 had only the corpus) ───────
+describe('agent turns — the 16384 minimum and the name of the token field', () => {
+  it('G15: the text-tool turn (agentChatFallback) never asks for less than the agent budget of 16384, on both protocols', async () => {
+    useModel('z.ai', 'glm-5.3', 'openai', { maxTokens: 4096 });
+    await agentChatFallback(messages, 'SYS');
+    expect(bodies[0].max_tokens).toBe(16_384);
+    bodies = [];
+    useModel('z.ai', 'glm-5.3', 'anthropic', { maxTokens: 4096 });
+    await agentChatFallback(messages, 'SYS');
+    expect(bodies[0].max_tokens).toBe(16_384);
+    bodies = [];
+    // above the budget the user's value stands
+    useModel('z.ai', 'glm-5.3', 'openai', { maxTokens: 30_000 });
+    await agentChatFallback(messages, 'SYS');
+    expect(bodies[0].max_tokens).toBe(30_000);
+  });
+
+  it('G19: a native agent turn on Chat Completions names the field as the provider says: max_completion_tokens for OpenAI, max_tokens for the others', async () => {
+    useModel('openai', 'gpt-5.5', 'openai', { maxTokens: 4096 });
+    await agentChat(messages, 'SYS');
+    expect(bodies[0].max_completion_tokens).toBe(16_384);
+    expect(bodies[0]).not.toHaveProperty('max_tokens');
+    bodies = [];
+    useModel('z.ai', 'glm-5.3', 'openai', { maxTokens: 4096 });
+    await agentChat(messages, 'SYS');
+    expect(bodies[0].max_tokens).toBe(16_384);
+    expect(bodies[0]).not.toHaveProperty('max_completion_tokens');
+  });
+
+  it('G19, text-tool turn: the same field names', async () => {
+    useModel('openai', 'gpt-5.5', 'openai', { maxTokens: 4096 });
+    await agentChatFallback(messages, 'SYS');
+    expect(bodies[0].max_completion_tokens).toBe(16_384);
+    expect(bodies[0]).not.toHaveProperty('max_tokens');
   });
 });

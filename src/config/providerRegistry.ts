@@ -176,6 +176,20 @@ export function providerFor(id: string): ProviderConfig | null {
 }
 
 /**
+ * What the provider IS, for the few things the CLI does differently per kind of provider (SCHEMA 6: `openrouter`, `ollama`, `google`, else
+ * `generic`): the fields only OpenRouter takes, the transport and the warnings of Ollama, the token rule of Google's compat endpoint (step 3.3f).
+ * Read from the provider's entry by id, never from a name. An unknown provider, an empty id and a name like `constructor` have no entry: they are
+ * `generic` (SCHEMA 21 #15), never `undefined` and never an exception.
+ *
+ * Not stored in a RequestTarget: nobody but this module knows it better, and the source of the providers does not change while the process runs
+ * (3.3). STEP 3.5 LIMIT: when the provider files can be loaded again in the middle of a run, a request must carry the `kind` of the provider it
+ * was taken for (like its address and key), or a reload between two attempts could change what an attempt does.
+ */
+export function providerKind(providerId: string): ProviderKind {
+  return providerFor(providerId)?.kind ?? 'generic';
+}
+
+/**
  * The provider and the model resolved for it. Never throws. An unknown provider resolves against the empty generic
  * one (`known: false`): nothing is capped, floored or rejected for it.
  */

@@ -61,6 +61,18 @@ vi.mock('../utils/tokenTracker', () => ({
   extractAnthropicUsage: vi.fn(() => null),
 }));
 
+// node:https: the real one unless a test installs a handler (the Ollama transport of chat() goes through node:http/https, step 3.3f K5)
+const httpsState = vi.hoisted(() => ({ handler: null as null | ((options: unknown, onResponse: unknown) => unknown), seen: [] as unknown[] }));
+vi.mock('node:https', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:https')>();
+  const request = (options: unknown, onResponse: unknown) => {
+    if (!httpsState.handler) return (actual.request as (a: unknown, b: unknown) => unknown)(options, onResponse);
+    httpsState.seen.push(options);
+    return httpsState.handler(options, onResponse);
+  };
+  return { ...actual, request, default: { ...actual, request } };
+});
+
 // ─── Import after mocks ───────────────────────────────────────────────────────
 vi.mock('./ollamaNative.js', () => ({
   getOllamaContextLength: vi.fn(async () => 8192),
@@ -71,6 +83,9 @@ import { chat, validateApiKey, setProjectContext } from './index';
 import { streamOllamaNativeChat } from './ollamaNative.js';
 import { config, getApiKey, resolveBaseUrl } from '../config/index';
 import { providerFor, resetProviderSource, setProviderSource } from '../config/providerRegistry';
+import { injectProviders } from '../utils/__fixtures__/kindProviders';
+import { fakeHttpRequest } from '../providers/wiring/corpusMocks';
+import { state as netState } from '../providers/wiring/corpusMocks';
 import { withRetry } from '../utils/retry';
 import { recordTokenUsage, extractOpenAIUsage, extractAnthropicUsage } from '../utils/tokenTracker';
 
@@ -951,5 +966,528 @@ describe('validateApiKey() — the registry answers (step 3.3e)', () => {
     mockResolveBaseUrl.mockReturnValueOnce(null);
     await expect(validateApiKey('k', 'z.ai')).resolves.toEqual({ valid: false, error: 'No endpoint configured for z.ai' });
     expect(global.fetch).not.toHaveBeenCalled();
+  });
+});
+
+// ─── Behaviour follows the KIND of the provider, not its name (step 3.3f K2 to K5, K11) ────────────────────────────────────────────────────────
+describe('chat() — the kind of the provider decides (step 3.3f)', () => {
+  const settings: Record<string, unknown> = {};
+  const useConfig = (provider: string, extra: Record<string, unknown> = {}): void => {
+    for (const k of Object.keys(settings)) delete settings[k];
+    Object.assign(settings, { protocol: 'openai', model: 'm', provider, language: 'en', apiTimeout: 30000, temperature: 0.7, maxTokens: 4096, ...extra });
+    mockConfig.get.mockImplementation((key: string) => settings[key]);
+  };
+  const bodyOf = (n = 0): Record<string, unknown> => JSON.parse((global.fetch as ReturnType<typeof vi.fn>).mock.calls[n][1].body as string);
+  const reply = (usage?: unknown) => makeResponse({ choices: [{ message: { content: 'ok' } }], ...(usage === undefined ? {} : { usage }) });
+  const sse = (...chunks: unknown[]) => new Response(chunks.map((c) => `data: ${typeof c === 'string' ? c : JSON.stringify(c)}\n\n`).join('') + 'data: [DONE]\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  const PREFS = { order: ['up-a'], allow_fallbacks: false };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    global.fetch = vi.fn();
+    mockGetApiKey.mockReturnValue('test-key');
+    mockWithRetry.mockImplementation(async (fn: () => Promise<unknown>) => fn());
+    mockResolveBaseUrl.mockImplementation(() => 'https://api.example.com');
+    mockExtractOpenAIUsage.mockImplementation(() => null);
+    httpsState.handler = null;
+    httpsState.seen = [];
+  });
+  afterEach(() => {
+    resetProviderSource();
+    httpsState.handler = null;
+    mockExtractOpenAIUsage.mockReset();
+    mockExtractOpenAIUsage.mockImplementation(() => null);
+    mockConfig.get.mockReset();
+  });
+
+  describe('OpenRouter fields (K2)', () => {
+    it('a provider of kind openrouter under ANOTHER id gets usage:{include:true} and the preferences the user set', async () => {
+      injectProviders([{ id: 'my-router', from: 'openrouter' }]);
+      useConfig('my-router', { openrouterPreferences: PREFS });
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(reply());
+      await chat('hi');
+      expect(bodyOf().usage).toEqual({ include: true });
+      expect(bodyOf().provider).toEqual(PREFS);
+    });
+
+    it('a provider CALLED openrouter whose kind is generic gets neither, however it is called', async () => {
+      injectProviders([{ id: 'openrouter', from: 'openrouter', kind: 'generic' }]);
+      useConfig('openrouter', { openrouterPreferences: PREFS });
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(reply());
+      await chat('hi');
+      expect(Object.keys(bodyOf())).not.toContain('usage');
+      expect(Object.keys(bodyOf())).not.toContain('provider');
+    });
+
+    it('the real openrouter without preferences: usage only, no provider field; and no other built-in provider has either field', async () => {
+      useConfig('openrouter', { model: 'openrouter/auto' });
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(reply());
+      await chat('hi');
+      expect(Object.keys(bodyOf()).filter((k) => k === 'usage' || k === 'provider')).toEqual(['usage']);
+      for (const id of ['openai', 'z.ai', 'google', 'ollama', 'deepseek', 'custom']) {
+        (global.fetch as ReturnType<typeof vi.fn>).mockClear();
+        useConfig(id, { openrouterPreferences: PREFS });
+        (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(reply());
+        httpsState.handler = fakeHttpRequest('https') as never;
+        netState.requests = [];
+        await chat('hi').catch(() => undefined);
+        const body = (global.fetch as ReturnType<typeof vi.fn>).mock.calls.length > 0 ? bodyOf() : (netState.requests[0]?.body as Record<string, unknown>) ?? {};
+        expect(Object.keys(body), id).not.toContain('usage');
+        expect(Object.keys(body), id).not.toContain('provider');
+      }
+    });
+  });
+
+  describe('the reported cost (K2, K3)', () => {
+    const USAGE = { promptTokens: 10, completionTokens: 5, totalTokens: 15 };
+    const costOf = (): unknown => mockRecordTokenUsage.mock.calls[0][3];
+
+    it('a reply of a provider of kind openrouter (any id) records usage.cost; a generic one called openrouter records none', async () => {
+      mockExtractOpenAIUsage.mockImplementation(() => ({ ...USAGE }));
+      injectProviders([{ id: 'my-router', from: 'openrouter' }, { id: 'openrouter', from: 'openrouter', kind: 'generic' }]);
+      useConfig('my-router');
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(reply({ cost: 0.0123 }));
+      await chat('hi');
+      expect(mockRecordTokenUsage).toHaveBeenCalledTimes(1);
+      expect(costOf()).toBe(0.0123);
+      mockRecordTokenUsage.mockClear();
+      useConfig('openrouter');
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(reply({ cost: 0.0123 }));
+      await chat('hi');
+      expect(mockRecordTokenUsage).toHaveBeenCalledTimes(1);
+      expect(costOf()).toBeUndefined();
+    });
+
+    it('the streamed reply records ONE usage with the cost of the LAST chunk that carries one (usage on two chunks)', async () => {
+      mockExtractOpenAIUsage.mockImplementation(() => ({ ...USAGE }));
+      injectProviders([{ id: 'my-router', from: 'openrouter' }]);
+      useConfig('my-router');
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(sse(
+        { choices: [{ delta: { content: 'o' } }] }, { choices: [], usage: { cost: 0.1 }, model: 'm1' }, { choices: [], usage: { cost: 0.2 }, model: 'm2' },
+      ));
+      await chat('hi', [], () => undefined);
+      expect(mockRecordTokenUsage).toHaveBeenCalledTimes(1);
+      expect(mockRecordTokenUsage.mock.calls[0].slice(1)).toEqual(['m2', 'my-router', 0.2]);
+    });
+
+    it('a cost that is not finite is not recorded as a cost, plain and streamed', async () => {
+      mockExtractOpenAIUsage.mockImplementation(() => ({ ...USAGE }));
+      useConfig('openrouter', { model: 'openrouter/auto' });
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(new Response('{"choices":[{"message":{"content":"ok"}}],"usage":{"cost":1e999}}', { status: 200 }));
+      await chat('hi');
+      expect(costOf()).toBeUndefined();
+      mockRecordTokenUsage.mockClear();
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(sse({ choices: [{ delta: { content: 'o' } }] }, '{"choices":[],"usage":{"cost":1e999}}'));
+      await chat('hi', [], () => undefined);
+      expect(mockRecordTokenUsage).toHaveBeenCalledTimes(1);
+      expect(costOf()).toBeUndefined();
+    });
+  });
+
+  describe('Google\'s thinking tokens (K4)', () => {
+    const GAP = { promptTokens: 47, completionTokens: 7, totalTokens: 207 };
+    const recorded = (): { completionTokens: number } => mockRecordTokenUsage.mock.calls[0][0] as { completionTokens: number };
+
+    it('a provider of kind google under another id gets the gap added to the completion tokens; one called google that is generic does not', async () => {
+      mockExtractOpenAIUsage.mockImplementation(() => ({ ...GAP }));
+      injectProviders([{ id: 'my-gemini', from: 'google' }, { id: 'google', from: 'google', kind: 'generic' }]);
+      useConfig('my-gemini');
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(reply({ any: 1 }));
+      await chat('hi');
+      expect(recorded().completionTokens).toBe(160);
+      // the plain reply too reads the usage with ONE argument (the oracle's google branch is never reached)
+      expect(mockExtractOpenAIUsage.mock.calls.length).toBeGreaterThan(0);
+      for (const call of mockExtractOpenAIUsage.mock.calls) expect(call.length).toBe(1);
+      mockRecordTokenUsage.mockClear();
+      useConfig('google');
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(reply({ any: 1 }));
+      await chat('hi');
+      expect(recorded().completionTokens).toBe(7);
+    });
+
+    it('the stream records one usage with the gap, and extractOpenAIUsage is called with ONE argument (the oracle\'s google branch is never reached)', async () => {
+      mockExtractOpenAIUsage.mockImplementation(() => ({ ...GAP }));
+      injectProviders([{ id: 'my-gemini', from: 'google' }]);
+      useConfig('my-gemini');
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(sse({ choices: [{ delta: { content: 'o' } }] }, { choices: [], usage: { x: 1 } }, { choices: [], usage: { x: 2 } }));
+      await chat('hi', [], () => undefined);
+      expect(mockRecordTokenUsage).toHaveBeenCalledTimes(1);
+      expect(recorded().completionTokens).toBe(160);
+      expect(mockExtractOpenAIUsage.mock.calls.length).toBeGreaterThan(0);
+      for (const call of mockExtractOpenAIUsage.mock.calls) expect(call.length).toBe(1);
+    });
+  });
+
+  describe('Ollama (K5)', () => {
+    const fakeOllama = (): void => {
+      netState.requests = [];
+      netState.responder = null;
+      httpsState.handler = fakeHttpRequest('https') as never;
+    };
+    afterEach(() => { netState.requests = []; netState.responder = null; });
+
+    it('the node:http transport is chosen by kind: a provider of kind ollama under another id uses it, a generic one called ollama uses fetch', async () => {
+      injectProviders([{ id: 'my-local', from: 'ollama' }, { id: 'ollama', from: 'ollama', kind: 'generic' }]);
+      fakeOllama();
+      useConfig('my-local');
+      await expect(chat('hi')).resolves.toBe('ok');
+      expect(netState.requests.map((r) => r.via)).toEqual(['https']);
+      expect(global.fetch).not.toHaveBeenCalled();
+      netState.requests = [];
+      useConfig('ollama');
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(reply());
+      await chat('hi');
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(netState.requests).toEqual([]);
+    });
+
+    it('the opt-in native transport follows the kind and the setting together', async () => {
+      injectProviders([{ id: 'my-local', from: 'ollama' }, { id: 'ollama', from: 'ollama', kind: 'generic' }]);
+      vi.mocked(streamOllamaNativeChat).mockReset();
+      vi.mocked(streamOllamaNativeChat).mockResolvedValue({ text: 'native', toolCalls: [] } as never);
+      useConfig('my-local', { ollamaNativeApi: true });
+      await expect(chat('hi')).resolves.toBe('native');
+      expect(streamOllamaNativeChat).toHaveBeenCalledTimes(1);
+      useConfig('my-local', { ollamaNativeApi: false });
+      fakeOllama();
+      await chat('hi');
+      expect(streamOllamaNativeChat).toHaveBeenCalledTimes(1);
+      useConfig('ollama', { ollamaNativeApi: true });
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(reply());
+      await chat('hi');
+      expect(streamOllamaNativeChat).toHaveBeenCalledTimes(1);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('on the node:http transport a provider of kind ollama records no cost and no gap whatever it is CALLED (openrouter, google), plain and streamed', async () => {
+      for (const name of ['openrouter', 'google']) {
+        injectProviders([{ id: name, from: 'ollama' }]);
+        mockExtractOpenAIUsage.mockImplementation(() => ({ promptTokens: 47, completionTokens: 7, totalTokens: 207 }));
+        for (const stream of [false, true]) {
+          mockRecordTokenUsage.mockClear();
+          useConfig(name);
+          fakeOllama();
+          netState.responder = (parsed) => ({
+            status: 200,
+            body: parsed.body?.stream === true
+              ? 'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[],"usage":{"cost":0.5}}\n\ndata: [DONE]\n\n'
+              : '{"choices":[{"message":{"content":"ok"}}],"usage":{"cost":0.5}}',
+          });
+          await chat('hi', [], stream ? () => undefined : undefined);
+          expect(mockRecordTokenUsage, `${name} ${stream}`).toHaveBeenCalledTimes(1);
+          expect(mockRecordTokenUsage.mock.calls[0][3], `${name} ${stream}`).toBeUndefined();
+          expect((mockRecordTokenUsage.mock.calls[0][0] as { completionTokens: number }).completionTokens, `${name} ${stream}`).toBe(7);
+        }
+      }
+    });
+
+    it('a refused connection says "Cannot connect to Ollama at <address>" for the kind, and "No internet connection" for a generic provider called ollama (the text is unchanged)', async () => {
+      injectProviders([{ id: 'my-local', from: 'ollama' }, { id: 'ollama', from: 'ollama', kind: 'generic' }]);
+      mockResolveBaseUrl.mockImplementation(() => 'https://ollama.example.test:1/v1');
+      httpsState.handler = ((_options: unknown, _cb: unknown) => {
+        const req = new (require('node:events').EventEmitter)() as import('node:events').EventEmitter & { write: () => void; end: () => void; destroy: () => void };
+        req.write = () => undefined; req.destroy = () => undefined;
+        req.end = () => setImmediate(() => req.emit('error', Object.assign(new Error('fetch failed: connect ECONNREFUSED'), { code: 'ECONNREFUSED' })));
+        return req;
+      }) as never;
+      mockExtractOpenAIUsage.mockImplementation(() => null);
+      useConfig('my-local');
+      await expect(chat('hi')).rejects.toThrow('Cannot connect to Ollama at https://ollama.example.test:1. Make sure Ollama is running and OLLAMA_HOST=0.0.0.0 is set.');
+      useConfig('ollama');
+      (global.fetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new TypeError('fetch failed'));
+      await expect(chat('hi')).rejects.toThrow('No internet connection');
+    });
+  });
+});
+
+// ─── The system prompt of a plain chat() on the Anthropic protocol (step 3.3f K6, K6b; SCHEMA 21 #6) ────────────────────────────────────────────
+describe('chat() — native system on every Anthropic-protocol request (step 3.3f K6, K6b)', () => {
+  const SIX = ['anthropic', 'deepseek', 'minimax', 'minimax-cn', 'z.ai', 'z.ai-cn'];
+  type Turn = { role: 'user' | 'assistant' | 'system'; content: string };
+  const useConfig = (provider: string, protocol: 'openai' | 'anthropic' = 'anthropic'): void => {
+    mockConfig.get.mockImplementation((key: string) => ({ protocol, model: 'm', provider, language: 'en', apiTimeout: 30000, temperature: 0.7, maxTokens: 4096 } as Record<string, unknown>)[key]);
+  };
+  const raw = (): string => (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string;
+  const body = (): { system?: Array<Record<string, unknown>>; messages: Array<{ role: string; content: string }>; stream: boolean } => JSON.parse(raw());
+  /** Occurrences of a key in the SERIALISED body: counted, never `toContain`. */
+  const count = (needle: string): number => raw().split(needle).length - 1;
+  const send = async (provider: string, history: Turn[], stream = false): Promise<void> => {
+    useConfig(provider);
+    (global.fetch as ReturnType<typeof vi.fn>).mockReset();
+    (global.fetch as ReturnType<typeof vi.fn>).mockImplementation(async () => (stream
+      ? new Response('data: {"type":"content_block_delta","delta":{"text":"ok"}}\n\n', { status: 200 })
+      : makeResponse({ content: [{ type: 'text', text: 'ok' }] })));
+    await chat('hello', history, stream ? () => undefined : undefined);
+  };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    global.fetch = vi.fn();
+    mockGetApiKey.mockReturnValue('test-key');
+    mockWithRetry.mockImplementation(async (fn: () => Promise<unknown>) => fn());
+    mockResolveBaseUrl.mockImplementation(() => 'https://api.example.com');
+  });
+
+  it.each(SIX)('%s: the system prompt is ONE cached block of `system`, `messages` holds the history and the new message and no made-up turn', async (provider) => {
+    for (const stream of [false, true]) {
+      await send(provider, [{ role: 'user', content: 'U1' }, { role: 'assistant', content: 'A1' }], stream);
+      expect(body().stream).toBe(stream);
+      expect(body().system).toHaveLength(1);
+      expect(body().system![0]).toMatchObject({ type: 'text', cache_control: { type: 'ephemeral' } });
+      expect(typeof body().system![0].text).toBe('string');
+      expect((body().system![0].text as string).length).toBeGreaterThan(100);
+      expect(count('"system"')).toBe(1);
+      expect(count('"cache_control"')).toBe(1);
+      expect(count('Understood.')).toBe(0);
+      // none of OpenRouter's fields rides on an Anthropic-protocol body
+      expect(Object.keys(body())).not.toContain('usage');
+      expect(Object.keys(body())).not.toContain('provider');
+      expect(body().messages).toEqual([{ role: 'user', content: 'U1' }, { role: 'assistant', content: 'A1' }, { role: 'user', content: 'hello' }]);
+      // the prompt is in the field and nowhere else
+      expect(body().messages.some((m) => m.content === body().system![0].text)).toBe(false);
+    }
+  });
+
+  it.each(SIX)('%s: no history gives exactly one message, and the first message of the request is always the user\'s', async (provider) => {
+    await send(provider, []);
+    expect(body().messages).toEqual([{ role: 'user', content: 'hello' }]);
+  });
+
+  it.each(SIX)('%s: system messages of the history leave `messages` and follow the cached block as plain text blocks, in the order they appeared (K6b)', async (provider) => {
+    await send(provider, [
+      { role: 'system', content: 'S1' }, { role: 'user', content: 'U1' }, { role: 'assistant', content: 'A1' }, { role: 'system', content: 'S2' }, { role: 'user', content: 'U2' }, { role: 'system', content: 'S3' },
+    ]);
+    expect(body().system).toHaveLength(4);
+    expect(body().system![0]).toHaveProperty('cache_control');
+    expect(body().system!.slice(1)).toEqual([{ type: 'text', text: 'S1' }, { type: 'text', text: 'S2' }, { type: 'text', text: 'S3' }]);
+    expect(count('"cache_control"')).toBe(1);
+    expect(body().messages).toEqual([{ role: 'user', content: 'U1' }, { role: 'assistant', content: 'A1' }, { role: 'user', content: 'U2' }, { role: 'user', content: 'hello' }]);
+    expect(count('"role":"system"')).toBe(0);
+  });
+
+  it('the real caller of the session title: a history of one system message and the transcript as the message', async () => {
+    await send('anthropic', [{ role: 'system', content: 'Write a title for this session.' }]);
+    expect(body().system).toHaveLength(2);
+    expect(body().system![1]).toEqual({ type: 'text', text: 'Write a title for this session.' });
+    expect(body().messages).toEqual([{ role: 'user', content: 'hello' }]);
+  });
+
+  it('a system message with no text adds no block (the API refuses an empty text block) but is not a turn either', async () => {
+    await send('deepseek', [{ role: 'system', content: '' }, { role: 'system', content: '   ' }, { role: 'user', content: 'U1' }]);
+    expect(body().system).toHaveLength(1);
+    expect(body().messages).toEqual([{ role: 'user', content: 'U1' }, { role: 'user', content: 'hello' }]);
+  });
+
+  it('the text of a system message of the history reaches the model verbatim, not trimmed (review F-1)', async () => {
+    await send('deepseek', [{ role: 'system', content: '  keep my padding\n' }]);
+    expect(body().system![1]).toEqual({ type: 'text', text: '  keep my padding\n' });
+  });
+
+  it('a system message whose content is not a string (a hand-edited session file) adds nothing and does not throw (review J-3)', async () => {
+    await send('deepseek', [{ role: 'system', content: undefined as unknown as string }, { role: 'system', content: 42 as unknown as string }, { role: 'user', content: 'U1' }]);
+    expect(body().system).toHaveLength(1);
+    expect(body().messages).toEqual([{ role: 'user', content: 'U1' }, { role: 'user', content: 'hello' }]);
+  });
+
+  // Review C-1. The five providers of #6 always had a user turn first (the made-up prompt turn); the plain history starts with the assistant after `/compact`
+  // with an odd number of kept messages, and an MCP sampling request can open with an assistant turn.
+  it('the text of the user turn that goes in front of an assistant-first history is pinned', async () => {
+    const { LEADING_USER_TURN } = await import('./index');
+    expect(LEADING_USER_TURN).toBe('(continuing an earlier conversation)');
+  });
+
+  it.each(SIX)('%s: a history that starts with the assistant gets ONE neutral user turn in front and loses nothing (C-1)', async (provider) => {
+    const { LEADING_USER_TURN } = await import('./index');
+    for (const stream of [false, true]) {
+      await send(provider, [{ role: 'assistant', content: 'A1' }, { role: 'user', content: 'U1' }], stream);
+      expect(body().messages).toEqual([
+        { role: 'user', content: LEADING_USER_TURN }, { role: 'assistant', content: 'A1' }, { role: 'user', content: 'U1' }, { role: 'user', content: 'hello' },
+      ]);
+      expect(count(LEADING_USER_TURN)).toBe(1);
+      expect(body().system).toHaveLength(1);
+    }
+  });
+
+  it.each(SIX)('%s: a system message in front of the assistant turn is folded out first, THEN the user turn goes in front of what is left (C-1 with K6b)', async (provider) => {
+    const { LEADING_USER_TURN } = await import('./index');
+    await send(provider, [{ role: 'system', content: 'S1' }, { role: 'assistant', content: 'A1' }]);
+    expect(body().system).toHaveLength(2);
+    expect(body().messages).toEqual([{ role: 'user', content: LEADING_USER_TURN }, { role: 'assistant', content: 'A1' }, { role: 'user', content: 'hello' }]);
+  });
+
+  it.each(SIX)('%s: a history that starts with the user, is empty, or only has system messages is sent as it is, with no user turn added (C-1 control)', async (provider) => {
+    const { LEADING_USER_TURN } = await import('./index');
+    for (const history of [[], [{ role: 'user' as const, content: 'U1' }, { role: 'assistant' as const, content: 'A1' }], [{ role: 'system' as const, content: 'S1' }], [{ role: 'user' as const, content: 'U1' }, { role: 'user' as const, content: 'U2' }]]) {
+      await send(provider, history);
+      expect(count(LEADING_USER_TURN)).toBe(0);
+      expect(body().messages[0].role).toBe('user');
+      expect(body().messages).toHaveLength(history.filter((m) => m.role !== 'system').length + 1);
+    }
+  });
+
+  it('the OpenAI protocol is not touched by C-1: an assistant-first history stays as it is', async () => {
+    useConfig('deepseek', 'openai');
+    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(makeResponse({ choices: [{ message: { content: 'ok' } }] }));
+    await chat('hello', [{ role: 'assistant', content: 'A1' }]);
+    const sent = JSON.parse((global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string) as { messages: Array<{ role: string; content: string }> };
+    expect(sent.messages.map((m) => m.role)).toEqual(['system', 'assistant', 'user']);
+    expect(JSON.stringify(sent)).not.toContain('continuing an earlier conversation');
+  });
+
+  it('the OpenAI protocol is not touched: system stays a role in `messages`, there is no `system` field (K6b is for the Anthropic wire only)', async () => {
+    useConfig('deepseek', 'openai');
+    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(makeResponse({ choices: [{ message: { content: 'ok' } }] }));
+    await chat('hello', [{ role: 'system', content: 'S1' }, { role: 'user', content: 'U1' }]);
+    const sent = JSON.parse((global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string) as { messages: Array<{ role: string; content: string }>; system?: unknown };
+    expect(sent.system).toBeUndefined();
+    expect(sent.messages.map((m) => `${m.role}:${m.content === 'S1' || m.content === 'U1' || m.content === 'hello' ? m.content : '<prompt>'}`)).toEqual(['system:<prompt>', 'system:S1', 'user:U1', 'user:hello']);
+  });
+
+  it('the request that corrects itself (a 400 naming temperature) keeps the same system field and messages in the retry', async () => {
+    useConfig('deepseek');
+    (global.fetch as ReturnType<typeof vi.fn>).mockReset();
+    (global.fetch as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'temperature is deprecated for this model' } }), { status: 400 }))
+      .mockResolvedValueOnce(makeResponse({ content: [{ type: 'text', text: 'ok' }] }));
+    await chat('hello', [{ role: 'system', content: 'S1' }]);
+    const calls = (global.fetch as ReturnType<typeof vi.fn>).mock.calls.map((c) => JSON.parse(c[1].body as string) as { system: unknown[]; messages: unknown[]; temperature?: number });
+    expect(calls).toHaveLength(2);
+    expect(calls[1].temperature).toBeUndefined();
+    expect(calls[1].system).toEqual(calls[0].system);
+    expect(calls[1].messages).toEqual(calls[0].messages);
+    expect(calls[1].system).toHaveLength(2);
+  });
+});
+
+// ─── A key that is not sent is not refused (step 3.3f K8, the debt A-3 of the 3.3e review) ──────────────────────────────────────────────────────
+describe('an unsendable key is refused only where the entry would send it (step 3.3f K8)', () => {
+  const BAD = 'sk-test​key';
+  const SENTENCE = 'This API key cannot be used';
+  const useConfig = (provider: string, protocol: 'openai' | 'anthropic' = 'openai'): void => {
+    mockConfig.get.mockImplementation((key: string) => ({ protocol, model: 'm', provider, language: 'en', apiTimeout: 30000, temperature: 0.7, maxTokens: 4096 } as Record<string, unknown>)[key]);
+  };
+  const sentHeaders = (): Record<string, string> => (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].headers;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    global.fetch = vi.fn().mockImplementation(async () => makeResponse({ choices: [{ message: { content: 'ok' } }], content: [{ type: 'text', text: 'ok' }] }));
+    mockGetApiKey.mockReturnValue(BAD);
+    mockWithRetry.mockImplementation(async (fn: () => Promise<unknown>) => fn());
+    mockResolveBaseUrl.mockImplementation(() => 'https://api.example.com');
+    httpsState.handler = null;
+  });
+  afterEach(() => { httpsState.handler = null; netState.requests = []; mockConfig.get.mockReset(); });
+
+  it('Ollama (auth: none) with such a key stored: chat() sends the request, with no auth header at all, and does not throw', async () => {
+    useConfig('ollama');
+    netState.requests = [];
+    httpsState.handler = fakeHttpRequest('https') as never;
+    await expect(chat('hi')).resolves.toBe('ok');
+    expect(netState.requests).toHaveLength(1);
+    expect(netState.requests[0].headers.map(([name]) => name.toLowerCase())).not.toContain('authorization');
+    expect(JSON.stringify(netState.requests[0].headers)).not.toContain('sk-test');
+  });
+
+  it('the key check of Ollama with such a candidate sends the request without an auth header and answers valid', async () => {
+    await expect(validateApiKey(BAD, 'ollama')).resolves.toEqual({ valid: true });
+    expect(Object.keys(sentHeaders()).map((n) => n.toLowerCase())).toEqual(['content-type']);
+  });
+
+  it('every entry that sends the key still refuses it, with the sentence and before anything is sent: bearer, x-api-key, and bearer-optional (custom)', async () => {
+    // the sentence that names the character (describeUnsendableKey), not the one of the header builder that comes after it
+    const NAMED = 'character 8 of the key is unsendable';
+    for (const [provider, protocol] of [['z.ai', 'openai'], ['openrouter', 'openai'], ['anthropic', 'anthropic'], ['deepseek', 'anthropic'], ['custom', 'openai']] as const) {
+      useConfig(provider, protocol);
+      await expect(chat('hi'), provider).rejects.toThrow(SENTENCE);
+      await expect(chat('hi'), provider).rejects.toThrow(NAMED);
+      await expect(validateApiKey(BAD, provider), `${provider} validate`).rejects.toThrow(NAMED);
+    }
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('the Anthropic protocol follows the entry too: a provider whose Anthropic entry says auth none sends no key and is not refused, one that sends it is', async () => {
+    injectProviders([{ id: 'anth-none', from: 'deepseek', auth: 'none' }, { id: 'anth-bearer', from: 'deepseek', auth: 'bearer' }]);
+    useConfig('anth-none', 'anthropic');
+    await expect(chat('hi')).resolves.toBe('ok');
+    expect(Object.keys(sentHeaders()).map((n) => n.toLowerCase()).sort()).toEqual(['anthropic-version', 'content-type']);
+    (global.fetch as ReturnType<typeof vi.fn>).mockClear();
+    useConfig('anth-bearer', 'anthropic');
+    await expect(chat('hi')).rejects.toThrow('character 8 of the key is unsendable');
+    expect(global.fetch).not.toHaveBeenCalled();
+    resetProviderSource();
+  });
+
+  it('the refusal still comes before the request timer and the abort listener (3.3e review A-2) for the entries that send the key', async () => {
+    vi.useFakeTimers();
+    try {
+      useConfig('z.ai');
+      const signal = new AbortController().signal;
+      const add = vi.spyOn(signal, 'addEventListener');
+      await expect(chat('hi', [], undefined, undefined, undefined, signal)).rejects.toThrow(SENTENCE);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(add).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+// ─── The request limit and the thinking field of a plain chat() (step 3.3f K9: sites A02 A03 A11 A12 A13 of the 3.3a review T-3 had only the corpus) ───
+describe('chat() — max_tokens and the thinking field are those of the protocol, the tier and the kind (step 3.3f K9)', () => {
+  const useConfig = (provider: string, protocol: 'openai' | 'anthropic', model: string, reasoningEffort = 'auto', maxTokens = 4096): void => {
+    mockConfig.get.mockImplementation((key: string) => ({ protocol, model, provider, language: 'en', apiTimeout: 30000, temperature: 0.7, maxTokens, reasoningEffort } as Record<string, unknown>)[key]);
+  };
+  const sentBody = (): Record<string, unknown> => JSON.parse((global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string) as Record<string, unknown>;
+  const ask = async (provider: string, protocol: 'openai' | 'anthropic', model: string, tier = 'auto', maxTokens = 4096): Promise<Record<string, unknown>> => {
+    useConfig(provider, protocol, model, tier, maxTokens);
+    (global.fetch as ReturnType<typeof vi.fn>).mockReset();
+    (global.fetch as ReturnType<typeof vi.fn>).mockImplementation(async () => makeResponse({ choices: [{ message: { content: 'ok' } }], content: [{ type: 'text', text: 'ok' }] }));
+    await chat('hi');
+    return sentBody();
+  };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    global.fetch = vi.fn();
+    mockGetApiKey.mockReturnValue('test-key');
+    mockWithRetry.mockImplementation(async (fn: () => Promise<unknown>) => fn());
+    mockResolveBaseUrl.mockImplementation(() => 'https://api.example.com');
+  });
+  afterEach(() => { mockConfig.get.mockReset(); });
+
+  it('A02: the Anthropic protocol does not get the Responses minimum of 32768: what the user asked for goes out on a model without a floor', async () => {
+    for (const provider of ['deepseek', 'minimax', 'z.ai']) expect((await ask(provider, 'anthropic', 'm', 'auto', 4096)).max_tokens, provider).toBe(4096);
+    expect((await ask('z.ai', 'openai', 'glm-5.3', 'auto', 4096)).max_tokens).toBe(4096);
+  });
+
+  it('A03: the tier the user chose reaches the limit and the thinking field of a plain chat on the OpenAI protocol (max: the 128000 floor of Opus 5.5 and a nested effort)', async () => {
+    const auto = await ask('openrouter', 'openai', 'anthropic/claude-opus-5.5', 'auto');
+    const max = await ask('openrouter', 'openai', 'anthropic/claude-opus-5.5', 'max');
+    expect(auto.max_tokens).toBe(32_768);
+    expect(auto.reasoning).toBeUndefined();
+    expect(max.max_tokens).toBe(128_000);
+    expect(max.reasoning).toEqual({ effort: 'max' });
+  });
+
+  it('A11: the OpenAI protocol carries the thinking effort as reasoning_effort, never in the Anthropic shape', async () => {
+    const body = await ask('openai', 'openai', 'gpt-6.1-sol', 'high');
+    expect(body.reasoning_effort).toBe('high');
+    expect(body.output_config).toBeUndefined();
+    expect(body.thinking).toBeUndefined();
+    expect((await ask('google', 'openai', 'gemini-4-argon', 'high')).reasoning_effort).toBe('high');
+  });
+
+  it('A12: the Anthropic protocol of Anthropic and MiniMax carries it as output_config.effort, never as reasoning_effort', async () => {
+    for (const [provider, model] of [['anthropic', 'claude-opus-5-5'], ['minimax', 'MiniMax-M3.1-Flash']] as const) {
+      const body = await ask(provider, 'anthropic', model, 'high');
+      expect(body.output_config, provider).toEqual({ effort: 'high' });
+      expect(body.reasoning_effort, provider).toBeUndefined();
+    }
+  });
+
+  it('A13: the kind of the provider shapes the field: OpenRouter nests it (reasoning.effort), the others send reasoning_effort', async () => {
+    const router = await ask('openrouter', 'openai', 'anthropic/claude-opus-5.5', 'high');
+    expect(router.reasoning).toEqual({ effort: 'high' });
+    expect(router.reasoning_effort).toBeUndefined();
+    const flat = await ask('z.ai', 'openai', 'glm-5.3', 'high');
+    expect(flat.reasoning_effort).toBe('high');
+    expect(flat.reasoning).toBeUndefined();
   });
 });
