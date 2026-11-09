@@ -1,4 +1,5 @@
 import { logger } from './logger';
+import { KeyNotStoredError, assertConfigFilePrivate, configFileProblem, configStoreKind } from '../config/configStore';
 
 // Native keychain access goes through `@napi-rs/keyring` (Rust binary with
 // prebuilt artifacts — no node-gyp, no prebuild-install). The previous
@@ -46,28 +47,32 @@ const SERVICE_NAME = 'codeep';
  * - macOS: Keychain
  * - Linux: Secret Service API (libsecret)
  * - Windows: Credential Vault
+ *
+ * The `name` of an entry is an OPAQUE string (step 3.4): the account is `api-key-<name>`, the plaintext fallback map is keyed by the same
+ * `name`. For provider keys the name is the SLOT `<provider id>@<origin>` that config/keyStore.ts builds (SCHEMA 16.2); this layer does not
+ * know what a provider or an origin is. Telegram's token is the name `telegram` (telegramCredentials.ts), which is not a provider.
  */
 
 export interface SecureStorage {
-  getApiKey(providerId: string): Promise<string | null>;
-  setApiKey(providerId: string, apiKey: string): Promise<void>;
-  deleteApiKey(providerId: string): Promise<void>;
-  hasApiKey(providerId: string): Promise<boolean>;
+  getApiKey(name: string): Promise<string | null>;
+  setApiKey(name: string, apiKey: string): Promise<void>;
+  deleteApiKey(name: string): Promise<void>;
+  hasApiKey(name: string): Promise<boolean>;
   /** Whether the OS keychain is usable (vs the plaintext-config fallback).
    *  Optional — only SmartStorage (what createSecureStorage returns) implements it. */
   isKeychainAvailable?(): Promise<boolean>;
 }
 
 class KeychainStorage implements SecureStorage {
-  private getAccountName(providerId: string): string {
-    return `api-key-${providerId}`;
+  private getAccountName(name: string): string {
+    return `api-key-${name}`;
   }
 
-  async getApiKey(providerId: string): Promise<string | null> {
+  async getApiKey(name: string): Promise<string | null> {
     try {
       const kr = await loadKeyring();
       if (!kr) return null;
-      const account = this.getAccountName(providerId);
+      const account = this.getAccountName(name);
       const entry = new kr.AsyncEntry(SERVICE_NAME, account);
       return await entry.getPassword();
     } catch (error) {
@@ -76,11 +81,11 @@ class KeychainStorage implements SecureStorage {
     }
   }
 
-  async setApiKey(providerId: string, apiKey: string): Promise<void> {
+  async setApiKey(name: string, apiKey: string): Promise<void> {
     try {
       const kr = await loadKeyring();
       if (!kr) throw new Error('keyring unavailable');
-      const account = this.getAccountName(providerId);
+      const account = this.getAccountName(name);
       const entry = new kr.AsyncEntry(SERVICE_NAME, account);
       await entry.setPassword(apiKey);
     } catch (error) {
@@ -88,11 +93,11 @@ class KeychainStorage implements SecureStorage {
     }
   }
 
-  async deleteApiKey(providerId: string): Promise<void> {
+  async deleteApiKey(name: string): Promise<void> {
     try {
       const kr = await loadKeyring();
       if (!kr) return;
-      const account = this.getAccountName(providerId);
+      const account = this.getAccountName(name);
       const entry = new kr.AsyncEntry(SERVICE_NAME, account);
       await entry.deletePassword();
     } catch (error) {
@@ -100,8 +105,8 @@ class KeychainStorage implements SecureStorage {
     }
   }
 
-  async hasApiKey(providerId: string): Promise<boolean> {
-    const key = await this.getApiKey(providerId);
+  async hasApiKey(name: string): Promise<boolean> {
+    const key = await this.getApiKey(name);
     return key !== null && key.length > 0;
   }
 }
@@ -117,38 +122,57 @@ class FallbackStorage implements SecureStorage {
     this.config = config;
   }
 
-  async getApiKey(providerId: string): Promise<string | null> {
+  async getApiKey(name: string): Promise<string | null> {
     const keys = this.config.get('apiKeys') || {};
     // Only the map's own entries: a provider named `constructor`, `toString` or
     // `__proto__` would otherwise be answered by Object.prototype — a function
     // or an object, handed back as an API key (and `Object.length` passes for a
     // non-empty one in hasApiKey). A stored value that is not a string is not a
     // key either.
-    const key: unknown = Object.prototype.hasOwnProperty.call(keys, providerId) ? keys[providerId] : undefined;
+    const key: unknown = Object.prototype.hasOwnProperty.call(keys, name) ? keys[name] : undefined;
     return typeof key === 'string' && key ? key : null;
   }
 
-  async setApiKey(providerId: string, apiKey: string): Promise<void> {
+  async setApiKey(name: string, apiKey: string): Promise<void> {
+    // A key goes into the PLAIN configuration only when that file is private (SCHEMA 16.2, step 3.4 decision L11) and the configuration is a
+    // real one: in the throw-away configuration of a session that could not save settings (config/configStore.ts, `ephemeral`) nothing
+    // secret is written to a file.
+    if (configStoreKind(this.config) === 'ephemeral') {
+      throw new KeyNotStoredError('The key was not saved: this session cannot save settings, and the system keychain is not available. Set it in the environment instead.');
+    }
+    assertConfigFilePrivate(this.config);
     // A copy, with the entry defined as an own data property rather than
     // assigned: `keys['__proto__'] = apiKey` calls the prototype setter, which
     // drops a string silently (the key is lost) and, given an object, would
     // swap the map's prototype. Defining it stores the name like any other and
     // leaves Object.prototype alone.
-    const keys = { ...(this.config.get('apiKeys') || {}) };
-    Object.defineProperty(keys, providerId, { value: apiKey, enumerable: true, writable: true, configurable: true });
+    const before = this.config.get('apiKeys') || {};
+    const keys = { ...before };
+    Object.defineProperty(keys, name, { value: apiKey, enumerable: true, writable: true, configurable: true });
     this.config.set('apiKeys', keys);
+    // `conf` replaced the file atomically (a new file, mode 0600 as asked, or the target of a link): look again. A file that is still open to
+    // others now (a filesystem without modes) must not keep the key.
+    const problem = configFileProblem(this.config);
+    if (problem !== null) {
+      this.config.set('apiKeys', { ...before });
+      throw new KeyNotStoredError(`The key was not saved in the configuration file: ${problem}.`);
+    }
   }
 
-  async deleteApiKey(providerId: string): Promise<void> {
-    const keys = { ...(this.config.get('apiKeys') || {}) };
+  async deleteApiKey(name: string): Promise<void> {
+    const current = this.config.get('apiKeys') || {};
+    // Nothing to remove: the configuration is not rewritten. A write is an atomic replace of the whole file, and SmartStorage calls this after EVERY keychain
+    // write (to take a plaintext twin out): the first 4.0 start of a user with 24 providers made 48 of them for nothing (review L-1).
+    if (!Object.prototype.hasOwnProperty.call(current, name)) return;
+    const keys = { ...current };
     // Own entries only, which is all `delete` ever removes; the copy above keeps
     // an own `__proto__` entry an own entry.
-    delete keys[providerId];
+    delete keys[name];
     this.config.set('apiKeys', keys);
   }
 
-  async hasApiKey(providerId: string): Promise<boolean> {
-    const key = await this.getApiKey(providerId);
+  async hasApiKey(name: string): Promise<boolean> {
+    const key = await this.getApiKey(name);
     return key !== null && key.length > 0;
   }
 }
@@ -197,14 +221,14 @@ class SmartStorage implements SecureStorage {
     return this.useKeychain;
   }
 
-  async getApiKey(providerId: string): Promise<string | null> {
+  async getApiKey(name: string): Promise<string | null> {
     await this.ensureKeychainTested();
 
     if (this.useKeychain) {
-      const key = await this.keychain.getApiKey(providerId);
+      const key = await this.keychain.getApiKey(name);
       if (key) return key;
     }
-    const fromFallback = await this.fallback.getApiKey(providerId);
+    const fromFallback = await this.fallback.getApiKey(name);
     // Migration note (Linux/Windows only): keys stored by the old keytar
     // addon live under a different credential-store naming than keyring-rs
     // uses, so they're invisible here — and the plaintext copies were
@@ -223,42 +247,42 @@ class SmartStorage implements SecureStorage {
     return fromFallback;
   }
 
-  async setApiKey(providerId: string, apiKey: string): Promise<void> {
+  async setApiKey(name: string, apiKey: string): Promise<void> {
     await this.ensureKeychainTested();
     
     if (this.useKeychain) {
       try {
-        await this.keychain.setApiKey(providerId, apiKey);
+        await this.keychain.setApiKey(name, apiKey);
         // Remove from fallback if it was there
-        await this.fallback.deleteApiKey(providerId);
+        await this.fallback.deleteApiKey(name);
         return;
       } catch (error) {
         this.useKeychain = false;
         logger.warn(
-          `Keychain write failed for '${providerId}'. API key will be stored as plaintext in config. Error: ${error}`
+          `Keychain write failed for '${name}'. API key will be stored as plaintext in config. Error: ${error}`
         );
       }
     }
-    await this.fallback.setApiKey(providerId, apiKey);
+    await this.fallback.setApiKey(name, apiKey);
   }
 
-  async deleteApiKey(providerId: string): Promise<void> {
+  async deleteApiKey(name: string): Promise<void> {
     await this.ensureKeychainTested();
     
     if (this.useKeychain) {
-      await this.keychain.deleteApiKey(providerId);
+      await this.keychain.deleteApiKey(name);
     }
-    await this.fallback.deleteApiKey(providerId);
+    await this.fallback.deleteApiKey(name);
   }
 
-  async hasApiKey(providerId: string): Promise<boolean> {
+  async hasApiKey(name: string): Promise<boolean> {
     await this.ensureKeychainTested();
     
     if (this.useKeychain) {
-      const hasKeychain = await this.keychain.hasApiKey(providerId);
+      const hasKeychain = await this.keychain.hasApiKey(name);
       if (hasKeychain) return true;
     }
-    return this.fallback.hasApiKey(providerId);
+    return this.fallback.hasApiKey(name);
   }
 }
 
@@ -269,13 +293,13 @@ export async function migrateApiKeysToKeychain(config: any): Promise<void> {
   const storage = new SmartStorage(config);
   const apiKeys = config.get('apiKeys') || {};
   
-  for (const [providerId, apiKey] of Object.entries(apiKeys)) {
+  for (const [name, apiKey] of Object.entries(apiKeys)) {
     if (typeof apiKey === 'string' && apiKey.length > 0) {
       try {
-        await storage.setApiKey(providerId, apiKey);
-        logger.info(`Migrated API key for ${providerId} to secure storage`);
+        await storage.setApiKey(name, apiKey);
+        logger.info(`Migrated API key for ${name} to secure storage`);
       } catch (error) {
-        logger.error(`Failed to migrate API key for ${providerId}`);
+        logger.error(`Failed to migrate API key for ${name}`);
       }
     }
   }

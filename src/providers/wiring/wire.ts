@@ -408,7 +408,7 @@ export async function runCase(spec: WSpec): Promise<Cells> {
         : baseOf(baseLabel, provider);
       // A hand-made snapshot (3.3e: RequestTarget carries `auth` and the ready headers). The headers are the ones the 3.14.0 callers built from `x-api-key`/`Bearer`.
       const target = Object.freeze({
-        providerId: provider, protocol: stored as 'openai', baseUrl: base as string, apiKey: FAKE_KEY, omitted: [] as const,
+        providerId: provider, protocol: stored as 'openai', baseUrl: base as string, origin: null as string | null, apiKey: FAKE_KEY, omitted: [] as const,
         auth: storedLabel === 'anthropic' ? 'x-api-key' as const : 'bearer' as const,
         headers: Object.freeze<Record<string, string>>(storedLabel === 'anthropic' ? { 'x-api-key': FAKE_KEY, 'anthropic-version': '2023-06-01' } : { Authorization: `Bearer ${FAKE_KEY}` }),
       });

@@ -3,16 +3,19 @@ import { existsSync, readdirSync, readFileSync, unlinkSync, statSync, renameSync
 import { join, dirname, relative, resolve, sep, isAbsolute } from 'path';
 import { randomUUID } from 'crypto';
 
-import { PROVIDERS, getProvider } from './providers';
 import { defaultBaseUrlFor } from './providerRequest';
-import { defaultStoredProtocol, providerIds, providerInfo, replacementFor } from './providerRegistry';
+import { defaultStoredProtocol, providerFor, providerIds, providerInfo, replacementFor } from './providerRegistry';
 import { openAIWireSetting, type OpenAIWire } from './openaiWire';
 import { selectAgentWire } from './providerWire';
 import { logSession } from '../utils/logger';
 import { createSecureStorage, type SecureStorage } from '../utils/keychain';
 import { isSafeProjectDir, readProjectFile, writeFileNoFollow, writeProjectFile } from '../utils/projectPaths';
 import { ensurePrivateDir, writePrivateFile } from '../utils/privateFiles';
-import { openConfigStore } from './configStore';
+import { configStoreKind, openConfigStore } from './configStore';
+import { createKeyStore } from './keyStore';
+import type { KeyConfig, KeyStore } from './keyStore';
+import { originOf } from './keyOrigin';
+import type { ApprovedTriple } from './keyApproval';
 
 interface Session {
   name: string;
@@ -205,12 +208,19 @@ export interface ConfigSchema {
    *  can list/load configured providers without probing the keychain for all
    *  providers. Secrets themselves never live here. */
   configuredProviderIds: string[];
+  /** Step 3.4 (SCHEMA 16.2): the non-secret index of the SLOTS `<provider id>@<origin>` that have a key stored. It replaces `configuredProviderIds` as the
+   *  source of truth; the old list is still READ (to adopt a 3.x record once) and no longer written. */
+  configuredProviders: string[];
+  /** Step 3.4 (SCHEMA 16.3): the (provider id, origin, variable) triples the user approved for reading an environment variable. Read and written only
+   *  when the configuration is a real one (not the throw-away `ephemeral` store); a configuration inside a project is never used. */
+  approvedEnvKeys: ApprovedTriple[];
   /** True once legacy plaintext keys (providerApiKeys / apiKey) have been
    *  migrated into secure storage and wiped from the config file. */
   keysSecured: boolean;
   /** Plaintext fallback key map used by utils/keychain.ts ONLY when the OS
    *  keychain is unavailable. Swept into the keychain once it becomes available
-   *  (see sweepFallbackKeysToKeychain). Empty {} on keychain-capable systems. */
+   *  (see keyStore.ts `sweepBoundPlaintext`). Since step 3.4 the entries are keyed by the SLOT `<id>@<origin>`; an old entry keyed by the bare id
+   *  is only read (adopted once), never deleted. Empty {} on keychain-capable systems. */
   apiKeys?: Record<string, string>;
   /** Master switch for automatic cloud uploads (usage stats, session
    *  transcripts, progress, memory notes). Default true; set false to opt out.
@@ -418,6 +428,8 @@ function createConfig(): Conf<ConfigSchema> {
     projectPermissions: [],
     providerApiKeys: [],
     configuredProviderIds: [],
+    configuredProviders: [],
+    approvedEnvKeys: [],
     keysSecured: false,
     apiKeys: {},
     telemetry: true,
@@ -504,114 +516,31 @@ const GLOBAL_SESSIONS_DIR = join(GLOBAL_BASE_DIR, 'sessions');
 // Ensure global sessions directory exists (owner-only: these are conversations)
 ensurePrivateDir(GLOBAL_SESSIONS_DIR);
 
-// In-memory cache for API keys (populated on first access)
-const apiKeyCache = new Map<string, string>();
-
 // ── Secure key storage (OS keychain, plaintext-config fallback) ──────────────
-// API keys persist in the OS keychain via utils/keychain.ts. The cache above is
-// the synchronous read path (getApiKey); the keychain is the async persistence
-// layer (set/load). A non-secret `configuredProviderIds` index in config tells
-// us which providers have a key without probing the keychain for every provider.
+// Keys belong to a SLOT, `<provider id>@<origin>` (step 3.4, SCHEMA 16): utils/keychain.ts stores them under that name, config/keyStore.ts is the
+// one resolver (approved environment variable first, then the stored key) and the one place that adopts a 3.x record. This module gives it the
+// configuration, the storage, the environment and the two facts it cannot know, and exposes the functions the rest of the program calls.
+// None of them answers for a provider id alone: they all take the ORIGIN the key is for (`keyOriginOf` is the one helper that works out where a
+// provider sends today).
 let _secureKeyStore: SecureStorage | null = null;
 function secureKeyStore(): SecureStorage {
   if (!_secureKeyStore) _secureKeyStore = createSecureStorage(config);
   return _secureKeyStore;
 }
 
-function addConfiguredProviderId(providerId: string): void {
-  const ids = config.get('configuredProviderIds') || [];
-  if (!ids.includes(providerId)) {
-    config.set('configuredProviderIds', [...ids, providerId]);
+let _keyStore: KeyStore | null = null;
+function keyStore(): KeyStore {
+  if (!_keyStore) {
+    _keyStore = createKeyStore({
+      config: config as unknown as KeyConfig,
+      secure: secureKeyStore,
+      env: () => process.env,
+      envNames: (providerId) => providerFor(providerId)?.envKey ?? [],
+      effectiveOrigin: keyOriginOf,
+      kind: () => configStoreKind(config),
+    });
   }
-}
-
-function removeConfiguredProviderId(providerId: string): void {
-  const ids = config.get('configuredProviderIds') || [];
-  if (ids.includes(providerId)) {
-    config.set('configuredProviderIds', ids.filter(id => id !== providerId));
-  }
-}
-
-let _migrationPromise: Promise<void> | null = null;
-/**
- * One-time migration of legacy PLAINTEXT keys (the `providerApiKeys` array and
- * the very-old single `apiKey` field) into secure storage, then wipe the
- * plaintext from the config file. Idempotent and guarded so concurrent callers
- * share a single run. Each key's plaintext is wiped only after its write to
- * secure storage actually succeeds; any key that fails to persist is retained
- * and `keysSecured` stays false so the next startup retries — the last copy of
- * a secret is never destroyed before a new copy is confirmed.
- */
-async function migrateKeysToSecureStorage(): Promise<void> {
-  if (config.get('keysSecured')) return;
-  // Dedupe concurrent callers (loadApiKey + loadAllApiKeys at startup) onto a
-  // single run; cleared in finally so a later un-secured state can re-migrate.
-  if (!_migrationPromise) {
-    _migrationPromise = (async () => {
-      const store = secureKeyStore();
-      const legacyArray = config.get('providerApiKeys') || [];
-      // Only drain entries we actually persisted; keep failures so the next
-      // startup retries instead of destroying the last copy of a key.
-      const failed: ProviderApiKey[] = [];
-      for (const entry of legacyArray) {
-        if (!entry?.providerId || !entry?.apiKey) continue;
-        try {
-          await store.setApiKey(entry.providerId, entry.apiKey);
-          addConfiguredProviderId(entry.providerId);
-        } catch {
-          failed.push(entry);
-        }
-      }
-      const legacySingle = config.get('apiKey');
-      let legacySingleMigrated = false;
-      if (legacySingle) {
-        try {
-          await store.setApiKey('z.ai', legacySingle);
-          addConfiguredProviderId('z.ai');
-          legacySingleMigrated = true;
-        } catch { /* keep the legacy field for retry */ }
-      }
-      // Wipe only the plaintext that made it into secure storage.
-      config.set('providerApiKeys', failed);
-      if (legacySingle && legacySingleMigrated) config.set('apiKey', '');
-      // Mark secured only when everything migrated; a partial failure retries.
-      if (failed.length === 0 && (!legacySingle || legacySingleMigrated)) {
-        config.set('keysSecured', true);
-      }
-    })();
-  }
-  try { await _migrationPromise; } finally { _migrationPromise = null; }
-}
-
-let _sweepPromise: Promise<void> | null = null;
-/**
- * If the OS keychain is now available but API keys are still sitting in the
- * plaintext `apiKeys` fallback map (written by utils/keychain.ts while the
- * keychain was unavailable on a prior run), move each into the keychain. The
- * keychain write also deletes the entry from the plaintext fallback map, so a
- * successful sweep leaves no plaintext behind. Cheap no-op when the map is
- * empty or the keychain is unavailable; deduped for concurrent callers. Runs
- * independently of `keysSecured` so a key written during a keychain outage is
- * still swept up later.
- */
-async function sweepFallbackKeysToKeychain(): Promise<void> {
-  if (!_sweepPromise) {
-    _sweepPromise = (async () => {
-      const store = secureKeyStore();
-      // Only sweep when the keychain is actually usable; otherwise leave the
-      // plaintext fallback in place (there's nowhere safer to move it).
-      if (!store.isKeychainAvailable || !(await store.isKeychainAvailable())) return;
-      const plaintext = config.get('apiKeys') || {};
-      for (const [providerId, apiKey] of Object.entries(plaintext)) {
-        if (typeof apiKey !== 'string' || !apiKey) continue;
-        try {
-          await store.setApiKey(providerId, apiKey); // writes keychain + deletes from fallback map
-          addConfiguredProviderId(providerId);
-        } catch { /* keep the plaintext entry on failure — never lose a key */ }
-      }
-    })();
-  }
-  try { await _sweepPromise; } finally { _sweepPromise = null; }
+  return _keyStore;
 }
 
 export const LANGUAGES: Record<string, string> = {
@@ -634,62 +563,59 @@ export const PROTOCOLS: Record<string, string> = {
   'anthropic': 'Anthropic Protocol',
 };
 
-// Get API key for current or specified provider
 /**
- * Load API key from config into cache
+ * The origin the provider sends its requests to today: the address of its entry for the stored protocol (for the active provider; else the
+ * protocol the provider starts on), the user's override included (`ollamaUrl`, `customBaseUrl`, OPENAI_BASE_URL: resolveBaseUrl). The one answer to
+ * "which origin is the key of this provider for" wherever a caller means "the key the provider uses now" (the login, `/logout`, the key check at
+ * start, the headless review, the hosted tools). Null when the provider has no address (retired, unknown, a name like `constructor`) or the address is
+ * not an http(s) origin: there is then no slot, no key, nothing to send.
  */
-export async function loadApiKey(providerId?: string): Promise<string> {
-  const provider = providerId || config.get('provider');
-
-  // Check environment variable first
-  const fromEnv = envApiKey(provider);
-  if (fromEnv) {
-    apiKeyCache.set(provider, fromEnv);
-    return fromEnv;
+export function keyOriginOf(providerId: string): string | null {
+  const active = config.get('provider') === providerId ? config.get('protocol') : undefined;
+  for (const protocol of [active, defaultStoredProtocol(providerId)]) {
+    if (protocol !== 'openai' && protocol !== 'anthropic') continue;
+    const origin = originOf(resolveBaseUrl(providerId, protocol));
+    if (origin !== null) return origin;
   }
-
-  const stored = await loadStoredApiKey(provider);
-  if (stored) {
-    apiKeyCache.set(provider, stored);
-    return stored;
-  }
-
-  return '';
+  return null;
 }
 
 /**
- * A provider's key from the environment: its own variable, and for z.ai the
- * legacy ZAI_API_KEY and ZHIPUAI_API_KEY too; '' when there is none. What
- * loadApiKey reads first, and what `codeep account push` leaves out and names
- * (utils/accountSync.ts) — from process.env, without a keychain read.
+ * The key for the address a request goes to: the key of (provider, origin of `address`). For a caller that sends to an address of its own
+ * (a model list, a hosted tool): the key of ANOTHER origin of the same provider is not sent there. '' when the address has no origin.
  */
-export function envApiKey(providerId: string): string {
-  const envKey = getProvider(providerId)?.envKey;
-  if (envKey && process.env[envKey]) return process.env[envKey]!;
-  // Legacy env vars for z.ai
-  if (providerId === 'z.ai') return process.env.ZAI_API_KEY || process.env.ZHIPUAI_API_KEY || '';
-  return '';
+export function getApiKeyForAddress(providerId: string, address: string): string {
+  return keyStore().get(providerId, originOf(address));
 }
 
 /**
- * The key stored on this machine for a provider — in the system keychain, or
- * the plain-text config fallback — and never one from the environment. It is
- * what loadApiKey falls back to after the environment variables, and it
- * leaves the cache alone. `codeep account push` uploads only these
- * (utils/accountSync.ts): a key a shell exports is the shell's, not this
- * machine's to put on codeep.dev.
+ * Load the key of (provider, origin) into the cache: the approved environment variable first, else the stored key (a 3.x record is adopted once
+ * first: keyStore.ts). Resolves '' when there is none.
  */
-export async function loadStoredApiKey(providerId: string): Promise<string> {
-  // Secure storage (OS keychain). Migrate any legacy plaintext keys first.
-  await migrateKeysToSecureStorage();
-  const key = await secureKeyStore().getApiKey(providerId);
-  // A string or nothing: the plain-text map answers a name like `constructor`
-  // with Object's own member.
-  return typeof key === 'string' ? key : '';
+export async function loadApiKey(providerId: string, origin: string | null): Promise<string> {
+  return keyStore().load(providerId, origin);
 }
 
 /**
- * Whether keys go to the system keychain — false once Codeep has fallen back
+ * A provider's key from the environment alone, for (provider, origin): the first set, non-empty variable of its `envKey`, and only when the triple
+ * (provider, origin, variable) is approved (SCHEMA 16.3). '' when there is none. What `codeep account push` leaves out and names
+ * (utils/accountSync.ts) - from process.env, without a keychain read.
+ */
+export function envApiKey(providerId: string, origin: string | null): string {
+  return keyStore().envKey(providerId, origin);
+}
+
+/**
+ * The key stored on this machine for (provider, origin) - in the system keychain, or the plain-text config fallback - and never one from the
+ * environment. It leaves the cache alone. `codeep account push` uploads only these (utils/accountSync.ts): a key a shell exports is the shell's,
+ * not this machine's to put on codeep.dev.
+ */
+export async function loadStoredApiKey(providerId: string, origin: string | null): Promise<string> {
+  return keyStore().loadStored(providerId, origin);
+}
+
+/**
+ * Whether keys go to the system keychain - false once Codeep has fallen back
  * to the plain-text config, because there is no keychain or it refused a
  * write. `codeep account sync` says so when the keys it stored went there.
  */
@@ -699,73 +625,31 @@ export async function keychainInUse(): Promise<boolean> {
 }
 
 /**
- * Load API keys for ALL providers into cache
- * Should be called at app startup
+ * Load API keys for ALL providers into cache. Should be called at app startup. Adopts the 3.x records of the providers the old stores name (once
+ * per provider, only a provider with no slot yet), moves bound plaintext into the keychain when it is usable, and reads every slot of the index.
  */
 export async function loadAllApiKeys(): Promise<void> {
-  // Migrate any legacy plaintext keys, then sweep any keychain-fallback plaintext
-  // up into the keychain (no-op when none / keychain unavailable), then load all
-  // from secure storage using the non-secret configuredProviderIds index.
-  await migrateKeysToSecureStorage();
-  await sweepFallbackKeysToKeychain();
-  const store = secureKeyStore();
-  for (const providerId of (config.get('configuredProviderIds') || [])) {
-    const key = await store.getApiKey(providerId);
-    if (key) apiKeyCache.set(providerId, key);
-  }
-
-  // Also check environment variables for each provider
-  for (const [providerId, providerConfig] of Object.entries(PROVIDERS)) {
-    if (providerConfig.envKey) {
-      const envKey = process.env[providerConfig.envKey];
-      if (envKey) {
-        apiKeyCache.set(providerId, envKey);
-      }
-    }
-  }
-  
-  // Legacy env vars for z.ai (the legacy `apiKey` config field is migrated into
-  // secure storage by migrateKeysToSecureStorage above).
-  if (!apiKeyCache.get('z.ai')) {
-    if (process.env.ZAI_API_KEY) {
-      apiKeyCache.set('z.ai', process.env.ZAI_API_KEY);
-    } else if (process.env.ZHIPUAI_API_KEY) {
-      apiKeyCache.set('z.ai', process.env.ZHIPUAI_API_KEY);
-    }
-  }
+  return keyStore().loadAll();
 }
 
 /**
- * Get API key synchronously from cache (must call loadAllApiKeys first)
+ * The key for (provider, origin) from what is loaded: the approved environment first, then the cache (must call loadAllApiKeys / loadApiKey first).
  */
-export function getApiKey(providerId?: string): string {
-  const provider = providerId || config.get('provider');
-  return apiKeyCache.get(provider) || '';
+export function getApiKey(providerId: string, origin: string | null): string {
+  return keyStore().get(providerId, origin);
 }
 
 /**
- * Set API key — persists to secure storage (OS keychain), never plaintext.
- * Returns a promise, but updates the synchronous cache first so callers that
- * fire-and-forget still see the key immediately via getApiKey().
+ * Set the API key for (provider, origin) - persists to secure storage (OS keychain), else the private plaintext config; never to the old fields.
+ * Returns a promise, but updates the synchronous cache first so callers that fire-and-forget still see the key immediately via getApiKey().
+ * Throws `KeyNotStoredError` (utils/keychain.ts, configStore.ts) when the key cannot be kept: no valid address, or no private place for it.
  */
-export async function setApiKey(key: string, providerId?: string): Promise<void> {
-  const provider = providerId || config.get('provider');
-
-  // Update cache immediately so synchronous getApiKey() works right away.
-  apiKeyCache.set(provider, key);
-
-  // Persist to secure storage (keychain, or plaintext-config fallback if the
-  // keychain is unavailable — utils/keychain.ts warns in that case). Let a hard
-  // persistence failure propagate so callers can report it instead of claiming
-  // success; the index + secured flag are set only after a confirmed write.
-  await secureKeyStore().setApiKey(provider, key);
-  addConfiguredProviderId(provider);
-  // No plaintext key was written here, so the store is already "secured".
-  config.set('keysSecured', true);
+export async function setApiKey(key: string, providerId: string, origin: string | null): Promise<void> {
+  return keyStore().set(key, providerId, origin);
 }
 
-export function getMaskedApiKey(providerId?: string): string {
-  const key = getApiKey(providerId);
+export function getMaskedApiKey(providerId: string, origin: string | null): string {
+  const key = getApiKey(providerId, origin);
   if (key.length > 4) {
     return '*'.repeat(key.length - 4) + key.slice(-4);
   }
@@ -773,12 +657,29 @@ export function getMaskedApiKey(providerId?: string): string {
 }
 
 /**
- * Get list of providers that have API keys configured
+ * Get list of providers that have API keys configured (a stored slot, or a 3.x index entry not adopted yet).
  */
 export function getConfiguredProviders(): { id: string; name: string }[] {
-  const ids = config.get('configuredProviderIds') || [];
-  return ids.map(id => ({ id, name: providerInfo(id)?.name || id }));
+  return keyStore().configuredIds().map(id => ({ id, name: providerInfo(id)?.name || id }));
 }
+
+/** The origins the provider has a stored key for (SCHEMA 16.1: one slot per origin). */
+export function storedKeyOrigins(providerId: string): string[] {
+  return keyStore().slotOrigins(providerId);
+}
+
+// ── Approval of environment variables (SCHEMA 16.3) ──────────────────────────
+/** Whether the triple (provider id, origin, variable) may be read from the environment: a built-in template at its own origin, or a listed triple. */
+export function isEnvApproved(providerId: string, origin: string | null, variable: string): boolean {
+  return keyStore().approved(providerId, origin, variable);
+}
+/** The first variable of the provider's `envKey` that is set but not approved for this origin (its name, never the value), or null. */
+export function unapprovedEnvVariable(providerId: string, origin: string | null): string | null {
+  return keyStore().unapprovedVariable(providerId, origin);
+}
+export const listApprovedEnvKeys = (): ApprovedTriple[] => keyStore().approvals();
+export const approveEnvKey = (triple: ApprovedTriple): void => keyStore().approve(triple);
+export const revokeEnvKey = (triple: ApprovedTriple): void => keyStore().revoke(triple);
 
 /**
  * Whether automatic cloud uploads are allowed (usage stats, session
@@ -833,31 +734,23 @@ export function keySyncForcedOffByEnv(): boolean {
 }
 
 /**
- * Clear API key for a specific provider.
+ * Clear the API key of a provider: EVERY slot it has (any origin) and its 3.x records, or the next start would adopt a logged-out key again.
  *
- * Resolves `true` once the key is gone from secure storage. A keychain that
- * refuses the delete is swallowed a layer down (keychain.ts logs it at debug),
- * so the outcome is verified by reading the key back: when it is still there
- * nothing is changed and this resolves `false` — the caller has to say so
- * rather than report a logout that left the key on disk.
+ * Resolves `true` once the key is gone from secure storage. A keychain that refuses the delete is swallowed a layer down (keychain.ts logs it at
+ * debug), so the outcome is verified by reading the key back: when it is still there that slot is left as it is and this resolves `false` - the
+ * caller has to say so rather than report a logout that left the key on disk.
  */
 export async function clearApiKey(providerId: string): Promise<boolean> {
-  const store = secureKeyStore();
-  try { await store.deleteApiKey(providerId); } catch { /* verified below */ }
-  if (await store.hasApiKey(providerId)) return false;
-
-  apiKeyCache.delete(providerId);
-  removeConfiguredProviderId(providerId);
-  return true;
+  return keyStore().clear(providerId);
 }
 
-export async function isConfiguredAsync(providerId?: string): Promise<boolean> {
-  const key = await loadApiKey(providerId);
+export async function isConfiguredAsync(providerId: string, origin: string | null): Promise<boolean> {
+  const key = await loadApiKey(providerId, origin);
   return Boolean(key);
 }
 
-export function isConfigured(providerId?: string): boolean {
-  return Boolean(getApiKey(providerId));
+export function isConfigured(providerId: string, origin: string | null): boolean {
+  return Boolean(getApiKey(providerId, origin));
 }
 
 // Get current provider info
@@ -897,7 +790,7 @@ export function setProvider(providerId: string): boolean {
   
   // Load API key for the new provider into cache
   // This is async but we fire-and-forget since the key will be loaded before next API call
-  loadApiKey(providerId).catch(() => { /* key will be fetched again on next API call */ });
+  loadApiKey(providerId, keyOriginOf(providerId)).catch(() => { /* key will be fetched again on next API call */ });
   
   return true;
 }
@@ -931,6 +824,9 @@ interface OpenRouterModelEntry {
 let openRouterCache: { fetchedAt: number; models: { id: string; name: string; description: string }[] } | null = null;
 const OPENROUTER_CACHE_TTL_MS = 5 * 60 * 1000;
 
+/** The address the OpenRouter catalogue is fetched from: the key sent with it is the key of THIS origin (commands.ts asks `getApiKeyForAddress`). */
+export const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
+
 export async function fetchOpenRouterModels(apiKey?: string): Promise<{ id: string; name: string; description: string }[] | null> {
   if (openRouterCache && Date.now() - openRouterCache.fetchedAt < OPENROUTER_CACHE_TTL_MS) {
     return openRouterCache.models;
@@ -938,7 +834,7 @@ export async function fetchOpenRouterModels(apiKey?: string): Promise<{ id: stri
   try {
     const headers: Record<string, string> = { 'Accept': 'application/json' };
     if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
-    const res = await fetch('https://openrouter.ai/api/v1/models', {
+    const res = await fetch(OPENROUTER_MODELS_URL, {
       headers,
       signal: AbortSignal.timeout(10_000),
     });
@@ -1177,10 +1073,11 @@ const MAX_SESSION_BYTES = 64 * 1024 * 1024;
  * history, so a symlink — outside the project or inside it — is not followed.
  * Every session is read this way, the global ones too: there is no special case
  * for the global sessions directory, because it is not always the user's alone.
- * When the configuration directory falls back to `<cwd>/.codeep` (the standard
- * one cannot be used), or CODEEP_CONFIG_DIR points into a project, the global
- * sessions directory IS the project's, and a committed `sessions/x.json ->
- * ~/.aws/credentials` would be followed by a plain read.
+ * When CODEEP_CONFIG_DIR points into a project, the global sessions directory
+ * IS the project's, and a committed `sessions/x.json -> ~/.aws/credentials`
+ * would be followed by a plain read. (Until 4.0 the configuration directory
+ * also fell back to `<cwd>/.codeep` when the standard one could not be used;
+ * that fallback is gone, a throw-away directory of ours replaces it.)
  *
  * The reader needs a root to walk down from: the project when the file lies in
  * its `.codeep` (every directory from the project down must be a real one), the

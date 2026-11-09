@@ -13,6 +13,7 @@ import { chat, setProjectContext } from '../api/index';
 import { getZaiVisionConfig, getMinimaxMcpConfig, callZaiVisionApi, callMinimaxApi } from '../utils/mcpIntegration';
 import {
   config,
+  keyOriginOf,
   loadApiKey,
   loadAllApiKeys,
   getCurrentProvider,
@@ -73,6 +74,8 @@ import { recordPromptInLedger } from '../utils/usageLedger';
 import { welcomeContent } from './welcome';
 import { watchConfig, type ConfigWatch } from './configWatch';
 import { syncKeysLoginHint } from '../utils/accountSync';
+import { envApprovalNotice } from '../utils/keysCommand';
+import { takeConfigStoreNotice } from '../config/configStore';
 
 // ─── Global state ─────────────────────────────────────────────────────────────
 
@@ -508,7 +511,7 @@ async function handleCommand(command: string, args: string[]): Promise<void> {
 
 async function showLoginFlow(): Promise<string | null> {
   const providers = listProviders().map(p => ({ id: p.id, name: p.name, description: p.description, subscribeUrl: p.keyUrl, noApiKey: p.noApiKey }));
-  return runLoginFlow({ providers, setProvider, setApiKey, hint: syncKeysLoginHint() });
+  return runLoginFlow({ providers, setProvider, setApiKey: (key, providerId) => setApiKey(key, providerId, keyOriginOf(providerId)), hint: syncKeysLoginHint() });
 }
 
 // ─── Session picker ───────────────────────────────────────────────────────────
@@ -550,6 +553,11 @@ export async function main(): Promise<void> {
   // prompt that happens to say `review` or start with `-v` stays a prompt.
   const launch = parseLaunchArgs(process.argv.slice(2));
 
+  // The settings of this session cannot be saved (the configuration folder is not writable and a throw-away one is used: config/configStore.ts, step 3.4 L10):
+  // said once. A launch that has no TUI says it on stderr; the TUI says it when it is up (and before its login screen).
+  const configNotice = takeConfigStoreNotice();
+  if (configNotice !== null && launch.kind !== 'chat') process.stderr.write(`${configNotice}\n`);
+
   // On Omarchy, keep Codeep's record in the bar's Agents panel current
   // (omarchyAgents.ts). Before any mode returns: the TUI and
   // `review --ai` both spend tokens, and each refreshes the record from the
@@ -576,6 +584,12 @@ export async function main(): Promise<void> {
     process.exit(await runUsageCommand(launch.args));
   }
 
+  // Which environment variables may supply a key for which address (SCHEMA 16.3): no TUI, no network, no key printed.
+  if (launch.kind === 'keys') {
+    const { runKeysCommand } = await import('../utils/keysCommand.js');
+    process.exit(await runKeysCommand(launch.args));
+  }
+
   if (launch.kind === 'version') {
     console.log(`Codeep v${getCurrentVersion()}`);
     process.exit(0);
@@ -599,6 +613,7 @@ Usage:
   codeep hook install   Install a git pre-commit hook running \`codeep review\`
   codeep hook uninstall Remove the Codeep git hook
   codeep usage        What Codeep used: today, 7 days, all time, by model (--json, --days N)
+  codeep keys list    Which environment variables may supply a key, for which address (approve | revoke)
   codeep --version    Show version
   codeep --help       Show this help
 
@@ -745,9 +760,14 @@ Commands (in chat):
   // repairs a machine whose one registration at link time happened to fail —
   // which until now left it syncing, unlisted, and impossible to revoke.
   ensureDeviceRegistered();
-  let apiKey: string | null = await loadApiKey();
+  const activeProvider = config.get('provider');
+  let apiKey: string | null = await loadApiKey(activeProvider, keyOriginOf(activeProvider));
+  // A variable of the provider that is set but not approved for the address it sends to (SCHEMA 16.3): said once, with the command that approves it (step 3.4 L8, L16)
+  const envNotice = envApprovalNotice(activeProvider);
 
   if (!apiKey && providerInfo(config.get('provider'))?.noApiKey !== true) {
+    if (configNotice !== null) console.log(`\n${configNotice}`);
+    if (envNotice !== null) console.log(`\n${envNotice}`);
     const newKey = await showLoginFlow();
     if (!newKey) { console.log('\nSetup cancelled.'); process.exit(0); }
     apiKey = newKey;
@@ -996,6 +1016,9 @@ Commands (in chat):
       }
     })();
   }
+
+  if (configNotice !== null) app.notify(configNotice, 8000);
+  if (envNotice !== null && apiKey) app.notify(envNotice, 8000);
 
   // Check for updates in background — show notify if new version available
   checkForUpdates().then(info => {

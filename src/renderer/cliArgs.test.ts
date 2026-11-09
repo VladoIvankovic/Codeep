@@ -40,6 +40,15 @@ describe('parseLaunchArgs — the subcommands that were there before', () => {
     expect(parseLaunchArgs(['usage', '-v'])).toEqual({ kind: 'usage', args: ['-v'] });
   });
 
+  it('hands keys its words, before --help and --version (step 3.4), and a prompt that merely contains "keys" stays a prompt', () => {
+    expect(parseLaunchArgs(['keys'])).toEqual({ kind: 'keys', args: [] });
+    expect(parseLaunchArgs(['keys', 'list'])).toEqual({ kind: 'keys', args: ['list'] });
+    expect(parseLaunchArgs(['keys', '--help'])).toEqual({ kind: 'keys', args: ['--help'] });
+    expect(parseLaunchArgs(['keys', 'approve', 'openai', 'http://p.test', 'OPENAI_API_KEY'])).toEqual({ kind: 'keys', args: ['approve', 'openai', 'http://p.test', 'OPENAI_API_KEY'] });
+    expect(parseLaunchArgs(['--', 'keys', 'list'])).toMatchObject({ kind: 'chat', prompt: 'keys list' });
+    expect(parseLaunchArgs(['-p', 'keys'])).toMatchObject({ kind: 'chat', prompt: 'keys' });
+  });
+
   it('hands account its subcommand', () => {
     expect(parseLaunchArgs(['account'])).toEqual({ kind: 'account', args: [] });
     expect(parseLaunchArgs(['account', 'sync'])).toEqual({ kind: 'account', args: ['sync'] });

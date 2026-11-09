@@ -59,6 +59,7 @@ beforeEach(() => {
   config.set('syncKeysToCloud', true);
   config.set('apiKeys', {});
   config.set('configuredProviderIds', []);
+  config.set('configuredProviders', []);
 });
 
 afterEach(() => {
@@ -66,18 +67,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** The origin of each built-in template these tests store keys at (written out: the origin a bare cloud id is bound to). */
+const ORIGIN: Record<string, string> = {'openai': 'https://api.openai.com', 'anthropic': 'https://api.anthropic.com', 'z.ai': 'https://api.z.ai', 'ollama': 'http://localhost:11434', 'custom': 'http://localhost:8000'};
+
 describe('codeep account push and the keychain', () => {
   it('reads each stored key once', async () => {
-    await setApiKey('sk-openai-STORED-0123456789', 'openai');
-    await setApiKey('sk-ant-STORED-0123456789', 'anthropic');
+    await setApiKey('sk-openai-STORED-0123456789', 'openai', ORIGIN['openai']);
+    await setApiKey('sk-ant-STORED-0123456789', 'anthropic', ORIGIN['anthropic']);
     keychain.reads.clear();
 
     const { code, pushKeys } = await push();
 
     expect(code).toBe(0);
     expect(pushKeys).toHaveBeenCalledWith({ openai: 'sk-openai-STORED-0123456789', anthropic: 'sk-ant-STORED-0123456789' });
-    expect(keychain.reads.get('api-key-openai')).toBe(1);
-    expect(keychain.reads.get('api-key-anthropic')).toBe(1);
+    // the keys are stored under their SLOT (step 3.4); each account is read once, and the 3.x account of a provider that has a slot is not read at all
+    expect(keychain.reads.get('api-key-openai@https://api.openai.com')).toBe(1);
+    expect(keychain.reads.get('api-key-anthropic@https://api.anthropic.com')).toBe(1);
+    expect(keychain.reads.has('api-key-openai')).toBe(false);
+    expect(keychain.reads.has('api-key-anthropic')).toBe(false);
     for (const [account, reads] of keychain.reads) expect(reads, account).toBe(1);
   });
 

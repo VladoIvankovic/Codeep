@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   ANTHROPIC_VERSION, authModeFor, defaultBaseUrlFor, entryFor, keyRequired, omittedAuthHeader, requestHeadersFor,
 } from './providerRequest';
+import type { KeyContext } from './providerRequest';
 import { providerFor, resetProviderSource, setProviderSource } from './providerRegistry';
 import type { ProviderSource } from './providerRegistry';
 import * as legacy from './providers';
@@ -17,6 +18,8 @@ import type { AuthMode, ProtocolEntry, ProviderConfig } from '../providers/index
 afterEach(() => resetProviderSource());
 
 const KEY = 'sk-FAKE-providerRequest-test-0123456789';
+/** The caller's side of a request that reads no variable: an origin, an empty environment, an approver that says no. */
+const CTX: KeyContext = { origin: 'https://x.example.test', env: {}, approve: () => false };
 const PROTOTYPE_NAMES = ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf', 'isPrototypeOf', 'propertyIsEnumerable', 'toLocaleString'];
 
 /** A provider only the registry knows: a template with a patch. */
@@ -152,55 +155,55 @@ describe('authModeFor and keyRequired: the auth mode of the entry and the one pr
 
 describe('requestHeadersFor: the headers of a request, built once (E1, E4, E5, E6, E7, E9)', () => {
   it('a bearer entry: Authorization: Bearer <key>, nothing else, and no Content-Type', () => {
-    const signed = requestHeadersFor('z.ai', 'openai', KEY);
+    const signed = requestHeadersFor('z.ai', 'openai', KEY, CTX);
     expect(signed.headers).toEqual({ Authorization: `Bearer ${KEY}` });
     expect(signed.omitted).toEqual([]);
     expect(signed.auth).toBe('bearer');
   });
 
   it('the Anthropic protocol: x-api-key and the version header, the case of the names kept', () => {
-    const signed = requestHeadersFor('anthropic', 'anthropic', KEY);
+    const signed = requestHeadersFor('anthropic', 'anthropic', KEY, CTX);
     expect(signed.headers).toEqual({ 'x-api-key': KEY, 'anthropic-version': ANTHROPIC_VERSION });
     expect(ANTHROPIC_VERSION).toBe('2023-06-01');
-    expect(requestHeadersFor('minimax', 'anthropic', KEY).headers).toEqual({ 'x-api-key': KEY, 'anthropic-version': '2023-06-01' });
-    expect(requestHeadersFor('deepseek', 'anthropic', KEY).headers).toEqual({ 'x-api-key': KEY, 'anthropic-version': '2023-06-01' });
+    expect(requestHeadersFor('minimax', 'anthropic', KEY, CTX).headers).toEqual({ 'x-api-key': KEY, 'anthropic-version': '2023-06-01' });
+    expect(requestHeadersFor('deepseek', 'anthropic', KEY, CTX).headers).toEqual({ 'x-api-key': KEY, 'anthropic-version': '2023-06-01' });
   });
 
   it('Z.AI on its Anthropic protocol sends Authorization: Bearer, not x-api-key (SCHEMA 21 #4)', () => {
     for (const id of ['z.ai', 'z.ai-cn']) {
-      expect(requestHeadersFor(id, 'anthropic', KEY).headers, id).toEqual({ Authorization: `Bearer ${KEY}`, 'anthropic-version': '2023-06-01' });
+      expect(requestHeadersFor(id, 'anthropic', KEY, CTX).headers, id).toEqual({ Authorization: `Bearer ${KEY}`, 'anthropic-version': '2023-06-01' });
     }
-    expect(requestHeadersFor('z.ai', 'openai', KEY).headers).toEqual({ Authorization: `Bearer ${KEY}` });
+    expect(requestHeadersFor('z.ai', 'openai', KEY, CTX).headers).toEqual({ Authorization: `Bearer ${KEY}` });
   });
 
   it('OpenRouter carries its two attribution headers from the entry, on every request of the protocol, and no other provider does (SCHEMA 6, #18)', () => {
-    expect(requestHeadersFor('openrouter', 'openai', KEY).headers).toEqual({ Authorization: `Bearer ${KEY}`, 'HTTP-Referer': 'https://codeep.dev', 'X-Title': 'Codeep' });
+    expect(requestHeadersFor('openrouter', 'openai', KEY, CTX).headers).toEqual({ Authorization: `Bearer ${KEY}`, 'HTTP-Referer': 'https://codeep.dev', 'X-Title': 'Codeep' });
     for (const id of LEGACY_PROVIDER_IDS.filter((p) => p !== 'openrouter')) {
       for (const stored of ['openai', 'anthropic'] as const) {
-        const names = Object.keys(requestHeadersFor(id, stored, KEY).headers).map((n) => n.toLowerCase());
+        const names = Object.keys(requestHeadersFor(id, stored, KEY, CTX).headers).map((n) => n.toLowerCase());
         expect(names.filter((n) => n === 'http-referer' || n === 'x-title'), `${id} ${stored}`).toEqual([]);
       }
     }
   });
 
   it('`none` (Ollama) sends no auth header, also when a key is stored; no stand-in key ever (SCHEMA 21 #12)', () => {
-    expect(requestHeadersFor('ollama', 'openai', KEY).headers).toEqual({});
-    expect(requestHeadersFor('ollama', 'openai', '').headers).toEqual({});
-    expect(requestHeadersFor('ollama', 'openai', null).headers).toEqual({});
-    expect(requestHeadersFor('ollama', 'openai', 'ollama').headers).toEqual({});
+    expect(requestHeadersFor('ollama', 'openai', KEY, CTX).headers).toEqual({});
+    expect(requestHeadersFor('ollama', 'openai', '', CTX).headers).toEqual({});
+    expect(requestHeadersFor('ollama', 'openai', null, CTX).headers).toEqual({});
+    expect(requestHeadersFor('ollama', 'openai', 'ollama', CTX).headers).toEqual({});
   });
 
   it('`bearer-optional` (custom) sends Bearer only when a key exists, never `Bearer ` with nothing and never `ollama`', () => {
-    expect(requestHeadersFor('custom', 'openai', KEY).headers).toEqual({ Authorization: `Bearer ${KEY}` });
-    expect(requestHeadersFor('custom', 'openai', '').headers).toEqual({});
-    expect(requestHeadersFor('custom', 'openai', undefined).headers).toEqual({});
-    expect(requestHeadersFor('custom', 'openai', null).headers).toEqual({});
+    expect(requestHeadersFor('custom', 'openai', KEY, CTX).headers).toEqual({ Authorization: `Bearer ${KEY}` });
+    expect(requestHeadersFor('custom', 'openai', '', CTX).headers).toEqual({});
+    expect(requestHeadersFor('custom', 'openai', undefined, CTX).headers).toEqual({});
+    expect(requestHeadersFor('custom', 'openai', null, CTX).headers).toEqual({});
   });
 
   it('an empty key on an entry that needs one sends no auth header (the callers refuse before: E7), and is not listed as omitted', () => {
     for (const id of ['z.ai', 'openai', 'anthropic', 'minimax', 'openrouter']) {
       const stored = id === 'anthropic' ? 'anthropic' : 'openai';
-      const signed = requestHeadersFor(id, stored, '');
+      const signed = requestHeadersFor(id, stored, '', CTX);
       expect(Object.keys(signed.headers).filter((n) => n.toLowerCase() === 'authorization' || n.toLowerCase() === 'x-api-key'), id).toEqual([]);
       expect(signed.omitted, id).toEqual([]);
       expect(keyRequired(signed.auth), id).toBe(true);
@@ -209,19 +212,19 @@ describe('requestHeadersFor: the headers of a request, built once (E1, E4, E5, E
 
   it('a key that cannot be sent leaves the auth header out and says so: `omitted` with the header and `invalid-value`, never the key (E7)', () => {
     for (const bad of ['abc\u0001def', 'abc\u007fdef', 'abc​def', 'abc\ndef', 'abc中def']) {
-      const signed = requestHeadersFor('z.ai', 'openai', bad);
+      const signed = requestHeadersFor('z.ai', 'openai', bad, CTX);
       expect(Object.keys(signed.headers), JSON.stringify(bad)).toEqual([]);
       expect(signed.omitted).toEqual([{ header: 'Authorization', variable: '', reason: 'invalid-value' }]);
       expect(JSON.stringify(signed.omitted)).not.toContain('abc');
       expect(omittedAuthHeader(signed)?.header).toBe('Authorization');
     }
-    const anthropic = requestHeadersFor('minimax', 'anthropic', 'abc\u0001def');
+    const anthropic = requestHeadersFor('minimax', 'anthropic', 'abc\u0001def', CTX);
     expect(anthropic.omitted).toEqual([{ header: 'x-api-key', variable: '', reason: 'invalid-value' }]);
     expect(anthropic.headers).toEqual({ 'anthropic-version': '2023-06-01' });
     expect(omittedAuthHeader(anthropic)?.header).toBe('x-api-key');
     // sendable: Latin-1 letters pass, as does a non-breaking space (describeUnsendableKey, not the header builder, refuses that one)
-    expect(requestHeadersFor('z.ai', 'openai', 'déjà').headers).toEqual({ Authorization: 'Bearer déjà' });
-    expect(requestHeadersFor('z.ai', 'openai', 'a b').omitted).toEqual([]);
+    expect(requestHeadersFor('z.ai', 'openai', 'déjà', CTX).headers).toEqual({ Authorization: 'Bearer déjà' });
+    expect(requestHeadersFor('z.ai', 'openai', 'a b', CTX).omitted).toEqual([]);
   });
 
   it('omittedAuthHeader names the auth header of the mode and only that one', () => {
@@ -233,7 +236,7 @@ describe('requestHeadersFor: the headers of a request, built once (E1, E4, E5, E
   });
 
   it('is frozen, and so is its headers object', () => {
-    const signed = requestHeadersFor('openrouter', 'openai', KEY);
+    const signed = requestHeadersFor('openrouter', 'openai', KEY, CTX);
     expect(Object.isFrozen(signed)).toBe(true);
     expect(Object.isFrozen(signed.headers)).toBe(true);
     expect(Object.isFrozen(signed.omitted)).toBe(true);
@@ -242,7 +245,7 @@ describe('requestHeadersFor: the headers of a request, built once (E1, E4, E5, E
 
   it('a provider or protocol without an entry has no headers (nothing to sign: the request is refused for its address)', () => {
     for (const [id, stored] of [['no-such-provider', 'openai'], ['ollama', 'anthropic'], ['openai', 'anthropic'], ['z.ai', 'garbage'], ['z.ai', undefined], ...PROTOTYPE_NAMES.map((n) => [n, 'openai'])] as Array<[string, unknown]>) {
-      const signed = requestHeadersFor(id, stored, KEY);
+      const signed = requestHeadersFor(id, stored, KEY, CTX);
       expect(signed.headers, `${id} ${String(stored)}`).toEqual({});
       expect(signed.omitted).toEqual([]);
     }
@@ -253,7 +256,7 @@ describe('requestHeadersFor: the headers of a request, built once (E1, E4, E5, E
       protocols: [entry('anthropic', 'https://h.example.test', { auth: 'x-api-key', headers: { 'anthropic-beta': 'a', 'X-Same': 'entry', 'anthropic-version': '2099-01-01' } })],
       request: { headers: { 'X-Same': 'request', 'X-Extra': 'e' } },
     } as Partial<ProviderConfig>);
-    expect(requestHeadersFor('hdr', 'anthropic', KEY).headers).toEqual({
+    expect(requestHeadersFor('hdr', 'anthropic', KEY, CTX).headers).toEqual({
       'x-api-key': KEY, 'anthropic-beta': 'a', 'X-Same': 'request', 'anthropic-version': '2099-01-01', 'X-Extra': 'e',
     });
   });
@@ -266,7 +269,7 @@ describe('requestHeadersFor: the headers of a request, built once (E1, E4, E5, E
         envKey: ['CODEEP_E9_TEST_VAR'],
         protocols: [entry('openai-chat', 'https://e.example.test/v1', { auth: 'bearer', headers: { 'X-From-Env': 'pre-${CODEEP_E9_TEST_VAR}', 'X-Plain': 'plain' } })],
       } as Partial<ProviderConfig>);
-      const signed = requestHeadersFor('envhdr', 'openai', KEY);
+      const signed = requestHeadersFor('envhdr', 'openai', KEY, CTX);
       expect(signed.headers).toEqual({ Authorization: `Bearer ${KEY}`, 'X-Plain': 'plain' });
       expect(signed.omitted).toEqual([{ header: 'X-From-Env', variable: 'CODEEP_E9_TEST_VAR', reason: 'not-approved' }]);
       expect(JSON.stringify(signed)).not.toContain('super-secret-value');
@@ -275,7 +278,7 @@ describe('requestHeadersFor: the headers of a request, built once (E1, E4, E5, E
         envKey: [],
         protocols: [entry('openai-chat', 'https://e.example.test/v1', { auth: 'bearer', headers: { 'X-From-Env': '${CODEEP_E9_TEST_VAR}' } })],
       } as Partial<ProviderConfig>);
-      expect(requestHeadersFor('envhdr2', 'openai', KEY).omitted).toEqual([{ header: 'X-From-Env', variable: 'CODEEP_E9_TEST_VAR', reason: 'not-allowed' }]);
+      expect(requestHeadersFor('envhdr2', 'openai', KEY, CTX).omitted).toEqual([{ header: 'X-From-Env', variable: 'CODEEP_E9_TEST_VAR', reason: 'not-allowed' }]);
     } finally {
       if (saved === undefined) delete process.env.CODEEP_E9_TEST_VAR;
       else process.env.CODEEP_E9_TEST_VAR = saved;
@@ -287,9 +290,81 @@ describe('requestHeadersFor: the headers of a request, built once (E1, E4, E5, E
       envKey: ['CODEEP_E9_TEST_VAR'],
       protocols: [entry('openai-chat', 'https://e.example.test/v1', { auth: 'bearer', headers: { Authorization: 'Bearer ${CODEEP_E9_TEST_VAR}' } })],
     } as Partial<ProviderConfig>);
-    const signed = requestHeadersFor('credhdr', 'openai', KEY);
+    const signed = requestHeadersFor('credhdr', 'openai', KEY, CTX);
     expect(signed.headers).toEqual({});
     expect(signed.omitted).toEqual([{ header: 'Authorization', variable: 'CODEEP_E9_TEST_VAR', reason: 'not-approved' }]);
     expect(omittedAuthHeader(signed)?.reason).toBe('not-approved');
+  });
+});
+
+describe('requestHeadersFor reads the environment for an approved triple only (E9 closed in step 3.4, L9)', () => {
+  const SECRET = 'super-secret-env-value-123';
+  const withVar = (headers: Record<string, string>, envKey: string[] = ['CODEEP_L9_VAR']) =>
+    inject('l9', 'z.ai', {
+      envKey,
+      protocols: [entry('openai-chat', 'https://l9.example.test/v1', { auth: 'bearer', headers })],
+    } as Partial<ProviderConfig>);
+  const ctx = (over: Partial<KeyContext> & { calls?: string[] } = {}): KeyContext => ({
+    origin: 'https://l9.example.test',
+    env: { CODEEP_L9_VAR: SECRET },
+    approve: (variable) => { over.calls?.push(variable); return true; },
+    ...over,
+  });
+
+  it('approved and set: the header goes out with the value', () => {
+    withVar({ 'X-From-Env': 'pre-${CODEEP_L9_VAR}', 'X-Plain': 'plain' });
+    const signed = requestHeadersFor('l9', 'openai', KEY, ctx());
+    expect(signed.headers).toEqual({ Authorization: `Bearer ${KEY}`, 'X-From-Env': `pre-${SECRET}`, 'X-Plain': 'plain' });
+    expect(signed.omitted).toEqual([]);
+  });
+
+  it('not approved: the header is omitted as `not-approved`, the value is nowhere in the result', () => {
+    withVar({ 'X-From-Env': '${CODEEP_L9_VAR}' });
+    const signed = requestHeadersFor('l9', 'openai', KEY, ctx({ approve: () => false }));
+    expect(signed.headers).toEqual({ Authorization: `Bearer ${KEY}` });
+    expect(signed.omitted).toEqual([{ header: 'X-From-Env', variable: 'CODEEP_L9_VAR', reason: 'not-approved' }]);
+    expect(JSON.stringify(signed)).not.toContain(SECRET);
+  });
+
+  it('set but not in the provider\'s envKey: `not-allowed`, and the approver is never even asked about it', () => {
+    withVar({ 'X-From-Env': '${CODEEP_L9_VAR}' }, []);
+    const calls: string[] = [];
+    const signed = requestHeadersFor('l9', 'openai', KEY, ctx({ calls }));
+    expect(signed.omitted).toEqual([{ header: 'X-From-Env', variable: 'CODEEP_L9_VAR', reason: 'not-allowed' }]);
+    expect(calls).toEqual([]);
+    expect(JSON.stringify(signed)).not.toContain(SECRET);
+  });
+
+  it('approved but empty or missing: `unset`', () => {
+    withVar({ 'X-From-Env': '${CODEEP_L9_VAR}' });
+    expect(requestHeadersFor('l9', 'openai', KEY, ctx({ env: { CODEEP_L9_VAR: '' } })).omitted).toEqual([{ header: 'X-From-Env', variable: 'CODEEP_L9_VAR', reason: 'unset' }]);
+    expect(requestHeadersFor('l9', 'openai', KEY, ctx({ env: {} })).omitted).toEqual([{ header: 'X-From-Env', variable: 'CODEEP_L9_VAR', reason: 'unset' }]);
+  });
+
+  it('the approver is asked about the variable of the header, once per placeholder, and nothing else', () => {
+    withVar({ 'X-From-Env': '${CODEEP_L9_VAR}' });
+    const calls: string[] = [];
+    requestHeadersFor('l9', 'openai', KEY, ctx({ calls }));
+    expect(calls).toEqual(['CODEEP_L9_VAR']);
+  });
+
+  it('with no origin nothing is read and nothing is approved, whatever the caller passed (an address with no origin has no key and no variable)', () => {
+    withVar({ 'X-From-Env': '${CODEEP_L9_VAR}' });
+    const calls: string[] = [];
+    const signed = requestHeadersFor('l9', 'openai', KEY, ctx({ origin: null, calls }));
+    expect(signed.omitted).toEqual([{ header: 'X-From-Env', variable: 'CODEEP_L9_VAR', reason: 'not-approved' }]);
+    expect(calls).toEqual([]);
+    expect(JSON.stringify(signed)).not.toContain(SECRET);
+  });
+
+  it('a credential header made of a placeholder carries the variable, so the request has its auth header from the environment', () => {
+    withVar({ Authorization: 'Bearer ${CODEEP_L9_VAR}' });
+    const signed = requestHeadersFor('l9', 'openai', '', ctx());
+    expect(signed.headers).toEqual({ Authorization: `Bearer ${SECRET}` });
+    expect(omittedAuthHeader(signed)).toBeUndefined();
+  });
+
+  it('the built-in providers have no placeholder: the same request with an approving context is the same request', () => {
+    expect(requestHeadersFor('openai', 'openai', KEY, ctx({ origin: 'https://api.openai.com' })).headers).toEqual(requestHeadersFor('openai', 'openai', KEY, CTX).headers);
   });
 });

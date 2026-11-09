@@ -201,7 +201,8 @@ describe('planTasks runtime', () => {
       protocol: 'openai',
     });
 
-    expect(plannerMocks.getApiKey).toHaveBeenCalledWith('z.ai');
+    // the key of the provider the bot names, at the ORIGIN of the address the request goes to, once (step 3.4)
+    expect(plannerMocks.getApiKey.mock.calls).toEqual([['z.ai', 'https://bot-provider.invalid']]);
     expect(plannerMocks.resolveBaseUrl).toHaveBeenCalledWith('z.ai', 'openai');
     expect(plannerMocks.configGet).not.toHaveBeenCalled();
     expect(global.fetch).toHaveBeenCalledTimes(1);
@@ -234,7 +235,7 @@ describe('planTasks runtime', () => {
       protocol: 'anthropic',
     });
 
-    expect(plannerMocks.getApiKey).toHaveBeenCalledWith('anthropic');
+    expect(plannerMocks.getApiKey.mock.calls).toEqual([['anthropic', 'https://api.anthropic.invalid']]);
     const [url, init] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
     expect(url).toBe('https://api.anthropic.invalid/v1/messages');
     expect(init.headers['x-api-key']).toBe('anthropic-bot-key');
@@ -461,7 +462,7 @@ describe('planTasks signs its request from the snapshot of the entry (step 3.3e)
   it('takes the headers of a snapshot it is handed as they are', async () => {
     plannerMocks.getApiKey.mockReturnValue('other-key');
     answer();
-    const target = { providerId: 'z.ai', protocol: 'openai' as const, baseUrl: 'https://snap.invalid', auth: 'bearer' as const, apiKey: 'snap-key', headers: { Authorization: 'Bearer snap-key' }, omitted: [] };
+    const target = { providerId: 'z.ai', protocol: 'openai' as const, baseUrl: 'https://snap.invalid', origin: 'https://snap.invalid', auth: 'bearer' as const, apiKey: 'snap-key', headers: { Authorization: 'Bearer snap-key' }, omitted: [] };
     await planTasks('Build', project, { providerId: 'z.ai', model: 'glm-5.3', protocol: 'openai', target });
     expect(sent[0]).toEqual({ url: 'https://snap.invalid/chat/completions', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer snap-key' } });
   });

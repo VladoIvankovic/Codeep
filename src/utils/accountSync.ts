@@ -27,6 +27,8 @@ import {
   getSyncToken,
   isKeySyncEnabled,
   keychainInUse,
+  keyOriginOf,
+  storedKeyOrigins,
   keySyncForcedOffByEnv,
   loadAllApiKeys,
   loadApiKey,
@@ -35,6 +37,7 @@ import {
   setProvider,
 } from '../config/index.js';
 import { declaredProviders, listProviders, providerInfo } from '../config/providerRegistry.js';
+import { templateOrigin } from '../config/keyApproval.js';
 import { KEY_SYNC_DISCLOSURE, KEY_SYNC_ON } from '../commands/core/keysync.js';
 import {
   describeSyncFailure,
@@ -233,7 +236,7 @@ async function keysAllowed(keysFlag: boolean, io: SyncIO): Promise<boolean> {
 /** Whether a provider that needs a key has one here, stored or from the
  *  environment — loadAllApiKeys() has put both in the cache by now. */
 function machineHasApiKey(): boolean {
-  return declaredProviders().some(provider => !provider.noApiKey && getApiKey(provider.id) !== '');
+  return declaredProviders().some(provider => !provider.noApiKey && getApiKey(provider.id, keyOriginOf(provider.id)) !== '');
 }
 
 /**
@@ -268,9 +271,14 @@ async function pullAndStoreKeys(keysFlag: boolean, io: SyncIO): Promise<boolean>
     PROVIDER_ID.test(entry[0]) && !isPrototypeName(entry[0])
     && typeof entry[1] === 'string' && entry[1].trim() !== '');
   const stored: string[] = [];
+  let unbound = 0;
   for (const [provider, key] of usable) {
+    // A bare provider id of the cloud is a key for the ORIGIN OF THE BUILT-IN TEMPLATE of that id (SCHEMA 16.2, Q9): it is never stored under
+    // the address the user has set today, and an id that is no built-in template has no origin to bind it to.
+    const origin = templateOrigin(provider);
+    if (origin === null) { unbound++; continue; }
     try {
-      await setApiKey(key, provider);
+      await setApiKey(key, provider, origin);
       stored.push(provider);
     } catch {
       io.log(`\n  Warning: could not securely store the key for ${provider}.`);
@@ -280,6 +288,9 @@ async function pullAndStoreKeys(keysFlag: boolean, io: SyncIO): Promise<boolean>
   io.log(` synced ${stored.length} key${stored.length !== 1 ? 's' : ''}`
     + `${plainText ? ` — stored in plain text in ${config.path}: no system keychain is available` : ''}.`);
   const skipped = entries.length - usable.length;
+  if (unbound > 0) {
+    io.log(`  Skipped ${unbound} key${unbound === 1 ? '' : 's'} for providers this version has no address for.`);
+  }
   if (skipped > 0) {
     io.log(`  Skipped ${skipped} ${skipped === 1 ? 'entry that is not an API key' : 'entries that are not API keys'}.`);
   }
@@ -309,7 +320,7 @@ async function chooseProvider(stored: string[], keysFlag: boolean, io: SyncIO): 
   if (!keysFlag && !io.stdoutIsTTY) return;
   const current = config.get('provider');
   if (providerInfo(current)?.noApiKey === true) return;
-  if (await loadApiKey(current).catch(() => '')) return;
+  if (await loadApiKey(current, keyOriginOf(current)).catch(() => '')) return;
   // the first of them the CLI can select; one it cannot use (setProvider false) is skipped and not announced
   const next = listProviders().find(provider => stored.includes(provider.id) && setProvider(provider.id));
   if (!next) return;
@@ -381,12 +392,20 @@ export async function runAccountPush(options: Omit<AccountSyncOptions, 'keys' | 
   if (isKeySyncEnabled()) {
     const keys: Record<string, string> = {};
     const fromEnvironment: string[] = [];
+    const notSynced: string[] = [];
     // in the order the catalogue DECLARES the providers (not the order the pickers show them): it is the order the skipped ones are named in
     for (const provider of declaredProviders()) {
       const providerId = provider.id;
-      const key = await loadStoredApiKey(providerId);
+      // Only a key bound to the origin of the provider's TEMPLATE is uploaded: a bare id in the cloud means that origin (SCHEMA 16.2, Q9), so a key
+      // for an address the user set (a proxy, a custom endpoint) would be read back, on another machine, as a key for the official one. It is named.
+      const origin = templateOrigin(providerId);
+      const key = origin === null ? '' : await loadStoredApiKey(providerId, origin);
       if (key) keys[providerId] = key;
-      else if (envApiKey(providerId)) fromEnvironment.push(provider.name);
+      else {
+        const elsewhere = storedKeyOrigins(providerId).filter((o) => o !== origin);
+        if (elsewhere.length > 0) notSynced.push(`${provider.name} (bound to ${elsewhere[0]})`);
+        else if (envApiKey(providerId, keyOriginOf(providerId))) fromEnvironment.push(provider.name);
+      }
     }
     const count = Object.keys(keys).length;
     if (count === 0) {
@@ -397,6 +416,7 @@ export async function runAccountPush(options: Omit<AccountSyncOptions, 'keys' | 
       io.log(ok ? ' done.' : ' failed.');
       keyPushFailed = !ok;
     }
+    for (const name of notSynced) io.log(`  Not synced: ${name}.`);
     if (fromEnvironment.length > 0) {
       const n = fromEnvironment.length;
       io.log(`  Skipped ${n} key${n === 1 ? '' : 's'} read from ${n === 1 ? 'an environment variable' : 'environment variables'} (not uploaded): ${fromEnvironment.join(', ')}`);

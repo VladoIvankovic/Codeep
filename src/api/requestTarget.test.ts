@@ -20,6 +20,12 @@ const cfg = vi.hoisted(() => ({
   values: {} as Record<string, unknown>,
   keys: {} as Record<string, string>,
   urls: {} as Record<string, string | null>,
+  /** step 3.4: the origin a key is bound to (by provider id); a provider not listed has its key at EVERY origin (the old tests do not care) */
+  boundTo: {} as Record<string, string>,
+  /** the origins a provider has a stored key for (the message of a key stored for another origin) */
+  slots: {} as Record<string, string[]>,
+  /** the approvals: `${id}|${origin}|${variable}` */
+  approved: new Set<string>(),
 }));
 
 vi.mock('../config/index', async () => {
@@ -29,7 +35,9 @@ vi.mock('../config/index', async () => {
   config: { get: vi.fn((k: string) => cfg.values[k]) },
   // The key stored for the NAMED provider; with no name, for the active one —
   // which is exactly the lookup a re-read would make.
-  getApiKey: vi.fn((id?: string) => cfg.keys[id ?? String(cfg.values.provider)] ?? ''),
+  getApiKey: vi.fn((id: string, origin: string | null) => (Object.prototype.hasOwnProperty.call(cfg.boundTo, id) && cfg.boundTo[id] !== origin ? '' : cfg.keys[id] ?? '')),
+  isEnvApproved: vi.fn((id: string, origin: string | null, variable: string) => cfg.approved.has(`${id}|${origin}|${variable}`)),
+  storedKeyOrigins: vi.fn((id: string) => cfg.slots[id] ?? []),
   resolveBaseUrl: vi.fn((id: string, protocol?: string) => (protocol === 'anthropic' ? defaultBaseUrlFor(id, 'anthropic') : cfg.urls[id] ?? null)),
   describeUnsendableKey: vi.fn(() => null),
   Message: undefined,
@@ -79,6 +87,10 @@ import { chat } from './index';
 import { recordTokenUsage } from '../utils/tokenTracker';
 import { streamOllamaNativeChat } from './ollamaNative.js';
 import { snapshotRequestTarget, ollamaNativeBase, requestHeaders } from './requestTarget';
+import { ApiError } from './apiError';
+import { getApiKey, isEnvApproved } from '../config/index';
+import { providerFor, resetProviderSource, setProviderSource } from '../config/providerRegistry';
+import type { ProviderConfig } from '../providers/index';
 
 const KEY_A = 'key-for-provider-a-0001';
 const KEY_B = 'key-for-provider-b-0002';
@@ -116,6 +128,11 @@ function installFetch(opts: { flipTo?: string; protocol?: 'openai' | 'anthropic'
 
 beforeEach(() => {
   calls = [];
+  cfg.boundTo = {};
+  cfg.slots = {};
+  cfg.approved = new Set();
+  vi.mocked(getApiKey).mockClear();
+  vi.mocked(isEnvApproved).mockClear();
   vi.mocked(recordTokenUsage).mockClear();
 });
 afterEach(() => {
@@ -349,7 +366,7 @@ describe('the snapshot itself', () => {
     useConfig(B);
     const target = snapshotRequestTarget(A, 'openai', 'https://a.example.test/v1');
     expect(target).toEqual({
-      providerId: A, protocol: 'openai', baseUrl: 'https://a.example.test/v1', auth: 'bearer', apiKey: KEY_A,
+      providerId: A, protocol: 'openai', baseUrl: 'https://a.example.test/v1', origin: 'https://a.example.test', auth: 'bearer', apiKey: KEY_A,
       headers: { Authorization: `Bearer ${KEY_A}` }, omitted: [],
     });
     expect(Object.isFrozen(target)).toBe(true);
@@ -439,5 +456,127 @@ describe('the snapshot itself', () => {
     expect(ollamaNativeBase({ baseUrl: 'http://localhost:11434/v1' })).toBe('http://localhost:11434');
     expect(ollamaNativeBase({ baseUrl: 'http://host:1/v1/' })).toBe('http://host:1');
     expect(ollamaNativeBase({ baseUrl: 'http://host:1' })).toBe('http://host:1');
+  });
+});
+
+describe('the key is the key of (provider, origin of the address) (step 3.4, L3, L9, L12)', () => {
+  afterEach(() => resetProviderSource());
+
+  it('the snapshot asks for the key of the provider it is for, at the origin of ITS address, once, and carries that origin', () => {
+    useConfig(B);
+    const target = snapshotRequestTarget(A, 'openai', 'https://a.example.test:8443/v1/x?y=1');
+    expect(vi.mocked(getApiKey).mock.calls).toEqual([[A, 'https://a.example.test:8443']]);
+    expect(target.origin).toBe('https://a.example.test:8443');
+    expect(target.apiKey).toBe(KEY_A);
+  });
+
+  it('a key bound to ANOTHER origin of the provider is not carried: no key, no auth header', () => {
+    useConfig(A);
+    cfg.boundTo[A] = 'https://api.official.example.test';
+    const target = snapshotRequestTarget(A, 'openai', 'https://proxy.example.test/v1');
+    expect(target.apiKey).toBe('');
+    expect(target.headers).toEqual({});
+    expect(JSON.stringify(target)).not.toContain(KEY_A);
+  });
+
+  it('an address with no origin asks with null (and the target says so)', () => {
+    useConfig(A);
+    for (const address of ['', 'not a url', 'ftp://a.example.test/v1']) {
+      vi.mocked(getApiKey).mockClear();
+      const target = snapshotRequestTarget(A, 'openai', address);
+      expect(vi.mocked(getApiKey).mock.calls).toEqual([[A, null]]);
+      expect(target.origin).toBeNull();
+    }
+  });
+
+  it('chat() takes ONE snapshot for a request that is retried: the key is looked up once, for the provider that was active at the start, whatever the provider is by then', async () => {
+    useConfig(A);
+    installFetch({ flipTo: B });
+    await chat('hello');
+    expect(calls).toHaveLength(2);
+    expect(vi.mocked(getApiKey).mock.calls).toEqual([[A, 'https://a.example.test']]);
+  });
+
+  it('the approver of the snapshot asks the configuration about (this provider, THIS origin, the variable) and nothing else', () => {
+    useConfig(A);
+    const template = providerFor('z.ai')!;
+    const source = {
+      ids: () => ['envhdr'],
+      get: (id: string) => (id === 'envhdr' ? ({
+        ...template, id: 'envhdr', envKey: ['CODEEP_T34_VAR'],
+        protocols: [{ ...template.protocols[0], baseUrl: 'https://e.example.test/v1', auth: 'bearer', headers: { 'X-From-Env': '${CODEEP_T34_VAR}' } }],
+      } as ProviderConfig) : null),
+    };
+    setProviderSource(source);
+    process.env.CODEEP_T34_VAR = 'env-value-t34';
+    try {
+      let target = snapshotRequestTarget('envhdr', 'openai', 'https://e.example.test/v1');
+      expect(vi.mocked(isEnvApproved).mock.calls).toEqual([['envhdr', 'https://e.example.test', 'CODEEP_T34_VAR']]);
+      expect(target.omitted).toEqual([{ header: 'X-From-Env', variable: 'CODEEP_T34_VAR', reason: 'not-approved' }]);
+      expect(JSON.stringify(target)).not.toContain('env-value-t34');
+      cfg.approved.add('envhdr|https://e.example.test|CODEEP_T34_VAR');
+      target = snapshotRequestTarget('envhdr', 'openai', 'https://e.example.test/v1');
+      expect(target.headers['X-From-Env']).toBe('env-value-t34');
+      // the same provider at ANOTHER origin is a new triple: not approved
+      target = snapshotRequestTarget('envhdr', 'openai', 'https://other.example.test/v1');
+      expect(target.omitted).toEqual([{ header: 'X-From-Env', variable: 'CODEEP_T34_VAR', reason: 'not-approved' }]);
+    } finally {
+      delete process.env.CODEEP_T34_VAR;
+    }
+  });
+
+  it('the key check signs the CANDIDATE key and approves a placeholder only for (this provider, the origin of ITS address, that variable)', async () => {
+    const { validateApiKey } = await import('./index');
+    useConfig(A);
+    const template = providerFor('z.ai')!;
+    setProviderSource({
+      ids: () => ['envhdr'],
+      get: (id: string) => (id === 'envhdr' ? ({
+        ...template, id: 'envhdr', envKey: ['CODEEP_T34_VAR'],
+        protocols: [{ ...template.protocols[0], baseUrl: 'https://e.example.test/v1', auth: 'bearer', headers: { 'X-From-Env': '${CODEEP_T34_VAR}' } }],
+      } as ProviderConfig) : null),
+    });
+    cfg.urls.envhdr = 'https://e.example.test/v1';
+    process.env.CODEEP_T34_VAR = 'env-value-t34';
+    try {
+      installFetch({ respond: () => ok('openai') });
+      expect((await validateApiKey('cand-key-0123456789', 'envhdr')).valid).toBe(true);
+      expect(vi.mocked(isEnvApproved).mock.calls).toEqual([['envhdr', 'https://e.example.test', 'CODEEP_T34_VAR']]);
+      expect(calls[0].headers['X-From-Env']).toBeUndefined(); // not approved
+      expect(calls[0].headers.Authorization).toBe('Bearer cand-key-0123456789'); // the candidate, never a stored key
+      expect(JSON.stringify(calls[0])).not.toContain('env-value-t34');
+      calls = [];
+      cfg.approved.add('envhdr|https://e.example.test|CODEEP_T34_VAR');
+      await validateApiKey('cand-key-0123456789', 'envhdr');
+      expect(calls[0].headers['X-From-Env']).toBe('env-value-t34');
+    } finally {
+      delete process.env.CODEEP_T34_VAR;
+    }
+  });
+
+  it('a request with no key for THIS origin while another origin has one says so, as an ApiError 401 that names origins and no key (L12)', async () => {
+    useConfig(A);
+    cfg.keys[A] = '';
+    cfg.slots[A] = ['https://old.example.test'];
+    installFetch({});
+    const error = await chat('hello').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(401);
+    expect((error as Error).message).toBe('A key is stored for deepseek at https://old.example.test, not for https://a.example.test. Run /login to store one for this address.');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('with no key anywhere the sentence is the old one, also an ApiError 401; a slot for THIS origin does not count as "another"', async () => {
+    useConfig(A);
+    cfg.keys[A] = '';
+    installFetch({});
+    for (const slots of [[], ['https://a.example.test']]) {
+      cfg.slots[A] = slots;
+      const error = await chat('hello').catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(401);
+      expect((error as Error).message).toBe('API key not configured');
+    }
+    expect(calls).toHaveLength(0);
   });
 });

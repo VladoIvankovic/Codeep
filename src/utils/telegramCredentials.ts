@@ -23,6 +23,8 @@ import type { TelegramCredentials } from './telegramApproval.js';
  * as something you could log out of.
  */
 const CREDENTIAL_ID = 'telegram';
+/** The name the token is stored under; config/keyStore.ts keeps a list of such non-provider credentials, and a test ties the two together. */
+export const TELEGRAM_CREDENTIAL_ID = CREDENTIAL_ID;
 
 export async function setTelegramToken(token: string): Promise<void> {
   await createSecureStorage(config).setApiKey(CREDENTIAL_ID, token.trim());

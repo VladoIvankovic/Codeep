@@ -36,6 +36,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** The origin of each built-in template these tests store keys at (written out: the origin a bare cloud id is bound to). */
+const ORIGIN: Record<string, string> = {'openai': 'https://api.openai.com', 'anthropic': 'https://api.anthropic.com', 'z.ai': 'https://api.z.ai', 'ollama': 'http://localhost:11434', 'custom': 'http://localhost:8000'};
+
 describe('codeep account sync without a system keychain', () => {
   it('says the keys went to plain text, and where', async () => {
     let transcript = '';
@@ -57,8 +60,8 @@ describe('codeep account sync without a system keychain', () => {
       `  Pulling keys from codeep.dev... synced 2 keys — stored in plain text in ${config.path}: no system keychain is available.\n`,
     );
     // Where it says they are, and nowhere in the output.
-    expect(config.get('apiKeys')).toMatchObject({ openai: 'sk-openai-PLAIN-0123456789', anthropic: 'sk-ant-PLAIN-0123456789' });
-    expect(await loadApiKey('openai')).toBe('sk-openai-PLAIN-0123456789');
+    expect(config.get('apiKeys')).toMatchObject({ 'openai@https://api.openai.com': 'sk-openai-PLAIN-0123456789', 'anthropic@https://api.anthropic.com': 'sk-ant-PLAIN-0123456789' });
+    expect(await loadApiKey('openai', ORIGIN.openai)).toBe('sk-openai-PLAIN-0123456789');
     expect(transcript).not.toContain('PLAIN-0123456789');
   });
 });

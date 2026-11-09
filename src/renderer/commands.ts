@@ -6,6 +6,7 @@
  * to keep startup time low.
  */
 
+import { KeyNotStoredError } from '../config/configStore';
 import { Message } from './App';
 import {
   config,
@@ -17,6 +18,8 @@ import {
   setApiKey,
   clearApiKey,
   getApiKey,
+  keyOriginOf,
+  storedKeyOrigins,
   saveSession,
   startNewSession,
   loadSession,
@@ -229,7 +232,8 @@ export async function handleCommand(
         if (identity.kind === 'openrouter') {
           ctx.app.notify('Fetching OpenRouter catalog…');
           const { fetchOpenRouterModels } = await import('../config/index');
-          const apiKey = (await import('../config/index')).getApiKey(providerId);
+          const { getApiKeyForAddress, OPENROUTER_MODELS_URL } = await import('../config/index');
+          const apiKey = getApiKeyForAddress(providerId, OPENROUTER_MODELS_URL);
           const models = await fetchOpenRouterModels(apiKey || undefined);
           if (!models || models.length === 0) {
             ctx.app.notify('Could not fetch OpenRouter models (network? key?). Using built-in shortlist.');
@@ -252,9 +256,9 @@ export async function handleCommand(
         }
         if (providerId === 'modelscope') {
           ctx.app.notify('Fetching ModelScope catalog…');
-          const { fetchOpenAiCompatibleModels, getApiKey: _getKey } = await import('../config/index');
+          const { fetchOpenAiCompatibleModels, getApiKeyForAddress } = await import('../config/index');
           const base = 'https://api-inference.modelscope.cn/v1';
-          const models = await fetchOpenAiCompatibleModels(base, _getKey('modelscope') || undefined);
+          const models = await fetchOpenAiCompatibleModels(base, getApiKeyForAddress('modelscope', base) || undefined);
           const fallback = getModelsForCurrentProvider();
           const available = models && models.length > 0
             ? models
@@ -271,10 +275,11 @@ export async function handleCommand(
           break;
         }
         if (providerId === 'custom') {
-          const base = config.get('customBaseUrl') || 'http://localhost:8000/v1';
+          // trimmed like the address the chat itself uses (resolveBaseUrl): a blank around it would leave the address without an origin, and the list without its key (review E-2)
+          const base = (config.get('customBaseUrl') || '').trim() || 'http://localhost:8000/v1';
           ctx.app.notify(`Fetching models from ${base}…`);
-          const { fetchOpenAiCompatibleModels, getApiKey: _getKey } = await import('../config/index');
-          const models = await fetchOpenAiCompatibleModels(base, _getKey('custom') || undefined);
+          const { fetchOpenAiCompatibleModels, getApiKeyForAddress } = await import('../config/index');
+          const models = await fetchOpenAiCompatibleModels(base, getApiKeyForAddress('custom', base) || undefined);
           if (!models || models.length === 0) {
             ctx.app.notify(`Could not list models from ${base}. Set the base URL in /settings, or set the model directly (config key "model").`);
             break;
@@ -1190,8 +1195,8 @@ Format: use headers per category, only include categories where you found issues
         }
         try {
           await setTelegramToken(token);
-        } catch {
-          ctx.app.notify('Could not save the token (secure storage unavailable).');
+        } catch (error) {
+          ctx.app.notify(error instanceof KeyNotStoredError ? error.message : 'Could not save the token (secure storage unavailable).');
           return;
         }
         ctx.app.notify(chatId
@@ -1211,10 +1216,10 @@ Format: use headers per category, only include categories where you found issues
             return;
           }
           try {
-            await setApiKey(result.apiKey);
+            await setApiKey(result.apiKey, result.providerId, keyOriginOf(result.providerId));
             ctx.app.notify('Logged in successfully');
-          } catch {
-            ctx.app.notify('Could not save the API key (secure storage unavailable).');
+          } catch (error) {
+            ctx.app.notify(error instanceof KeyNotStoredError ? error.message : 'Could not save the API key (secure storage unavailable).');
           }
         }
       });
@@ -1225,7 +1230,7 @@ Format: use headers per category, only include categories where you found issues
       const providers = listProviders();
       const currentProvider = getCurrentProvider();
       const configuredProviders = providers
-        .filter(p => !!getApiKey(p.id))
+        .filter(p => !!getApiKey(p.id, keyOriginOf(p.id)) || storedKeyOrigins(p.id).length > 0)
         .map(p => ({ id: p.id, name: p.name, isCurrent: p.id === currentProvider.id }));
       if (configuredProviders.length === 0) { ctx.app.notify('No providers configured'); return; }
       ctx.app.showLogoutPicker(configuredProviders, async (result) => {

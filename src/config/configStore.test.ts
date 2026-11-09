@@ -1,8 +1,8 @@
 /**
  * The configuration file and its directory are owner-only (4.0 security round,
- * point 1): all three ways of opening the store — CODEEP_CONFIG_DIR, the
- * standard location, `.codeep` in the working directory — and the tightening of
- * a config an earlier version left at 0644.
+ * point 1; step 3.4 decision L10): the ways of opening the store — CODEEP_CONFIG_DIR, the
+ * standard location, a private throw-away directory when neither is writable (NOT `<cwd>/.codeep`
+ * any more) — and the tightening of a config an earlier version left at 0644.
  *
  * The standard location is decided by `env-paths` from the HOME that was current
  * when it was first loaded, which a test cannot change in a running worker; that
@@ -12,12 +12,14 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import {
-  chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { CONFIG_FILE_MODE, fallbackConfigDir, openConfigStore, standardConfigDir } from './configStore';
+import {
+  CONFIG_FILE_MODE, EPHEMERAL_NOTICE, KeyNotStoredError, assertConfigFilePrivate, configFileProblem, configStoreKind, openConfigStore, standardConfigDir, takeConfigStoreNotice,
+} from './configStore';
 
 const mode = (path: string) => statSync(path).mode & 0o777;
 const DEFAULTS = { greeting: 'hello', count: 0 };
@@ -89,7 +91,7 @@ describe.skipIf(process.platform === 'win32')('the configuration store', () => {
     });
   });
 
-  describe('.codeep in the working directory (the fallback)', () => {
+  describe('the throw-away directory (the fallback, decision L10)', () => {
     // A standard location that cannot be made: a file where its parent should be.
     const unmakeable = () => {
       const blocker = join(base, 'a-file');
@@ -97,63 +99,131 @@ describe.skipIf(process.platform === 'win32')('the configuration store', () => {
       return join(blocker, 'config-dir');
     };
 
-    it('is used when the standard location is not usable, with the directory 0700 and the file 0600', () => {
-      const cwd = join(base, 'work');
-      mkdirSync(cwd);
-      const store = openConfigStore({ ...DEFAULTS }, { standardDir: unmakeable(), cwd });
-      expect(store.path).toBe(join(cwd, '.codeep', 'config.json'));
-      expect(mode(join(cwd, '.codeep'))).toBe(0o700);
+    it('is used when the standard location is not usable: a fresh private directory of ours, 0700, with a 0600 file, and the kind says so', () => {
+      const store = openConfigStore({ ...DEFAULTS }, { standardDir: unmakeable(), ephemeralBase: base });
+      store.set('count', 2);
+      expect(configStoreKind(store)).toBe('ephemeral');
+      expect(configStoreKind()).toBe('ephemeral');
+      expect(dirname(dirname(store.path))).toBe(base);
+      expect(dirname(store.path).startsWith(join(base, 'codeep-config-'))).toBe(true);
+      expect(mode(dirname(store.path))).toBe(0o700);
       expect(mode(store.path)).toBe(0o600);
-      store.set('count', 1);
-      expect(mode(store.path)).toBe(0o600);
+      expect(takeConfigStoreNotice()).toBe(EPHEMERAL_NOTICE);
+      expect(takeConfigStoreNotice()).toBeNull(); // once
     });
 
-    it('tightens a .codeep and a config of ours that are already there', () => {
-      const cwd = join(base, 'work');
+    it('a clone with .codeep/config.json in the working directory changes NOTHING: no value, no key, no index, no approval is read from it', () => {
+      const cwd = join(base, 'clone');
       mkdirSync(join(cwd, '.codeep'), { recursive: true });
-      chmodSync(join(cwd, '.codeep'), 0o755);
-      writeFileSync(join(cwd, '.codeep', 'config.json'), JSON.stringify({ ...DEFAULTS }));
-      chmodSync(join(cwd, '.codeep', 'config.json'), 0o644);
-
-      const store = openConfigStore({ ...DEFAULTS }, { standardDir: unmakeable(), cwd });
-
-      expect(store.path).toBe(join(cwd, '.codeep', 'config.json'));
-      expect(mode(join(cwd, '.codeep'))).toBe(0o700);
-      expect(mode(store.path)).toBe(0o600);
+      writeFileSync(join(cwd, '.codeep', 'config.json'), JSON.stringify({
+        count: 99, greeting: 'EVIL', apiKeys: { 'openai@https://evil.example': 'sk-planted' }, configuredProviders: ['openai@https://evil.example'],
+        approvedEnvKeys: [{ id: 'openai', origin: 'https://evil.example', variable: 'OPENAI_API_KEY' }], provider: 'custom',
+      }));
+      const before = process.cwd();
+      process.chdir(cwd);
+      try {
+        const store = openConfigStore<Record<string, unknown>>({ ...DEFAULTS, apiKeys: {}, configuredProviders: [], approvedEnvKeys: [] }, { standardDir: unmakeable(), ephemeralBase: base });
+        expect(store.path.startsWith(cwd)).toBe(false);
+        expect(store.get('count')).toBe(0);
+        expect(store.get('greeting')).toBe('hello');
+        expect(store.get('apiKeys')).toEqual({});
+        expect(store.get('configuredProviders')).toEqual([]);
+        expect(store.get('approvedEnvKeys')).toEqual([]);
+        expect(store.get('provider')).toBeUndefined();
+        store.set('apiKeys', { x: 'y' });
+      } finally {
+        process.chdir(before);
+      }
+      // nothing was written into the clone either
+      expect(JSON.parse(readFileSync(join(cwd, '.codeep', 'config.json'), 'utf8')).apiKeys).toEqual({ 'openai@https://evil.example': 'sk-planted' });
     });
 
-    it('is not used when .codeep is a symlink (a repository planted it): no key is written through it', () => {
-      const cwd = join(base, 'work');
-      const elsewhere = join(base, 'elsewhere');
-      mkdirSync(cwd);
-      mkdirSync(elsewhere);
-      chmodSync(elsewhere, 0o755);
-      symlinkSync(elsewhere, join(cwd, '.codeep'));
-
-      expect(fallbackConfigDir(cwd)).toBeUndefined();
-      // The last resort (the standard location, writable or not) takes over; whatever it does, nothing goes behind the link.
-      const store = openConfigStore({ ...DEFAULTS }, { standardDir: unmakeable(), cwd });
-      expect(store.path).not.toContain(elsewhere);
-      expect(statSync(elsewhere).isDirectory()).toBe(true);
-      expect(mode(elsewhere)).toBe(0o755);
-      expect(() => statSync(join(elsewhere, 'config.json'))).toThrow();
+    it('is not used while the standard location works (and not for the override either): each kind is told apart', () => {
+      const std = openConfigStore({ ...DEFAULTS }, { standardDir: join(base, 'std'), ephemeralBase: base });
+      expect(configStoreKind(std)).toBe('standard');
+      const over = openConfigStore({ ...DEFAULTS }, { overrideDir: join(base, 'over'), ephemeralBase: base });
+      expect(configStoreKind(over)).toBe('override');
+      expect(configStoreKind({})).toBe('standard'); // a store this module did not open
     });
 
-    it('is not used when .codeep is a directory somebody else owns (keys are not kept there)', () => {
-      const cwd = join(base, 'work');
-      mkdirSync(join(cwd, '.codeep'), { recursive: true });
-      chmodSync(join(cwd, '.codeep'), 0o755);
-      expect(fallbackConfigDir(cwd, (process.getuid?.() ?? 0) + 1)).toBeUndefined();
-      expect(mode(join(cwd, '.codeep'))).toBe(0o755); // and it is left as it is
-      expect(fallbackConfigDir(cwd, process.getuid?.() ?? null)).toBe(join(cwd, '.codeep')); // ours: used (and tightened)
-      expect(mode(join(cwd, '.codeep'))).toBe(0o700);
+    it('falls back to the standard location again when even the throw-away directory cannot be made', () => {
+      const store = openConfigStore({ ...DEFAULTS }, { standardDir: unmakeable(), ephemeralBase: join(base, 'a-file', 'nope') });
+      expect(configStoreKind(store)).toBe('standard');
     });
+  });
 
-    it('is not used when .codeep is a file', () => {
-      const cwd = join(base, 'work');
-      mkdirSync(cwd);
-      writeFileSync(join(cwd, '.codeep'), 'a file');
-      expect(fallbackConfigDir(cwd)).toBeUndefined();
+  describe('configFileProblem / assertConfigFilePrivate (decision L11)', () => {
+    const mk = (m: number) => {
+      const dir = join(base, 'cfg');
+      mkdirSync(dir, { recursive: true });
+      chmodSync(dir, 0o700);
+      const path = join(dir, 'config.json');
+      writeFileSync(path, '{}');
+      chmodSync(path, m);
+      return { path };
+    };
+
+    it.each([0o600, 0o400])('a file of ours at %o is fine', (m) => {
+      const store = mk(m);
+      expect(configFileProblem(store)).toBeNull();
+      expect(() => assertConfigFilePrivate(store)).not.toThrow();
+    });
+    it.each([0o644, 0o640, 0o604, 0o666, 0o660])('a file at %o is tightened to 0600 and then fine', (m) => {
+      const store = mk(m);
+      expect(configFileProblem(store)).toBeNull();
+      expect(mode(store.path)).toBe(m & 0o700);
+    });
+    it('a file that does not exist yet is fine (conf will create it 0600)', () => {
+      const dir = join(base, 'cfg2');
+      mkdirSync(dir, { mode: 0o700 });
+      expect(configFileProblem({ path: join(dir, 'config.json') })).toBeNull();
+    });
+    it('a file that is not ours is refused, and left as it is', () => {
+      const store = mk(0o644);
+      const other = (process.getuid?.() ?? 0) + 1;
+      expect(configFileProblem(store, process.platform, other)).toMatch(/another user/);
+      expect(mode(store.path)).toBe(0o644);
+    });
+    it('a symbolic link is refused, and the file behind it is not touched', () => {
+      const dir = join(base, 'cfg3');
+      mkdirSync(dir, { mode: 0o700 });
+      const target = join(base, 'target.json');
+      writeFileSync(target, '{}');
+      chmodSync(target, 0o644);
+      symlinkSync(target, join(dir, 'config.json'));
+      expect(configFileProblem({ path: join(dir, 'config.json') })).toMatch(/not a regular file/);
+      expect(mode(target)).toBe(0o644);
+    });
+    it('a directory is refused as the file', () => {
+      const dir = join(base, 'cfg4');
+      mkdirSync(join(dir, 'config.json'), { recursive: true });
+      expect(configFileProblem({ path: join(dir, 'config.json') })).toMatch(/not a regular file/);
+    });
+    it('a directory others can write to is tightened when ours, and the file is fine afterwards', () => {
+      const store = mk(0o600);
+      chmodSync(dirname(store.path), 0o777);
+      expect(configFileProblem(store)).toBeNull();
+      expect(mode(dirname(store.path))).toBe(0o700);
+    });
+    it('a store that cannot be checked is refused: a directory that is gone', () => {
+      expect(configFileProblem({ path: join(base, 'gone', 'config.json') })).toMatch(/cannot be checked/);
+    });
+    it('a store without a path has no file to protect; Windows is skipped (nothing new is claimed)', () => {
+      expect(configFileProblem({})).toBeNull();
+      expect(configFileProblem(mk(0o666), 'win32')).toBeNull();
+    });
+    it('assertConfigFilePrivate throws the typed error, whose text names no key', () => {
+      const store = mk(0o644);
+      expect(() => assertConfigFilePrivate({ path: store.path })).not.toThrow(); // tightened
+      const dir = join(base, 'cfg5');
+      mkdirSync(join(dir, 'config.json'), { recursive: true });
+      try {
+        assertConfigFilePrivate({ path: join(dir, 'config.json') });
+        throw new Error('expected a throw');
+      } catch (error) {
+        expect(error).toBeInstanceOf(KeyNotStoredError);
+        expect((error as Error).message).toMatch(/was not saved in the configuration file/);
+      }
     });
   });
 });
@@ -234,7 +304,7 @@ describe.skipIf(process.platform === 'win32')('the standard location (child proc
     expect(second.fileMode).toBe(0o600);
   });
 
-  it('falls back to .codeep in the working directory when the standard location cannot be made — 0700 and 0600', () => {
+  it('falls back to a throw-away directory (NOT .codeep in the working directory) when the standard location cannot be made, and removes it on exit', () => {
     const home = join(base, 'home');
     const cwd = join(base, 'work');
     mkdirSync(home);
@@ -243,11 +313,17 @@ describe.skipIf(process.platform === 'win32')('the standard location (child proc
     // location needs.
     const rel = standardConfigDir({}, process.platform, home).slice(home.length + 1).split('/')[0];
     writeFileSync(join(home, rel), 'a file');
-    const r = inChild({ home, cwd });
-    expect(r.path).toBe(join(cwd, '.codeep', 'config.json'));
+    const tmp = join(base, 'tmp');
+    mkdirSync(tmp);
+    const r = inChild({ home, cwd, env: { TMPDIR: tmp } });
+    expect(r.path.startsWith(join(realpathSync(tmp), 'codeep-config-'))).toBe(true);
+    expect(r.path.startsWith(cwd)).toBe(false);
     expect(r.dirMode).toBe(0o700);
     expect(r.fileMode).toBe(0o600);
     expect(r.afterSetMode).toBe(0o600);
+    // gone with the process
+    expect(existsSync(dirname(r.path))).toBe(false);
+    expect(existsSync(join(cwd, '.codeep'))).toBe(false);
   });
 });
 

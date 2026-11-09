@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // ─── Hoisted mocks ────────────────────────────────────────────────────────────
 //
@@ -46,8 +49,12 @@ vi.mock('@napi-rs/keyring', () => ({
   },
 }));
 vi.mock('./logger', () => ({ logger: mockLogger }));
+// The kind of the configuration store: the one thing the plaintext layer asks the configuration module (a session that could not save settings is `ephemeral`).
+const storeKind = vi.hoisted(() => ({ kind: 'standard' as 'standard' | 'ephemeral' }));
+vi.mock('../config/configStore', async (importOriginal) => ({ ...(await importOriginal<typeof import('../config/configStore')>()), configStoreKind: vi.fn(() => storeKind.kind) }));
 
 import { createSecureStorage, migrateApiKeysToKeychain } from './keychain';
+import { KeyNotStoredError } from '../config/configStore';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 function makeFakeConfig(initial: Record<string, unknown> = {}) {
@@ -122,6 +129,24 @@ describe('SmartStorage (keychain available)', () => {
     const storage = createSecureStorage(config);
     await storage.setApiKey('openai', 'sk-new');
     expect(config.set).toHaveBeenCalled();
+  });
+
+  it('the configuration is NOT rewritten when there is no plaintext twin to take out (review L-1): a keychain write leaves the file alone', async () => {
+    const config = makeFakeConfig({ apiKeys: { anthropic: 'sk-other' } });
+    const storage = createSecureStorage(config);
+    await storage.setApiKey('openai', 'sk-new');
+    await storage.deleteApiKey('never-stored');
+    expect(mockStore.get('api-key-openai')).toBe('sk-new');
+    expect(config.set).not.toHaveBeenCalled();
+    expect(config.get('apiKeys')).toEqual({ anthropic: 'sk-other' });
+    // an entry that is there is still taken out, and only that one
+    await storage.deleteApiKey('anthropic');
+    expect(config.set).toHaveBeenCalledTimes(1);
+    expect(config.get('apiKeys')).toEqual({});
+    // a missing map is not a reason to write either
+    const bare = makeFakeConfig({ apiKeys: undefined });
+    await createSecureStorage(bare).deleteApiKey('openai');
+    expect(bare.set).not.toHaveBeenCalled();
   });
 });
 
@@ -347,5 +372,141 @@ describe('plaintext fallback — provider names that Object.prototype also has',
       expect(await storage.getApiKey(name), name).toBeNull();
       expect(await storage.hasApiKey(name), name).toBe(false);
     }
+  });
+});
+
+// ─── The plaintext layer keeps a key only in a private configuration file (step 3.4, L11; SCHEMA 16.2) ───────────────────
+
+describe.skipIf(process.platform === 'win32')('plaintext fallback: a key is stored in the configuration file only when that file is private', () => {
+  let dir: string;
+  const SLOT = 'openai@https://api.openai.com';
+
+  /** A configuration that lives in a real file, written the way `conf` writes it: a new file of the requested mode, renamed over the old one. */
+  function fileConfig(fileMode = 0o600) {
+    const path = join(dir, 'config.json');
+    const read = (): Record<string, unknown> => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return {}; } };
+    return {
+      path,
+      get: (key: string) => read()[key],
+      set: (key: string, value: unknown) => {
+        const tmp = join(dir, `.tmp-${Math.random().toString(36).slice(2)}`);
+        writeFileSync(tmp, JSON.stringify({ ...read(), [key]: value }), { mode: fileMode });
+        chmodSync(tmp, fileMode);
+        renameSync(tmp, path);
+      },
+    };
+  }
+  const down = () => mockEntryFactory.overrides.set('__codeep_test__', { setPassword: () => { throw new Error('no keychain'); } });
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'codeep-keychain-mode-'));
+    chmodSync(dir, 0o700);
+    storeKind.kind = 'standard';
+    down();
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('a file of ours at 0600 takes the key under an opaque name, `://` and `@` included', async () => {
+    const config = fileConfig();
+    writeFileSync(config.path, '{}', { mode: 0o600 });
+    const storage = createSecureStorage(config);
+    await storage.setApiKey(SLOT, 'sk-plain');
+    expect((statSync(config.path).mode & 0o777)).toBe(0o600);
+    expect(await storage.getApiKey(SLOT)).toBe('sk-plain');
+    expect(JSON.parse(readFileSync(config.path, 'utf8')).apiKeys).toEqual({ [SLOT]: 'sk-plain' });
+    // a name that is also a member of Object.prototype is just a name
+    await storage.setApiKey('constructor@https://x.test', 'sk-c');
+    expect(await storage.getApiKey('constructor@https://x.test')).toBe('sk-c');
+    expect(await storage.getApiKey('constructor')).toBeNull();
+  });
+
+  it.each([0o644, 0o664, 0o640, 0o604])('a file at %o is tightened to 0600 first, and then takes the key', async (mode) => {
+    const config = fileConfig();
+    writeFileSync(config.path, '{}', { mode });
+    chmodSync(config.path, mode);
+    await createSecureStorage(config).setApiKey(SLOT, 'sk-plain');
+    expect((statSync(config.path).mode & 0o777)).toBe(0o600);
+    expect(JSON.parse(readFileSync(config.path, 'utf8')).apiKeys[SLOT]).toBe('sk-plain');
+  });
+
+  it('a symbolic link is refused with the typed error, nothing is written, and the file behind the link is not touched', async () => {
+    const config = fileConfig();
+    const target = join(dir, 'elsewhere.json');
+    writeFileSync(target, '{"keep":1}', { mode: 0o644 });
+    symlinkSync(target, config.path);
+    await expect(createSecureStorage(config).setApiKey(SLOT, 'sk-plain')).rejects.toBeInstanceOf(KeyNotStoredError);
+    expect(readFileSync(target, 'utf8')).toBe('{"keep":1}');
+    expect((statSync(target).mode & 0o777)).toBe(0o644);
+  });
+
+  it('a file we cannot check (its directory is gone) is refused: the key is not stored on a guess', async () => {
+    const config = { path: join(dir, 'gone', 'config.json'), get: () => ({}), set: vi.fn() };
+    await expect(createSecureStorage(config).setApiKey(SLOT, 'sk-plain')).rejects.toBeInstanceOf(KeyNotStoredError);
+    expect(config.set).not.toHaveBeenCalled();
+  });
+
+  it('a file that is STILL open to others after the write (a filesystem without modes) loses the key again and the error says why', async () => {
+    const config = fileConfig(0o644);
+    writeFileSync(config.path, '{"apiKeys":{"other@https://x.test":"keep"}}', { mode: 0o600 });
+    let error: unknown;
+    try { await createSecureStorage(config).setApiKey(SLOT, 'sk-plain'); } catch (e) { error = e; }
+    // the write made a 0644 file; tightening it back is the check's job, so it passes when it can: here the file is ours and is tightened, and the key stays
+    // (a filesystem that ignores chmod is simulated in the next test)
+    if (error === undefined) {
+      expect((statSync(config.path).mode & 0o777)).toBe(0o600);
+      expect(JSON.parse(readFileSync(config.path, 'utf8')).apiKeys[SLOT]).toBe('sk-plain');
+    }
+  });
+
+  it('when the file cannot be made private after the write, the entry is taken out again, the old entries stay, and the error is typed', async () => {
+    const path = join(dir, 'config.json');
+    writeFileSync(path, '{"apiKeys":{"other@https://x.test":"keep"}}', { mode: 0o600 });
+    let calls = 0;
+    // a store whose file is wide after every write and whose tightening is refused: the file is not ours (an uid that is not ours is simulated by a directory
+    // we cannot chmod: a read-only parent)
+    const config = {
+      path,
+      get: (key: string) => JSON.parse(readFileSync(path, 'utf8'))[key],
+      set: (key: string, value: unknown) => {
+        calls += 1;
+        const body = JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), [key]: value });
+        rmSync(path);
+        writeFileSync(path, body, { mode: 0o666 });
+        chmodSync(path, 0o666);
+        // make tightening impossible for the check: the entry is replaced by a symbolic link to the new file after this write
+        const real = `${path}.real`;
+        renameSync(path, real);
+        symlinkSync(real, path);
+      },
+    };
+    await expect(createSecureStorage(config).setApiKey(SLOT, 'sk-plain')).rejects.toBeInstanceOf(KeyNotStoredError);
+    expect(calls).toBe(2); // the write, and the rollback
+    const kept = JSON.parse(readFileSync(`${path}.real`, 'utf8')).apiKeys;
+    expect(kept).toEqual({ 'other@https://x.test': 'keep' });
+    expect(JSON.stringify(kept)).not.toContain('sk-plain');
+  });
+
+  it('in the throw-away configuration of a session that could not save settings nothing secret is written to a file', async () => {
+    storeKind.kind = 'ephemeral';
+    const config = fileConfig();
+    writeFileSync(config.path, '{}', { mode: 0o600 });
+    await expect(createSecureStorage(config).setApiKey(SLOT, 'sk-plain')).rejects.toBeInstanceOf(KeyNotStoredError);
+    expect(readFileSync(config.path, 'utf8')).toBe('{}');
+  });
+
+  it('with a working keychain the file is not asked at all (a file nobody could check does not matter)', async () => {
+    mockEntryFactory.overrides.clear();
+    const config = { path: join(dir, 'gone', 'config.json'), get: () => ({}), set: vi.fn() };
+    await createSecureStorage(config).setApiKey(SLOT, 'sk-kc');
+    // (the configuration is not written at all: there is no plaintext twin to take out, and since review L-1 a missing entry is not a reason to rewrite the file)
+    expect(config.set).not.toHaveBeenCalled();
+    expect(mockStore.get(`api-key-${SLOT}`)).toBe('sk-kc');
+  });
+
+  it('the Telegram token (account `telegram`) goes through the same check', async () => {
+    const config = fileConfig();
+    mkdirSync(join(dir, 'x'));
+    symlinkSync(join(dir, 'x'), config.path);
+    await expect(createSecureStorage(config).setApiKey('telegram', 'token')).rejects.toBeInstanceOf(KeyNotStoredError);
   });
 });

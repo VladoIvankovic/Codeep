@@ -7,6 +7,7 @@
  * the screen. Before, only a key press redrew it — the picker kept the old
  * theme's colours, and after `tmux attach` at a smaller size it was blank.
  */
+import { KeyNotStoredError } from '../config/configStore';
 import { Screen } from './Screen';
 import { Input, type KeyEvent } from './Input';
 import { LoginScreen, renderProviderSelect } from './components/Login';
@@ -24,7 +25,8 @@ export interface LoginFlowOptions {
   providers: LoginFlowProvider[];
   /** Selects the provider; false when the CLI cannot use it (a provider file whose protocols it does not implement). Then nothing is saved. */
   setProvider: (id: string) => boolean;
-  setApiKey: (key: string) => Promise<void>;
+  /** Stores the key under the provider the user picked (never "the active one": the provider id is explicit). Rejects when the key cannot be kept. */
+  setApiKey: (key: string, providerId: string) => Promise<void>;
   /** One line on the provider screen, above its key hints — on a linked
    *  machine, the way to keys already on codeep.dev (utils/accountSync.ts). */
   hint?: string;
@@ -82,9 +84,10 @@ export function runLoginFlow(options: LoginFlowOptions): Promise<string | null> 
             return;
           }
           try {
-            await setApiKey(key);
-          } catch {
-            loginError = 'Could not save the API key (secure storage unavailable). Please try again.';
+            await setApiKey(key, selectedProvider.id);
+          } catch (error) {
+            // a refusal with a reason of its own (a configuration file others can read, no address to bind the key to) says so; any other failure keeps the old sentence
+            loginError = error instanceof KeyNotStoredError ? error.message : 'Could not save the API key (secure storage unavailable). Please try again.';
             showKeyScreen();
             return;
           }

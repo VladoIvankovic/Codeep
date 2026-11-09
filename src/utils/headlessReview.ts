@@ -18,6 +18,7 @@ import {
 } from './codeReview.js';
 import { ProjectContext } from './project.js';
 import { config, getCurrentProvider } from '../config/index.js';
+import { envApprovalNotice } from './keysCommand.js';
 
 export type FailOn = 'error' | 'warning' | 'info' | 'none';
 
@@ -216,9 +217,12 @@ function defaultDeps(): ReviewDeps {
     },
     aiReview: async (result) => {
       try {
-        const { loadAllApiKeys, isConfigured } = await import('../config/index.js');
+        const { loadAllApiKeys, isConfigured, keyOriginOf } = await import('../config/index.js');
         await loadAllApiKeys();
-        if (!isConfigured()) {
+        const providerId = config.get('provider');
+        const envNotice = envApprovalNotice(providerId);
+        if (envNotice !== null) process.stderr.write(`codeep review --ai: ${envNotice}\n`);
+        if (!isConfigured(providerId, keyOriginOf(providerId))) {
           process.stderr.write('codeep review --ai: no API key configured for the current provider; skipping the AI pass (deterministic results below).\n');
           return null;
         }
@@ -257,9 +261,12 @@ export async function runFixPlan(plan: FixPlan, context: ProjectContext): Promis
     // has always done this; the fix path never did, which is why a CI run with
     // a perfectly good key in the environment spent its whole iteration budget
     // being rejected.
-    const { loadAllApiKeys, isConfigured } = await import('../config/index.js');
+    const { loadAllApiKeys, isConfigured, keyOriginOf } = await import('../config/index.js');
     await loadAllApiKeys();
-    if (!isConfigured()) {
+    const providerId = config.get('provider');
+    const envNotice = envApprovalNotice(providerId);
+    if (envNotice !== null) process.stderr.write(`codeep review --fix: ${envNotice}\n`);
+    if (!isConfigured(providerId, keyOriginOf(providerId))) {
       return `${summariseFixPlan(plan)} No API key is configured for the current provider, so the fix agent could not start.`;
     }
 

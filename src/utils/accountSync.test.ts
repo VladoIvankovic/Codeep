@@ -28,6 +28,8 @@ import type { ProviderConfig } from '../providers';
  * refuses anything that gets past them.
  */
 
+/** The origin of each built-in template these tests store keys at (written out: the origin a bare cloud id is bound to). */
+const ORIGIN: Record<string, string> = {'openai': 'https://api.openai.com', 'anthropic': 'https://api.anthropic.com', 'z.ai': 'https://api.z.ai', 'ollama': 'http://localhost:11434', 'custom': 'http://localhost:8000'};
 const OFF_SKIPPED = '  Cloud key sync is off — skipping API keys. Pull them with: codeep account sync --keys\n';
 const PUSH_LINE = '  With key sync on, `codeep account push` also uploads the API keys stored on this machine.';
 const KEY_QUESTION = '  Turn on cloud key sync and pull your API keys now? [y/N] ';
@@ -139,7 +141,7 @@ describe('codeep account sync, with cloud key sync off', () => {
     // On, and staying on, as after /keysync on.
     expect(config.get('syncKeysToCloud')).toBe(true);
     expect(isKeySyncEnabled()).toBe(true);
-    expect(await loadApiKey('openai')).toBe('sk-openai-0123456789');
+    expect(await loadApiKey('openai', ORIGIN.openai)).toBe('sk-openai-0123456789');
   });
 
   it('asks on a terminal with no key on it, after the disclosure, and takes Enter as no', async () => {
@@ -161,7 +163,7 @@ describe('codeep account sync, with cloud key sync off', () => {
       expect(await runAccountSync({ ...io, requests })).toBe(0);
       expect(transcript()).toContain(`${KEY_QUESTION}${answer}\n  ${KEY_SYNC_ON}\n  Pulling keys from codeep.dev... synced 1 key.\n`);
       expect(config.get('syncKeysToCloud')).toBe(true);
-      expect(await loadApiKey('openai')).toBe('sk-openai-0123456789');
+      expect(await loadApiKey('openai', ORIGIN.openai)).toBe('sk-openai-0123456789');
     });
   }
 
@@ -194,7 +196,7 @@ describe('codeep account sync, with cloud key sync off', () => {
 // every sync would make a nag of a consent question.
 describe('the key question, on a machine that has keys already', () => {
   it('is not asked when a key is stored, and the command is named instead', async () => {
-    await setApiKey('sk-ant-stored-0123456789', 'anthropic');
+    await setApiKey('sk-ant-stored-0123456789', 'anthropic', ORIGIN['anthropic']);
     const { io, transcript } = shell({ tty: true, answers: ['y'] });
     const requests = server({ openai: 'sk-openai-0123456789' });
 
@@ -215,7 +217,7 @@ describe('the key question, on a machine that has keys already', () => {
   });
 
   it('is asked when the only key is for a provider that needs none', async () => {
-    await setApiKey('custom-endpoint-key-0123', 'custom');
+    await setApiKey('custom-endpoint-key-0123', 'custom', ORIGIN['custom']);
     const { io } = shell({ tty: true, answers: [''] });
 
     await runAccountSync({ ...io, requests: server() });
@@ -223,7 +225,7 @@ describe('the key question, on a machine that has keys already', () => {
   });
 
   it('does not stop --keys', async () => {
-    await setApiKey('sk-ant-stored-0123456789', 'anthropic');
+    await setApiKey('sk-ant-stored-0123456789', 'anthropic', ORIGIN['anthropic']);
     const { io, transcript } = shell({ tty: true });
     const requests = server({ openai: 'sk-openai-0123456789' });
 
@@ -362,9 +364,9 @@ describe('what the server sends as keys', () => {
     for (const leaked of ['\u001b', 'owned', 'has space', 'leading-dash', 'ppp', 'sk-escape', 'sk-space', 'sk-dash', 'sk-long', 'sk-nested', 'blank', 'numeric', 'nested']) {
       expect(transcript(), leaked).not.toContain(leaked);
     }
-    expect(await loadApiKey('openai')).toBe('sk-openai-0123456789');
+    expect(await loadApiKey('openai', ORIGIN.openai)).toBe('sk-openai-0123456789');
     for (const id of ['has space', '-leading-dash', 'blank', 'numeric', 'nested']) {
-      expect(await loadStoredApiKey(id), id).toBe('');
+      expect(await loadStoredApiKey(id, ORIGIN.openai), id).toBe('');
     }
   });
 
@@ -388,7 +390,7 @@ describe('what the server sends as keys', () => {
       const requests = server(keys as unknown as Record<string, unknown>);
       expect(await runAccountSync({ ...io, requests })).toBe(1);
       expect(transcript()).toBe('  Pulling keys from codeep.dev... failed — codeep.dev sent a response this version cannot read.\n\n');
-      expect(await loadStoredApiKey('0')).toBe('');
+      expect(await loadStoredApiKey('0', ORIGIN.openai)).toBe('');
       expect(requests.pullPersonalities).not.toHaveBeenCalled();
     }
   });
@@ -402,11 +404,24 @@ describe('what the server sends as keys', () => {
 
     expect(await runAccountSync({ ...io, requests: server(keys) })).toBe(0);
     expect(transcript()).toContain('  Pulling keys from codeep.dev... synced 1 key.\n  Skipped 4 entries that are not API keys.\n');
-    expect(config.get('configuredProviderIds')).toEqual(['openai']);
+    expect(config.get('configuredProviders')).toEqual(['openai@https://api.openai.com']); // the SLOT of the built-in template's origin (SCHEMA 16.2, Q9)
+    expect(config.get('configuredProviderIds')).toEqual([]);
     for (const name of ['constructor', 'toString', 'hasOwnProperty', '__proto__']) {
-      expect(await loadStoredApiKey(name), name).toBe('');
+      expect(await loadStoredApiKey(name, ORIGIN.openai), name).toBe('');
     }
     expect(config.get('provider')).toBe('openai');
+  });
+});
+
+describe('the keys a pull stores are bound to the origin of the built-in template (L13)', () => {
+  beforeEach(() => { config.set('syncKeysToCloud', true); });
+  it('stores a pulled key at the template origin even when the provider sends elsewhere today: the key is not available at the proxy', async () => {
+    vi.stubEnv('OPENAI_BASE_URL', 'http://proxy.example.test/v1');
+    const { io } = shell({ tty: true });
+    await runAccountSync({ ...io, requests: server({ openai: 'sk-openai-0123456789' }) });
+    expect(await loadApiKey('openai', ORIGIN.openai)).toBe('sk-openai-0123456789');
+    expect(await loadApiKey('openai', 'http://proxy.example.test')).toBe('');
+    expect(config.get('configuredProviders')).toEqual(['openai@https://api.openai.com']);
   });
 });
 
@@ -425,7 +440,7 @@ describe('the provider the next codeep starts on', () => {
     await runAccountSync({ ...io, requests });
     expect(config.get('provider')).toBe('anthropic');
     expect(config.get('model')).toBe(PROVIDERS.anthropic.defaultModel);
-    expect(transcript()).toContain(`  Pulling keys from codeep.dev... synced 4 keys.\n  Using ${PROVIDERS.anthropic.name} — change it with /provider\n`);
+    expect(transcript()).toContain(`  Pulling keys from codeep.dev... synced 3 keys.\n  Skipped 1 key for providers this version has no address for.\n  Using ${PROVIDERS.anthropic.name} — change it with /provider\n`);
   });
 
   it('stays when the current provider has a key in the environment', async () => {
@@ -454,11 +469,13 @@ describe('the provider the next codeep starts on', () => {
     expect(transcript()).not.toContain('Using ');
   });
 
-  it('is never one the catalogue does not know, though its key is stored', async () => {
+  it('is never one the catalogue does not know; its key is not stored either: a bare cloud id binds to the origin of a BUILT-IN template, and this one has none (step 3.4, L13)', async () => {
     const { io, transcript } = shell({ tty: true });
 
     await runAccountSync({ ...io, requests: server({ 'retired-provider': 'rp-0123456789' }) });
-    expect(await loadApiKey('retired-provider')).toBe('rp-0123456789');
+    expect(await loadApiKey('retired-provider', ORIGIN.openai)).toBe('');
+    expect(transcript()).toContain('Skipped 1 key for providers this version has no address for.');
+    expect(config.get('configuredProviders')).toEqual([]);
     expect(config.get('provider')).toBe('z.ai');
     expect(transcript()).not.toContain('Using ');
   });
@@ -467,7 +484,7 @@ describe('the provider the next codeep starts on', () => {
     const { io, transcript } = shell();
 
     await runAccountSync({ ...io, requests: server({ openai: 'sk-openai-0123456789' }) });
-    expect(await loadApiKey('openai')).toBe('sk-openai-0123456789');
+    expect(await loadApiKey('openai', ORIGIN.openai)).toBe('sk-openai-0123456789');
     expect(config.get('provider')).toBe('z.ai');
     expect(transcript()).not.toContain('Using ');
   });
@@ -583,7 +600,7 @@ describe('the rest of codeep account sync', () => {
       { url: 'https://codeep.dev/api/commands', token: 'sync-token' },
       { url: 'https://codeep.dev/api/sync/user-profile', token: 'sync-token' },
     ]);
-    expect(await loadApiKey('openai')).toBe('sk-openai-from-the-dashboard');
+    expect(await loadApiKey('openai', ORIGIN.openai)).toBe('sk-openai-from-the-dashboard');
     expect(transcript()).toContain('  Pulling keys from codeep.dev... synced 1 key.\n');
   });
 });
@@ -609,7 +626,7 @@ describe('codeep account push and the API keys', () => {
   }
 
   it('uploads a key stored on this machine, as before', async () => {
-    await setApiKey(OPENAI_STORED, 'openai');
+    await setApiKey(OPENAI_STORED, 'openai', ORIGIN['openai']);
     const { code, transcript, requests } = await push();
 
     expect(code).toBe(0);
@@ -619,7 +636,7 @@ describe('codeep account push and the API keys', () => {
   });
 
   it('uploads the stored key, not the environment’s, where there are both', async () => {
-    await setApiKey(ANTHROPIC_STORED, 'anthropic');
+    await setApiKey(ANTHROPIC_STORED, 'anthropic', ORIGIN['anthropic']);
     vi.stubEnv('ANTHROPIC_API_KEY', ANTHROPIC_ENV);
     const { requests, transcript } = await push();
 
@@ -628,7 +645,7 @@ describe('codeep account push and the API keys', () => {
   });
 
   it('leaves out a key read only from the environment, and names its provider', async () => {
-    await setApiKey(OPENAI_STORED, 'openai');
+    await setApiKey(OPENAI_STORED, 'openai', ORIGIN['openai']);
     vi.stubEnv('ANTHROPIC_API_KEY', ANTHROPIC_ENV);
     const { requests, transcript } = await push();
 
@@ -637,6 +654,28 @@ describe('codeep account push and the API keys', () => {
       '  Pushing 1 key to codeep.dev... done.\n'
       + `  Skipped 1 key read from an environment variable (not uploaded): ${PROVIDERS.anthropic.name}\n\n`,
     );
+  });
+
+  it('uploads only a key bound to the origin of the provider\'s TEMPLATE: a key for an address the user set is not sent, and one line names it (L13)', async () => {
+    vi.stubEnv('OPENAI_BASE_URL', 'http://proxy.example.test/v1'); // the address in use IS the proxy, so keyOriginOf says so: only the template origin may decide
+    await setApiKey(OPENAI_STORED, 'openai', 'http://proxy.example.test');
+    await setApiKey(ANTHROPIC_STORED, 'anthropic', ORIGIN['anthropic']);
+    const { requests, transcript } = await push();
+
+    expect(requests.pushKeys.mock.calls).toEqual([[{ anthropic: ANTHROPIC_STORED }]]);
+    expect(transcript).toBe(
+      '  Pushing 1 key to codeep.dev... done.\n'
+      + `  Not synced: ${PROVIDERS.openai.name} (bound to http://proxy.example.test).\n\n`,
+    );
+    expect(transcript).not.toContain(OPENAI_STORED);
+  });
+
+  it('a custom endpoint\'s key is never uploaded (its template has an address, but the key is bound to the one the user set), and is named', async () => {
+    await setApiKey('custom-endpoint-key-0123', 'custom', 'http://custom.example.test:8000');
+    const { requests, transcript } = await push();
+    expect(requests.pushKeys).not.toHaveBeenCalled();
+    expect(transcript).toContain('  Not synced: ');
+    expect(transcript).toContain('(bound to http://custom.example.test:8000).');
   });
 
   it('has nothing to push when every key is from the environment', async () => {
@@ -664,7 +703,7 @@ describe('codeep account push and the API keys', () => {
   }
 
   it('uploads Z.AI\'s stored key, not ZAI_API_KEY', async () => {
-    await setApiKey(OPENAI_STORED.replace('openai', 'zai'), 'z.ai');
+    await setApiKey(OPENAI_STORED.replace('openai', 'zai'), 'z.ai', ORIGIN['z.ai']);
     vi.stubEnv('ZAI_API_KEY', ZAI_LEGACY_ENV);
     const { requests } = await push();
 
@@ -679,7 +718,7 @@ describe('codeep account push and the API keys', () => {
   });
 
   it('exits 1 when the keys could not be pushed, as before', async () => {
-    await setApiKey(OPENAI_STORED, 'openai');
+    await setApiKey(OPENAI_STORED, 'openai', ORIGIN['openai']);
     const { io, transcript } = shell();
     const requests = server();
     requests.pushKeys.mockResolvedValue(false);
@@ -690,7 +729,7 @@ describe('codeep account push and the API keys', () => {
 
   it('pushes no keys with key sync off, as before', async () => {
     config.set('syncKeysToCloud', false);
-    await setApiKey(OPENAI_STORED, 'openai');
+    await setApiKey(OPENAI_STORED, 'openai', ORIGIN['openai']);
     const { io, transcript } = shell();
     const requests = server();
 
@@ -953,7 +992,7 @@ describe('codeep account reads the providers from the registry', () => {
   describe('whether a machine has an API key (the question of a sync without --keys)', () => {
     it('does not count a key under a provider the registry says needs none: it asks (3.14.0 counted every provider but the keyless ones of its own table)', async () => {
       setProviderSource(source({ anthropic: withAuth('none') }));
-      await setApiKey('sk-ant-0123456789', 'anthropic');
+      await setApiKey('sk-ant-0123456789', 'anthropic', ORIGIN['anthropic']);
       const { io, asked } = shell({ tty: true, answers: [''] });
       expect(await runAccountSync({ ...io, requests: server({}) })).toBe(0);
       expect(asked).toEqual([KEY_QUESTION]);
@@ -961,7 +1000,7 @@ describe('codeep account reads the providers from the registry', () => {
 
     it('counts a key under a provider the registry says needs one, though the old catalogue called it keyless: it does not ask', async () => {
       setProviderSource(source({ ollama: withAuth('bearer') }));
-      await setApiKey('sk-o-0123456789', 'ollama');
+      await setApiKey('sk-o-0123456789', 'ollama', ORIGIN['ollama']);
       const { io, asked, transcript } = shell({ tty: true });
       expect(await runAccountSync({ ...io, requests: server({}) })).toBe(0);
       expect(asked).toEqual([]);
@@ -969,13 +1008,13 @@ describe('codeep account reads the providers from the registry', () => {
     });
 
     it('counts the keys of the built-in providers as it always did: a key under openai is a key, one under ollama or custom is not', async () => {
-      await setApiKey('sk-openai-0123456789', 'openai');
+      await setApiKey('sk-openai-0123456789', 'openai', ORIGIN['openai']);
       let run = shell({ tty: true });
       await runAccountSync({ ...run.io, requests: server({}) });
       expect(run.asked).toEqual([]);
       await clearApiKey('openai');
-      await setApiKey('sk-o-0123456789', 'ollama');
-      await setApiKey('sk-c-0123456789', 'custom');
+      await setApiKey('sk-o-0123456789', 'ollama', ORIGIN['ollama']);
+      await setApiKey('sk-c-0123456789', 'custom', ORIGIN['custom']);
       run = shell({ tty: true, answers: [''] });
       await runAccountSync({ ...run.io, requests: server({}) });
       expect(run.asked).toEqual([KEY_QUESTION]);

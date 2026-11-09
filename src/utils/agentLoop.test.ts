@@ -357,12 +357,16 @@ describe('resolveDelegateModel', () => {
     const saved = process.env.DEEPSEEK_API_KEY;
     delete process.env.DEEPSEEK_API_KEY;
     try {
+      // a 3.x record (the account `api-key-deepseek`): the warm-up adopts it for the origin the sub-agent's provider sends to
       await createSecureStorage(config).setApiKey('deepseek', 'sk-sub-agent');
-      expect(getApiKey('deepseek')).toBe('');
+      expect(getApiKey('deepseek', 'https://api.deepseek.com')).toBe('');
 
       await resolveDelegateModel('deepseek/deepseek-chat', current);
 
-      expect(getApiKey('deepseek')).toBe('sk-sub-agent');
+      expect(getApiKey('deepseek', 'https://api.deepseek.com')).toBe('sk-sub-agent');
+      // and no other origin of it, no other provider got the key
+      expect(getApiKey('deepseek', 'http://proxy.example.test')).toBe('');
+      expect(getApiKey('kimi', 'https://api.kimi.com')).toBe('');
     } finally {
       if (saved !== undefined) process.env.DEEPSEEK_API_KEY = saved;
     }

@@ -327,8 +327,10 @@ export async function resolveDelegateModel(spec: string, current: AgentModelRunt
   // getApiKey() only reads the in-memory cache, so warm it for a provider the
   // parent run has not used. Reading a key changes no settings.
   try {
-    const { getApiKey, loadApiKey } = await import('../config/index');
-    if (!getApiKey(providerId)) await loadApiKey(providerId);
+    // the key of (this provider, the origin it sends to), never a key another provider or another origin holds
+    const { getApiKey, loadApiKey, keyOriginOf } = await import('../config/index');
+    const origin = keyOriginOf(providerId);
+    if (!getApiKey(providerId, origin)) await loadApiKey(providerId, origin);
   } catch { /* the request itself reports a missing key */ }
   return { providerId, model, protocol };
 }

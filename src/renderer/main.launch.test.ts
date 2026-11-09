@@ -1042,3 +1042,108 @@ describe('Ollama at the launch follows the KIND of the active provider (step 3.3
     } finally { restore(); }
   });
 });
+
+describe('keys at the launch are keys of (provider, origin) (step 3.4)', () => {
+  const keep = async (): Promise<() => void> => {
+    const { config } = await import('../config/index');
+    const saved = { provider: config.get('provider'), model: config.get('model'), protocol: config.get('protocol'), openaiBase: process.env.OPENAI_BASE_URL, openaiKey: process.env.OPENAI_API_KEY };
+    return () => {
+      config.set('provider', saved.provider);
+      config.set('model', saved.model);
+      config.set('protocol', saved.protocol);
+      if (saved.openaiBase === undefined) delete process.env.OPENAI_BASE_URL; else process.env.OPENAI_BASE_URL = saved.openaiBase;
+      if (saved.openaiKey === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = saved.openaiKey;
+    };
+  };
+
+  it('loads the key of the ACTIVE provider at the origin it sends to, once', async () => {
+    const restore = await keep();
+    try {
+      startup.before = ({ config }) => { config.config.set('provider', 'z.ai'); config.config.set('protocol', 'openai'); };
+      const { config } = await launch('--yolo');
+      const asked = vi.mocked(config.loadApiKey).mock.calls.filter((c) => c[0] === 'z.ai');
+      expect(asked.length).toBeGreaterThan(0);
+      expect(asked.every((c) => c[1] === 'https://api.z.ai' && c.length === 2)).toBe(true);
+      // with OPENAI_BASE_URL the origin of `openai` is the proxy's, not api.openai.com
+      process.env.OPENAI_BASE_URL = 'http://proxy.example.test/v1';
+      vi.mocked(config.loadApiKey).mockClear();
+      startup.before = ({ config: c }) => { c.config.set('provider', 'openai'); c.config.set('protocol', 'openai'); };
+      const second = await launch('--yolo');
+      expect(vi.mocked(second.config.loadApiKey).mock.calls).toContainEqual(['openai', 'http://proxy.example.test']);
+      expect(vi.mocked(second.config.loadApiKey).mock.calls.filter((c) => c[0] === 'openai' && c[1] === 'https://api.openai.com')).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it('the first-run login saves the key under the provider the user PICKED, at the origin that provider sends to', async () => {
+    const restore = await keep();
+    try {
+      startup.key = '';
+      startup.before = ({ config }) => { config.config.set('provider', 'anthropic'); };
+      const { config } = await launch('--yolo');
+      const options = startup.logins[0] as unknown as { setApiKey: (key: string, providerId: string) => Promise<void> };
+      await options.setApiKey('sk-launch-0123456789', 'deepseek');
+      expect(config.getApiKey('deepseek', 'https://api.deepseek.com')).toBe('sk-launch-0123456789');
+      expect(config.getApiKey('deepseek', 'http://elsewhere.example.test')).toBe('');
+      expect(config.getApiKey('anthropic', 'https://api.anthropic.com')).toBe('');
+      expect(await config.clearApiKey('deepseek')).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  it('says once, before the login screen, that a variable of the provider is set but not approved for the address, with the command; the value is nowhere', async () => {
+    const restore = await keep();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      process.env.OPENAI_API_KEY = 'sk-FAKE-launch-notice-0123456789';
+      process.env.OPENAI_BASE_URL = 'http://proxy.example.test/v1';
+      startup.key = '';
+      startup.before = ({ config }) => { config.config.set('provider', 'openai'); config.config.set('protocol', 'openai'); };
+      await launch('--yolo');
+      const lines = log.mock.calls.map((c) => String(c[0]));
+      const notices = lines.filter((l) => l.includes('is set but is not approved'));
+      expect(notices).toEqual([expect.stringContaining('codeep keys approve openai http://proxy.example.test OPENAI_API_KEY')]);
+      expect(lines.join('\n')).not.toContain('sk-FAKE-launch-notice-0123456789');
+    } finally {
+      log.mockRestore();
+      restore();
+    }
+  });
+
+  it('the notice is about the ACTIVE provider only: another provider\'s unapproved variable is not mentioned', async () => {
+    const restore = await keep();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      process.env.OPENAI_API_KEY = 'sk-FAKE-launch-notice-0123456789';
+      process.env.OPENAI_BASE_URL = 'http://proxy.example.test/v1'; // openai would be unapproved at the proxy, but openai is not the active provider
+      startup.key = '';
+      startup.before = ({ config }) => { config.config.set('provider', 'z.ai'); config.config.set('protocol', 'openai'); };
+      await launch('--yolo');
+      expect(log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('is set but is not approved'))).toEqual([]);
+    } finally {
+      log.mockRestore();
+      restore();
+    }
+  });
+
+  it('with a key present the notice goes to the TUI (once), and a provider whose variable is approved by default (a built-in at its own address) gets none', async () => {
+    const restore = await keep();
+    try {
+      process.env.OPENAI_API_KEY = 'sk-FAKE-launch-notice-0123456789';
+      process.env.OPENAI_BASE_URL = 'http://proxy.example.test/v1';
+      startup.key = 'test-key';
+      startup.before = ({ config }) => { config.config.set('provider', 'openai'); config.config.set('protocol', 'openai'); };
+      await launch('--yolo');
+      expect(called('notify').map((c) => String(c.args[0])).filter((m) => m.includes('is set but is not approved'))).toHaveLength(1);
+      ui.calls = [];
+      delete process.env.OPENAI_BASE_URL;
+      startup.before = ({ config }) => { config.config.set('provider', 'openai'); config.config.set('protocol', 'openai'); };
+      await launch('--yolo');
+      expect(called('notify').map((c) => String(c.args[0])).filter((m) => m.includes('is set but is not approved'))).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+});

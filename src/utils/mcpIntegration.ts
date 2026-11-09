@@ -5,6 +5,7 @@
  */
 
 import { config, getApiKey } from '../config/index';
+import { originOf } from '../config/keyOrigin';
 import { getProviderMcpEndpoints, PROVIDERS } from '../config/providers';
 
 // MCP API response shapes
@@ -42,23 +43,27 @@ export function getZaiMcpConfig(): { providerId: string; apiKey: string; endpoin
   // First check if active provider is Z.AI
   const activeProvider = config.get('provider');
   if (ZAI_PROVIDER_IDS.includes(activeProvider)) {
-    const key = getApiKey(activeProvider);
-    const endpoints = getProviderMcpEndpoints(activeProvider);
-    if (key && endpoints?.webSearch && endpoints?.webReader && endpoints?.zread) {
-      return { providerId: activeProvider, apiKey: key, endpoints: endpoints as { webSearch: string; webReader: string; zread: string } };
-    }
+    const found = zaiMcpFor(activeProvider);
+    if (found) return found;
   }
 
   // Otherwise check all Z.AI providers for a configured key
   for (const pid of ZAI_PROVIDER_IDS) {
-    const key = getApiKey(pid);
-    const endpoints = getProviderMcpEndpoints(pid);
-    if (key && endpoints?.webSearch && endpoints?.webReader && endpoints?.zread) {
-      return { providerId: pid, apiKey: key, endpoints: endpoints as { webSearch: string; webReader: string; zread: string } };
-    }
+    const found = zaiMcpFor(pid);
+    if (found) return found;
   }
 
   return null;
+}
+
+/** The key of (provider, the origin the hosted tool is sent to): the three endpoints must share one origin, and the key is that origin's (SCHEMA 16.1, step 3.4 L14). */
+function zaiMcpFor(pid: string): { providerId: string; apiKey: string; endpoints: { webSearch: string; webReader: string; zread: string } } | null {
+  const endpoints = getProviderMcpEndpoints(pid);
+  if (!(endpoints?.webSearch && endpoints?.webReader && endpoints?.zread)) return null;
+  const origin = originOf(endpoints.webSearch);
+  if (origin === null || originOf(endpoints.webReader) !== origin || originOf(endpoints.zread) !== origin) return null;
+  const key = getApiKey(pid, origin);
+  return key ? { providerId: pid, apiKey: key, endpoints: endpoints as { webSearch: string; webReader: string; zread: string } } : null;
 }
 
 /**
@@ -76,27 +81,21 @@ export function getMinimaxMcpConfig(): { host: string; apiKey: string } | null {
   // First check if active provider is MiniMax
   const activeProvider = config.get('provider');
   if (MINIMAX_PROVIDER_IDS.includes(activeProvider)) {
-    const key = getApiKey(activeProvider);
-    if (key) {
-      const provider = PROVIDERS[activeProvider];
-      const baseUrl = provider?.protocols?.openai?.baseUrl;
-      if (baseUrl) {
-        const host = baseUrl.replace(/\/v1\/?$/, '');
-        return { host, apiKey: key };
-      }
+    const baseUrl = PROVIDERS[activeProvider]?.protocols?.openai?.baseUrl;
+    const key = baseUrl ? getApiKey(activeProvider, originOf(baseUrl)) : '';
+    if (key && baseUrl) {
+      const host = baseUrl.replace(/\/v1\/?$/, '');
+      return { host, apiKey: key };
     }
   }
 
   // Otherwise check all MiniMax providers
   for (const pid of MINIMAX_PROVIDER_IDS) {
-    const key = getApiKey(pid);
-    if (key) {
-      const provider = PROVIDERS[pid];
-      const baseUrl = provider?.protocols?.openai?.baseUrl;
-      if (baseUrl) {
-        const host = baseUrl.replace(/\/v1\/?$/, '');
-        return { host, apiKey: key };
-      }
+    const baseUrl = PROVIDERS[pid]?.protocols?.openai?.baseUrl;
+    const key = baseUrl ? getApiKey(pid, originOf(baseUrl)) : '';
+    if (key && baseUrl) {
+      const host = baseUrl.replace(/\/v1\/?$/, '');
+      return { host, apiKey: key };
     }
   }
 
@@ -151,13 +150,13 @@ export async function callMinimaxApi(host: string, path: string, body: Record<st
 export function getZaiVisionConfig(): { baseUrl: string; apiKey: string } | null {
   const activeProvider = config.get('provider');
   if (ZAI_ALL_PROVIDER_IDS.includes(activeProvider)) {
-    const key = getApiKey(activeProvider);
     const baseUrl = PROVIDERS[activeProvider]?.protocols?.openai?.baseUrl;
+    const key = baseUrl ? getApiKey(activeProvider, originOf(baseUrl)) : '';
     if (key && baseUrl) return { baseUrl, apiKey: key };
   }
   for (const pid of ZAI_ALL_PROVIDER_IDS) {
-    const key = getApiKey(pid);
     const baseUrl = PROVIDERS[pid]?.protocols?.openai?.baseUrl;
+    const key = baseUrl ? getApiKey(pid, originOf(baseUrl)) : '';
     if (key && baseUrl) return { baseUrl, apiKey: key };
   }
   return null;

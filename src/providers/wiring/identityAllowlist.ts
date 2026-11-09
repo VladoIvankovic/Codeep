@@ -18,11 +18,15 @@
  *   12-ollama-placeholder   SCHEMA 21 #12                 the picker model list of Ollama has no placeholder
  *   20q11-key-link          SCHEMA 20 Q11 (spec G4)       a link to get a key has no referral or tracking query (exactly z.ai and minimax)
  *   login-flag-absent       (representation)              `noApiKey` of a login item is false where it was absent
+ * Step 3.4. Entry:
+ *   34-pull-bound-records     (3.4 spec L6, L13)          a key sync no longer re-writes the 3.x index `configuredProviderIds`, and skips (and counts) a pulled key under an id that is no built-in template
  * Step 3.3e. Entries:
  *   12-target-stand-in-key  SCHEMA 21 #12 (3.3e spec E4)  the snapshot of Ollama and of the custom endpoint carries no stand-in key (`ollama`) any more
  *   3-target-no-entry-auth  (3.3e spec E3/H3)             the OpenAI-protocol snapshot of `anthropic`, which has no such entry, carries the auth mode of the entry it starts on
  */
 import type { CellDifference, Cells, ISpec, Kind } from './identity';
+import { KEY_SETS } from './identity';
+import { CATALOGUE as BUILT_IN_IDS } from './addressAllowlist';
 
 export interface Allowance {
   id: string;
@@ -116,6 +120,38 @@ function acceptsKeyLink(d: CellDifference): boolean {
   return at !== null && at[3] === 'subscribeUrl' && loginItemId(d) !== null && isQueryStripped(d.old, d.new);
 }
 
+/**
+ * Step 3.4 (L6, L13): `codeep account sync --keys` stores each pulled key through `setApiKey`. Two things differ from 3.14.0, and the WHOLE new case must be the old
+ * one with exactly these two applied (the exit code, what was asked, every other line and every other write are the same):
+ *   - the 3.x index `configuredProviderIds` is no longer written (the slots go to `configuredProviders`, which is not a key of this corpus);
+ *   - a pulled key under an id that is no built-in template (an id this version has no address for) is not stored: the count of "synced" keys drops by those, and one line
+ *     says how many were skipped ("Skipped N key(s) for providers this version has no address for."), right after the "synced" line.
+ */
+function acceptsPullBoundRecords(d: CellDifference): boolean {
+  // (a prototype-named provider is judged by 15-prototype-providers: its case must equal the unknown provider's, which this entry judges)
+  if (d.spec.kind !== 'pick' || d.spec.cls === 'prototype') return false;
+  const pulled = KEY_SETS[d.spec.scenario];
+  if (!pulled) return false;
+  const before = asRecord(d.oldCells);
+  const after = asRecord(d.newCells);
+  if (!Array.isArray(before.writes) || !Array.isArray(before.lines) || !Array.isArray(after.writes)) return false;
+  const usable = pulled.filter((id) => !PROTOTYPE_NAMES.has(id));
+  const unbound = usable.filter((id) => !BUILT_IN_IDS.includes(id)).length;
+  const writes = before.writes.filter((w) => !(Array.isArray(w) && w[0] === 'configuredProviderIds'));
+  const lines = [...(before.lines as string[])];
+  const at = lines.findIndex((line) => /^ synced \d+ keys?\.$/.test(line));
+  if (at < 0) return false;
+  const total = Number(/\d+/.exec(lines[at])![0]);
+  if (total !== usable.length) return false;
+  const kept = total - unbound;
+  lines[at] = ` synced ${kept} key${kept === 1 ? '' : 's'}.`;
+  if (unbound > 0) lines.splice(at + 1, 0, `  Skipped ${unbound} key${unbound === 1 ? '' : 's'} for providers this version has no address for.`);
+  if (writes.length === before.writes.length && unbound === 0) return false; // nothing to excuse
+  const expected = { ...before, writes, lines };
+  const sorted = (c: Record<string, unknown>): string => JSON.stringify(Object.keys(c).sort().map((k) => [k, c[k]]));
+  return sorted(expected) === sorted(after);
+}
+
 function acceptsLoginFlag(d: CellDifference): boolean {
   const at = LOGIN_ITEM_FIELD.exec(d.field);
   // absent before, false now; a key flag that was true, or becomes true, is a real change
@@ -186,6 +222,14 @@ export const ALLOWANCES: readonly Allowance[] = [
     accepts: (d) => acceptsTargetNoEntryAuth(d),
     mustHitProviders: ['anthropic'],
     mustHitKinds: ['target'],
+  },
+  {
+    id: '34-pull-bound-records',
+    schema: '3.4 spec L6, L13',
+    reason: 'A key sync that stores the pulled keys no longer re-writes the 3.x index `configuredProviderIds` (SCHEMA 16.2: the index of slots `configuredProviders` replaces it as the source of truth), and stores a pulled key only for a built-in template, at its origin (SCHEMA 16.2, Q9): a key under an id this version has no address for is skipped and counted on one line. The rest of the case is the same',
+    accepts: (d) => acceptsPullBoundRecords(d),
+    mustHitProviders: ['z.ai'],
+    mustHitKinds: ['pick'],
   },
   {
     id: 'login-flag-absent',

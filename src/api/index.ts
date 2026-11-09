@@ -1,6 +1,7 @@
 import * as http from 'node:http';
 import * as https from 'node:https';
-import { Message, config, resolveBaseUrl, describeUnsendableKey } from '../config/index';
+import { Message, config, resolveBaseUrl, describeUnsendableKey, isEnvApproved } from '../config/index';
+import { originOf } from '../config/keyOrigin';
 import { withRetry, isNetworkError } from '../utils/retry';
 import { checkApiRateLimit } from '../utils/ratelimit';
 import { ProjectContext } from '../utils/project';
@@ -230,7 +231,7 @@ export async function chat(
 
   // A key is needed only where the entry asks for one (Ollama and a custom endpoint send none: SCHEMA 21 #12)
   if (keyRequired(target.auth) && !target.apiKey) {
-    throw keyNotConfigured();
+    throw keyNotConfigured(target);
   }
   if (!baseUrl) {
     throw new Error(`Provider ${providerId} does not support ${protocol === 'anthropic' ? 'Anthropic' : 'OpenAI'} protocol`);
@@ -1028,7 +1029,8 @@ export async function validateApiKey(apiKey: string, providerId?: string): Promi
   }
 
   // Build headers: the key the caller wants checked, refused early if it cannot be sent AND the entry would send it (not for `auth: none`, K8)
-  const signed = requestHeadersFor(provider, protocol, apiKey);
+  const origin = originOf(baseUrl);
+  const signed = requestHeadersFor(provider, protocol, apiKey, { origin, env: process.env, approve: (variable) => isEnvApproved(provider, origin, variable) });
   refuseUnsendableKey(apiKey, signed.auth);
   if (keyRequired(signed.auth) && apiKey === '') {
     return { valid: false, error: 'API key not configured' };

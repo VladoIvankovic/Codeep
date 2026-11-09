@@ -18,12 +18,12 @@
  *     `Authorization: Bearer <key>` only when a key exists.
  *   - The headers are built ONCE, by `buildRequestHeaders` (E1): the auth header, the entry's `headers`, `request.headers`, and for the
  *     Anthropic protocol `anthropic-version` (a constant of the protocol, SCHEMA 4.1, not file data). `Content-Type` is the caller's.
- *   - Environment variables and `${NAME}` placeholders are NOT read or expanded here (E9, until step 3.4 brings the approval of the
- *     triple provider, origin, variable): `env` is empty and `approve` says no, so a header that names a variable is omitted
- *     (`omitted`, reason `not-approved`) and never sent. Step 3.4 changes exactly those two arguments of `buildRequestHeaders`, but
- *     `requestHeadersFor` cannot receive the origin or an approval store today: it gets parameters (or reads a store, which this module
- *     says it never does), and its two callers change with it (`snapshotRequestTarget`, `validateApiKey`). The six request builders do not
- *     change: they take their headers from the snapshot.
+ *   - Environment variables and `${NAME}` placeholders are read for an APPROVED triple only (SCHEMA 16.3; E9 closed in step 3.4): the caller gives
+ *     `requestHeadersFor` the origin the request goes to, the environment and the approver (`KeyContext`), and this module stays without a store,
+ *     an environment of its own or a network. With no origin (an address that has none) nothing is read: the environment is empty and the approver
+ *     says no, whatever the caller passed. A header that names a variable the triple does not approve is omitted (`omitted`, reason
+ *     `not-approved`); one that names a variable outside the provider's `envKey` is `not-allowed`; an approved variable that is unset or empty is
+ *     `unset`; the value is never in `omitted` or in a message. The built-in providers have no `${NAME}` header, so no built-in request changes.
  *
  * Pure: no configuration store, no key store, no environment, no network. The import graph is src/providers and the registry, so the
  * compiled package can load it in a bare directory.
@@ -85,10 +85,25 @@ export interface SignedRequest {
 }
 
 /**
- * The headers of one request for (provider, stored protocol) with THIS key (a candidate key to check, or the one stored): the whole of
- * E1. A provider or protocol without an entry has no headers. `apiKey` of '' or null sends no auth header.
+ * What a request needs to know to read an environment variable (SCHEMA 16.3): where it goes, the environment, and who approves a variable for
+ * (provider, that origin). All three are ARGUMENTS: this module reads no store and no `process.env`. There is no default, so a caller that forgets
+ * them does not compile.
  */
-export function requestHeadersFor(providerId: string, stored: unknown, apiKey: string | null | undefined): SignedRequest {
+export interface KeyContext {
+  /** The origin the request goes to (config/keyOrigin.ts `originOf`), null when its address has none: then no variable is read. */
+  readonly origin: string | null;
+  /** The environment variables a header or the key may be read from (the caller's `process.env`). */
+  readonly env: { readonly [name: string]: string | undefined };
+  /** Whether the triple (this provider, `origin`, the variable) is approved. Called only for a variable the provider's `envKey` lists. */
+  readonly approve: (variable: string) => boolean;
+}
+
+/**
+ * The headers of one request for (provider, stored protocol) with THIS key (a candidate key to check, or the one stored): the whole of
+ * E1. A provider or protocol without an entry has no headers. `apiKey` of '' or null sends no auth header. `context` decides which `${NAME}`
+ * placeholders of the entry's headers can be expanded (E9, closed in step 3.4).
+ */
+export function requestHeadersFor(providerId: string, stored: unknown, apiKey: string | null | undefined, context: KeyContext): SignedRequest {
   const auth = authModeFor(providerId, stored);
   const entry = entryFor(providerId, stored);
   const provider = providerFor(providerId);
@@ -99,9 +114,9 @@ export function requestHeadersFor(providerId: string, stored: unknown, apiKey: s
     envKey: provider.envKey,
     requestHeaders: provider.request.headers,
     key: apiKey,
-    // E9: the environment is not read and no placeholder is approved until step 3.4
-    env: {},
-    approve: () => false,
+    // E9: the environment and the approver are the caller's, for the origin of THIS request; without an origin nothing is read
+    env: context.origin === null ? {} : context.env,
+    approve: context.origin === null ? () => false : context.approve,
   });
   const headers: Record<string, string> = Object.fromEntries(Object.entries(built.headers));
   if (entry.protocol === 'anthropic' && !Object.keys(headers).some((name) => name.toLowerCase() === 'anthropic-version')) {

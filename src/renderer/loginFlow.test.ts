@@ -3,6 +3,7 @@ import { runLoginFlow } from './loginFlow';
 import { Screen } from './Screen';
 import { Input } from './Input';
 import { resetPalette, setPalette } from './palette';
+import { KeyNotStoredError } from '../config/configStore';
 
 /**
  * The first-run setup screens and what redraws them. On the Omarchy box the
@@ -148,7 +149,7 @@ describe('the API key screen', () => {
     // A key pasted together with its Enter is saved at once.
     input.feed('test-key-1234567890\r');
     await expect(result).resolves.toBe('test-key-1234567890');
-    expect(setApiKey).toHaveBeenCalledWith('test-key-1234567890');
+    expect(setApiKey.mock.calls).toEqual([['test-key-1234567890', 'alpha']]); // the provider the user picked, named explicitly, once
   });
 });
 
@@ -170,7 +171,39 @@ describe('after a key is refused', () => {
 
     input.feed('test-key-1234567890\r');
     await expect(result).resolves.toBe('test-key-1234567890');
-    expect(setApiKey).toHaveBeenCalledWith('test-key-1234567890');
+    expect(setApiKey.mock.calls).toEqual([['test-key-1234567890', 'alpha']]); // the provider the user picked, named explicitly, once
+  });
+
+  it('shows the reason of a KeyNotStoredError on the key screen (the screen an unwritable machine without a keychain ends on), and the old sentence for any other failure (review K-2)', async () => {
+    const flush = () => new Promise<void>((done) => setTimeout(done, 15));
+    let attempt = 0;
+    const { result, input, frame, fresh } = startFlow(async () => {
+      attempt++;
+      if (attempt === 1) throw new KeyNotStoredError('The key was not saved: REASON-OF-ITS-OWN.');
+      if (attempt === 2) throw new Error('disk full');
+    });
+    input.feed('\r');
+    input.feed('test-key-1234567890\r');
+    await flush();
+    expect(frame()).toContain('REASON-OF-ITS-OWN');
+    expect(frame()).not.toContain('Could not save the API key');
+    fresh();
+    input.feed('test-key-1234567890\r');
+    await flush();
+    expect(frame()).toContain('Could not save the API key'); // (the box wraps the rest of the sentence onto a second line)
+    expect(frame()).toContain('Please try again.');
+    input.feed('test-key-1234567890\r');
+    await expect(result).resolves.toBe('test-key-1234567890');
+  });
+
+  it('saves the key under the provider the user PICKED, not the first of the list', async () => {
+    const { result, input, setApiKey, setProvider } = startFlow();
+    input.feed('\u001b[B'); // down: Beta
+    input.feed('\r');
+    input.feed('test-key-1234567890\r');
+    await expect(result).resolves.toBe('test-key-1234567890');
+    expect(setProvider.mock.calls).toEqual([['beta']]);
+    expect(setApiKey.mock.calls).toEqual([['test-key-1234567890', 'beta']]);
   });
 
   it('can refuse a short key more than once and still take the next one', async () => {

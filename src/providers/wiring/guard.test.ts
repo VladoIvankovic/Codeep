@@ -39,7 +39,7 @@ describe('the scanner sees every way to reach an old function', () => {
 
   it('a named import, with or without an alias', () => {
     expect(scan(`import { reasoningParamsFor } from '../config/providers';`).map((v) => v.name)).toEqual(['reasoningParamsFor']);
-    expect(scan(`import { reasoningParamsFor as rp, getProvider } from '../config/providers';`).map((v) => v.name)).toEqual(['reasoningParamsFor']);
+    expect(scan(`import { reasoningParamsFor as rp, getProviderMcpEndpoints } from '../config/providers';`).map((v) => v.name)).toEqual(['reasoningParamsFor']);
     // (since 3.3f a TYPE of the old module is forbidden as well unless it is on the allowed list: ReasoningTier moved to config/reasoningTiers.ts)
     expect(scan(`import { type ReasoningTier, getEffectiveMaxTokens } from '../config/providers.js';`).map((v) => v.name)).toEqual(['ReasoningTier', 'getEffectiveMaxTokens']);
   });
@@ -47,7 +47,7 @@ describe('the scanner sees every way to reach an old function', () => {
   it('a namespace import used as a property or by a string key', () => {
     expect(scan(`import * as p from '../config/providers'; p.minResponseTokensFor('x', 'auto');`).map((v) => v.name)).toEqual(['minResponseTokensFor']);
     expect(scan(`import * as p from '../config/providers'; p['usesMaxCompletionTokens']('x');`).map((v) => v.name)).toEqual(['usesMaxCompletionTokens']);
-    expect(scan(`import * as p from '../config/providers'; p.getProvider('x');`)).toEqual([]);
+    expect(scan(`import * as p from '../config/providers'; p.getProviderMcpEndpoints('x');`)).toEqual([]);
   });
 
   it('a re-export, an export-star, a dynamic import and a require', () => {
@@ -55,9 +55,9 @@ describe('the scanner sees every way to reach an old function', () => {
     expect(scan(`export * from '../config/providers';`)).toHaveLength(1);
     expect(scan(`const m = await import('../config/providers'); m.reasoningParamsFor('a','b','c');`).map((v) => v.name)).toEqual(['reasoningParamsFor']);
     expect(scan(`const m = require('../config/providers'); m['getEffectiveMaxTokens'](1, 2);`).map((v) => v.name)).toEqual(['getEffectiveMaxTokens']);
-    expect(scan(`const { getProvider, usesMaxCompletionTokens } = await import('../config/providers');`).map((v) => v.name)).toEqual(['usesMaxCompletionTokens']);
+    expect(scan(`const { getProviderMcpEndpoints, usesMaxCompletionTokens } = await import('../config/providers');`).map((v) => v.name)).toEqual(['usesMaxCompletionTokens']);
     expect(scan(`const { usesMaxCompletionTokens: u } = await import('../config/providers.js');`).map((v) => v.name)).toEqual(['usesMaxCompletionTokens']);
-    expect(scan(`const { getProvider } = await import('../config/providers');`)).toEqual([]); // not rewired
+    expect(scan(`const { getProviderMcpEndpoints } = await import('../config/providers');`)).toEqual([]); // kept on the old module
     expect(scan(`import('../config/providers').then((m) => m.getProvider('x'));`)).toHaveLength(1); // cannot be followed: counts
   });
 
@@ -70,7 +70,11 @@ describe('the scanner sees every way to reach an old function', () => {
   it('is not fooled the other way: the NEW providers directory, other names, and comments are not violations', () => {
     expect(scan(`import { reasoningFields } from '../providers/index';`)).toEqual([]);
     expect(scan(`import { reasoningParamsFor } from '../providers/reasoning';`)).toEqual([]); // not the old module
-    expect(scan(`import { getProvider, PROVIDERS, getProviderMcpEndpoints } from '../config/providers';`)).toEqual([]); // counted or kept on the old module, not forbidden
+    expect(scan(`import { PROVIDERS, getProviderMcpEndpoints } from '../config/providers';`)).toEqual([]); // counted or kept on the old module, not forbidden
+    // step 3.4: getProvider left the allowed list (its last production uses went to the registry): forbidden by definition now, in every form
+    expect(scan(`import { getProvider } from '../config/providers';`).map((v) => v.name)).toEqual(['getProvider']);
+    expect(scan(`import * as p from '../config/providers'; p.getProvider('x');`).map((v) => v.name)).toEqual(['getProvider']);
+    expect(scan(`const { getProvider } = await import('../config/providers');`).map((v) => v.name)).toEqual(['getProvider']);
     expect(scan(`// reasoningParamsFor was here\nconst note = 'usesMaxCompletionTokens';`)).toEqual([]);
     expect(scan(`import { reasoningParamsFor } from 'some-package/providers';`)).toEqual([]);
   });
@@ -138,7 +142,7 @@ describe('the scanner does not let a namespace out of sight (review 3.3a, G-1)',
   });
 
   it('a namespace used only for members nobody watches is fine, and so are names that merely look like it', () => {
-    expect(scan(`${NS} p.getProvider('x'); p['getProviderMcpEndpoints']('a');`)).toEqual([]);
+    expect(scan(`${NS} p.PROVIDERS['x']; p['getProviderMcpEndpoints']('a');`)).toEqual([]);
     expect(scan(`${NS} const bag = { p: 1 }; bag.p; type T = p.ProviderConfig;`)).toEqual([]);
     expect(scan(`const o = { reasoningParamsFor: 1 }; o.reasoningParamsFor;`)).toEqual([]);
   });
@@ -151,7 +155,9 @@ describe('the scanner does not let a namespace out of sight (review 3.3a, G-1)',
     expect(scanReexports(root, 'src/utils/catalogueExport.ts', `export { reasoningParamsFor as foo } from '../config/providers';`).map((v) => v.name)).toEqual(['reasoningParamsFor']);
     expect(scanReexports(root, 'src/utils/catalogueExport.ts', `export * from '../config/providers';`)).toHaveLength(1);
     expect(scanReexports(root, 'src/utils/catalogueExport.ts', `export * as old from '../config/providers';`)).toHaveLength(1);
-    expect(scanReexports(root, 'src/utils/catalogueExport.ts', `export { getProvider } from '../config/providers'; export { x } from './elsewhere';`)).toEqual([]);
+    expect(scanReexports(root, 'src/utils/catalogueExport.ts', `export { getProviderMcpEndpoints } from '../config/providers'; export { x } from './elsewhere';`)).toEqual([]);
+    // ... and a re-export of the name that left the allowed list in step 3.4 is seen
+    expect(scanReexports(root, 'src/utils/catalogueExport.ts', `export { getProvider } from '../config/providers';`)).toHaveLength(1);
     expect(scanReexports(root, 'src/utils/catalogueExport.ts', `import { reasoningParamsFor } from '../config/providers'; export const y = 1;`)).toEqual([]);
   });
 });
@@ -343,7 +349,7 @@ describe('3.3c: the four identity functions are forbidden in production, in ever
     expect(scan(`export { ${name} } from '../config/providers';`).map((v) => v.name)).toEqual([name]);
     expect(scan(`const { ${name}: f } = await import('../config/providers');`).map((v) => v.name)).toEqual([name]);
     // the shape commands.ts had: destructured and never used (a dead name in the pattern still counts)
-    expect(scan(`const { ${name}, getProvider } = await import('../config/providers');`).map((v) => v.name)).toEqual([name]);
+    expect(scan(`const { ${name}, getProviderMcpEndpoints } = await import('../config/providers');`).map((v) => v.name)).toEqual([name]);
   });
 
   it('a re-export of the old module in an oracle file does not hand them on', () => {
@@ -495,7 +501,7 @@ describe('3.3d: the nine wire functions and the three moved names are forbidden 
     expect(scan(`import * as p from '../config/providers'; p['${name}'];`).map((v) => v.name)).toEqual([name]);
     expect(scan(`export { ${name} } from '../config/providers';`).map((v) => v.name)).toEqual([name]);
     expect(scan(`const { ${name}: f } = await import('../config/providers');`).map((v) => v.name)).toEqual([name]);
-    expect(scan(`const { ${name}, getProvider } = await import('../config/providers');`).map((v) => v.name)).toEqual([name]);
+    expect(scan(`const { ${name}, getProviderMcpEndpoints } = await import('../config/providers');`).map((v) => v.name)).toEqual([name]);
   });
 
   it('a re-export of the old module in an oracle file does not hand them on', () => {
@@ -522,19 +528,18 @@ describe('3.3d: the nine wire functions and the three moved names are forbidden 
 });
 
 describe('3.3d: the table of residual uses of the old identity names is updated EXACTLY', () => {
-  it('lists config/index.ts (keys, 2) and mcpIntegration.ts (hosted tools, 4), and nothing else: api/index.ts is gone since 3.3e (validateApiKey asks the registry)', () => {
+  it('lists mcpIntegration.ts (hosted tools, 4) and nothing else: api/index.ts is gone since 3.3e, config/index.ts since 3.4 (the key variables come from the registry)', () => {
     expect(Object.fromEntries(Object.entries(RESIDUAL_OLD_IDENTITY_USES).map(([file, entry]) => [file, entry.uses]))).toEqual({
-      'src/config/index.ts': 2, 'src/utils/mcpIntegration.ts': 4,
+      'src/utils/mcpIntegration.ts': 4,
     });
   });
   it('the four files that used getProvider for the wire no longer do: setProvider, resolveDelegateModel, resolvePersonalityRuntimeModel, /protocol', () => {
     const { residual } = scanTree(root);
-    for (const file of ['src/renderer/commands.ts', 'src/utils/agent.ts', 'src/utils/personalities.ts']) expect(residual, file).not.toHaveProperty([file]);
-    expect(residual['src/config/index.ts']).toBe(2);
+    for (const file of ['src/renderer/commands.ts', 'src/utils/agent.ts', 'src/utils/personalities.ts', 'src/config/index.ts']) expect(residual, file).not.toHaveProperty([file]);
+    expect(residual).toEqual({ 'src/utils/mcpIntegration.ts': 4 });
   });
-  it('the reasons of the two remaining entries say what is left and when it goes', () => {
-    expect(RESIDUAL_OLD_IDENTITY_USES['src/config/index.ts'].reason).toMatch(/envApiKey/);
-    expect(RESIDUAL_OLD_IDENTITY_USES['src/config/index.ts'].reason).toMatch(/3\.4/);
+  it('the reason of the remaining entry says what is left and when it goes; config/index.ts has no row since step 3.4', () => {
+    expect(RESIDUAL_OLD_IDENTITY_USES).not.toHaveProperty(['src/config/index.ts']);
     expect(RESIDUAL_OLD_IDENTITY_USES).not.toHaveProperty(['src/api/index.ts']);
     expect(RESIDUAL_OLD_IDENTITY_USES['src/utils/mcpIntegration.ts'].reason).toMatch(/phases 5 and 6/);
   });
@@ -607,12 +612,12 @@ describe('3.3f: the allowed lists, the id-literal table and the single-argument 
     expect(real.violations).toEqual([]);
   });
 
-  it('the id literals that are left are exactly the table: config/index.ts 4 and renderer/commands.ts 4, and nothing in api, agentChat, agentStream, agent, main', () => {
-    expect(real.idLiterals).toEqual({ 'src/config/index.ts': 4, 'src/renderer/commands.ts': 4 });
+  it('the id literals that are left are exactly the table: config/index.ts 3 (the z.ai of the key variables went in 3.4) and renderer/commands.ts 4, and nothing in api, agentChat, agentStream, agent, main', () => {
+    expect(real.idLiterals).toEqual({ 'src/config/index.ts': 3, 'src/renderer/commands.ts': 4 });
     expect(idLiteralMismatches(real.idLiterals)).toEqual([]);
-    expect(Object.fromEntries(Object.entries(RESIDUAL_ID_LITERALS).map(([file, entry]) => [file, entry.uses]))).toEqual({ 'src/config/index.ts': 4, 'src/renderer/commands.ts': 4 });
+    expect(Object.fromEntries(Object.entries(RESIDUAL_ID_LITERALS).map(([file, entry]) => [file, entry.uses]))).toEqual({ 'src/config/index.ts': 3, 'src/renderer/commands.ts': 4 });
     // the hits behind the numbers: the ids the SPEC names
-    expect(real.idHits.filter((h) => h.file === 'src/config/index.ts').map((h) => h.id).sort()).toEqual(['custom', 'ollama', 'openai', 'z.ai']);
+    expect(real.idHits.filter((h) => h.file === 'src/config/index.ts').map((h) => h.id).sort()).toEqual(['custom', 'ollama', 'openai']);
     expect(real.idHits.filter((h) => h.file === 'src/renderer/commands.ts').map((h) => h.id).sort()).toEqual(['custom', 'modelscope', 'modelscope', 'custom'].sort());
     for (const file of ['src/api/index.ts', 'src/utils/agentChat.ts', 'src/utils/agentStream.ts', 'src/utils/agent.ts', 'src/renderer/main.ts']) expect(real.idLiterals, file).not.toHaveProperty([file]);
   });
@@ -633,9 +638,9 @@ describe('3.3f: the allowed lists, the id-literal table and the single-argument 
     expect(takenFromProviders).toEqual([...ALLOWED_FROM_PROVIDERS].sort());
   });
 
-  it('no production file takes anything else from the old catalogue: the only users are the key variable names (config/index.ts) and the hosted tools (mcpIntegration.ts)', () => {
+  it('no production file takes anything else from the old catalogue: the only user is the hosted tools (mcpIntegration.ts); config/index.ts stopped in step 3.4', () => {
     const users = [...new Set(real.taken.filter((t) => t.module === 'src/config/providers').map((t) => t.file))].sort();
-    expect(users).toEqual(['src/config/index.ts', 'src/utils/mcpIntegration.ts']);
+    expect(users).toEqual(['src/utils/mcpIntegration.ts']);
   });
 });
 
@@ -776,7 +781,7 @@ describe('3.3f: attempts to get round the guard, on COPIES of the source (a scra
       expect(scan.idLiterals).toEqual({ 'src/api/a.ts': 1, 'src/config/index.ts': 5 });
       expect(idLiteralMismatches(scan.idLiterals)).toEqual([
         'src/api/a.ts: 1 comparison(s) of a provider id with a built-in id and no entry in the table',
-        'src/config/index.ts: 5 comparison(s), the table excuses 4',
+        'src/config/index.ts: 5 comparison(s), the table excuses 3',
         'src/renderer/commands.ts: no comparison left, the table still excuses 4 (remove the entry)',
       ]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -795,9 +800,10 @@ describe('3.3f: attempts to get round the guard, on COPIES of the source (a scra
   });
 
   it('the table still excuses a use that went away: an entry with no measured comparison is reported (a stale excuse)', () => {
-    expect(idLiteralMismatches({ 'src/config/index.ts': 4 })).toEqual(['src/renderer/commands.ts: no comparison left, the table still excuses 4 (remove the entry)']);
-    expect(idLiteralMismatches({ 'src/config/index.ts': 3, 'src/renderer/commands.ts': 4 })).toEqual(['src/config/index.ts: 3 comparison(s), the table still excuses 4 (update the table)']);
-    expect(idLiteralMismatches({ 'src/config/index.ts': 4, 'src/renderer/commands.ts': 4 })).toEqual([]);
+    expect(idLiteralMismatches({ 'src/config/index.ts': 3 })).toEqual(['src/renderer/commands.ts: no comparison left, the table still excuses 4 (remove the entry)']);
+    expect(idLiteralMismatches({ 'src/config/index.ts': 2, 'src/renderer/commands.ts': 4 })).toEqual(['src/config/index.ts: 2 comparison(s), the table still excuses 3 (update the table)']);
+    expect(idLiteralMismatches({ 'src/config/index.ts': 4, 'src/renderer/commands.ts': 4 })).toEqual(['src/config/index.ts: 4 comparison(s), the table excuses 3']);
+    expect(idLiteralMismatches({ 'src/config/index.ts': 3, 'src/renderer/commands.ts': 4 })).toEqual([]);
     expect(idLiteralMismatches({ a: 1 }, { a: { uses: 1, reason: ' ' } })).toEqual(['a: an entry needs at least one comparison and a reason']);
   });
 

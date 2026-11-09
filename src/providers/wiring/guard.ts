@@ -10,12 +10,15 @@
  *    `require()` (a computed specifier cannot be followed and counts), a namespace (`import * as p`, `const p = await import()`: `p.name` and `p['name']` are checked
  *    by name and ANY other use of the namespace, destructuring, aliasing, passing on, counts), a type-position import (`import('...').X`, `typeof import('...').fn`)
  *    and every use of `createRequire`. Oracle files are scanned for re-exports of a watched module (a re-export there would hand the old names on).
- * 2. What is counted. `getProvider` and `PROVIDERS` are allowed but COUNTED per file (RESIDUAL_OLD_IDENTITY_USES: the key variable names, step 3.4, and the hosted tools,
- *    phases 5 and 6); `getProviderMcpEndpoints` is KEPT (hosted tools). The table must be exactly equal to the measured numbers.
+ * 2. What is counted. `getProvider` and `PROVIDERS` are allowed but COUNTED per file (RESIDUAL_OLD_IDENTITY_USES: since step 3.4 only the hosted tools of
+ *    utils/mcpIntegration.ts, phases 5 and 6: the key variable names came from the registry's `envKey`, and config/index.ts has no use left);
+ *    `getProviderMcpEndpoints` is KEPT (hosted tools). The table must be exactly equal to the measured numbers.
  * 3. Behaviour is not keyed on a provider's NAME. A comparison of a provider id with the id of a built-in provider (idLiterals.ts has the rule: `providerId === 'ollama'`,
  *    `config.get('provider') !== 'x'`, `case 'x':` over such an expression; not protocols, not kinds, not sub-command names) is counted per file (RESIDUAL_ID_LITERALS),
- *    and what is left is two files: config/index.ts (4: the key variables of `z.ai`, 3.4, and the address overrides of `ollama`, `custom` and `openai`, 3.6) and
- *    renderer/commands.ts (4: the model-list flows of `modelscope` and `custom`, 3.5). The ids come from the registry, not from a list written here.
+ *    and what is left is two files: config/index.ts (3: the address overrides of `ollama`, `custom` and `openai`, 3.6; the `z.ai` of the key variables went in
+ *    3.4) and renderer/commands.ts (4: the model-list flows of `modelscope` and `custom`, 3.5). The ids come from the registry, not from a list written here.
+ * 3b. (step 3.4, keysGuard.ts, its own file and test) Only config/index.ts, config/configStore.ts and utils/telegramCredentials.ts may import utils/keychain, and no
+ *    production file names a key variable of the registry (`process.env.OPENAI_API_KEY`...): keys are asked for through the (provider, origin) resolver.
  * 4. `extractOpenAIUsage` is called with exactly ONE argument (scanSingleArgument): a second argument (the provider id) would run the oracle's `google` branch, and any
  *    other use of the name (`.map(extractOpenAIUsage)`, an alias passed on) hides the arguments. The rule for Google's thinking tokens is `completionWithGap` of
  *    src/utils/kindRules.ts, by kind.
@@ -43,8 +46,11 @@ import { dirname, join, relative, resolve } from 'node:path';
  * on them are forbidden now because they are not on the lists below, and guard.test.ts keeps them as a historical corpus that must stay forbidden.)
  */
 
-/** What production may still take from src/config/providers.ts: the two COUNTED names (RESIDUAL_OLD_IDENTITY_USES) and the one KEPT name. */
-export const ALLOWED_FROM_PROVIDERS: readonly string[] = ['getProvider', 'PROVIDERS', 'getProviderMcpEndpoints'];
+/**
+ * What production may still take from src/config/providers.ts: the COUNTED name (`PROVIDERS`, RESIDUAL_OLD_IDENTITY_USES) and the one KEPT name. `getProvider` left this list in
+ * step 3.4: its last two production uses (config/index.ts, the key variable names) went to the registry, so it is forbidden by definition now.
+ */
+export const ALLOWED_FROM_PROVIDERS: readonly string[] = ['PROVIDERS', 'getProviderMcpEndpoints'];
 
 /**
  * What production may still take from src/utils/tokenTracker.ts, each name with the reason it is not old knowledge about a provider (measured from the
@@ -98,6 +104,10 @@ export function forbiddenOf(w: WatchedModule): { has(name: string): boolean } {
  * The two names of the old catalogue that production code still uses after 3.3e, for what is NOT the identity, the wire or the address of a
  * provider: the keys' variable names (3.4), the hosted tools (phases 5 and 6). Not forbidden: counted per file (RESIDUAL_OLD_IDENTITY_USES).
  */
+/**
+ * (`getProvider` is still COUNTED here although it is no longer allowed since step 3.4: a use of it is a violation, and counting it too keeps the table honest
+ * about an attempt to bring it back.)
+ */
 export const RESIDUAL_OLD_IDENTITY_NAMES: readonly string[] = ['getProvider', 'PROVIDERS'];
 
 export interface ResidualUse {
@@ -110,13 +120,10 @@ export interface ResidualUse {
 /**
  * The table of step 3.3c (G5): every use of `getProvider` and `PROVIDERS` that is left, per file. The test compares it with what
  * scanTree measures: it must be EXACTLY equal, so the count can neither grow, nor appear in a file that is not listed, nor fall
- * without the table being updated.
+ * without the table being updated. (Step 3.4 took the row of src/config/index.ts out: its two uses read the old catalogue for the key variable names, which the
+ * resolver now takes from the registry.)
  */
 export const RESIDUAL_OLD_IDENTITY_USES: Readonly<Record<string, ResidualUse>> = {
-  'src/config/index.ts': {
-    uses: 2,
-    reason: 'envApiKey reads `getProvider(id).envKey` and loadAllApiKeys walks `PROVIDERS` for the same field (keys: step 3.4). setProvider\'s use (the stored protocol) went in step 3.3d, and the public re-export `export { PROVIDERS } from` was DELETED in the 3.3c review (R3c-4): nobody imported it, and a use through it was invisible to this table',
-  },
   'src/utils/mcpIntegration.ts': {
     uses: 4,
     reason: 'the hosted tools of Z.AI and MiniMax (MCP endpoints, base URL of the openai protocol): phases 5 and 6, SCHEMA 17',
@@ -132,7 +139,7 @@ export const RESIDUAL_OLD_IDENTITY_USES: Readonly<Record<string, ResidualUse>> =
 export const KEPT_ON_THE_OLD_MODULE: readonly string[] = ['getProviderMcpEndpoints'];
 
 /** Every old name production code may still use today (the residual identity names are counted, the others are not looked at). */
-export const DEFERRED_TO_LATER_STEPS: readonly string[] = [...RESIDUAL_OLD_IDENTITY_NAMES, ...KEPT_ON_THE_OLD_MODULE];
+export const DEFERRED_TO_LATER_STEPS: readonly string[] = [...RESIDUAL_OLD_IDENTITY_NAMES.filter((name) => ALLOWED_FROM_PROVIDERS.includes(name)), ...KEPT_ON_THE_OLD_MODULE];
 
 export interface Violation {
   file: string;
@@ -589,8 +596,8 @@ export interface IdLiteralUse {
  */
 export const RESIDUAL_ID_LITERALS: Readonly<Record<string, IdLiteralUse>> = {
   'src/config/index.ts': {
-    uses: 4,
-    reason: '`z.ai` (envApiKey: the names of the key variables, step 3.4) and the three address overrides in resolveBaseUrl: `ollama` (ollamaUrl), `custom` (customBaseUrl), `openai` (OPENAI_BASE_URL); settings of the client tied to an id (migration: step 3.6)',
+    uses: 3,
+    reason: 'the three address overrides in resolveBaseUrl: `ollama` (ollamaUrl), `custom` (customBaseUrl), `openai` (OPENAI_BASE_URL); settings of the client tied to an id (migration: step 3.6). The `z.ai` of the key variables (envApiKey) went in step 3.4: the names are the registry\'s `envKey`',
   },
   'src/renderer/commands.ts': {
     uses: 4,

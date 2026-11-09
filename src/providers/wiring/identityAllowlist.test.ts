@@ -291,3 +291,46 @@ describe('12-target-stand-in-key and 3-target-no-entry-auth: the snapshot cells 
     expect(classify(diff(target('anthropic'), 'authHeader', 'Bearer', 'x-api-key', cells('', 'Bearer'), cells('ollama', 'x-api-key')), live())).toBeNull();
   });
 });
+
+// Step 3.4: the sync no longer re-writes the 3.x index, and skips a pulled key under an id that is no built-in template
+describe('34-pull-bound-records: the writes of a key sync lose the 3.x index, a key under an unknown id is skipped and counted, nothing else changes', () => {
+  const a = allowance('34-pull-bound-records');
+  const pick = (provider = 'z.ai', scenario = 'anthropic+openai') => spec('pick', provider, scenario, '', 'catalogue');
+  const OLD: Cells = { code: 0, lines: ['  Pulling keys from codeep.dev...', ' synced 2 keys.', '  Using Anthropic'], asked: [], writes: [['syncKeysToCloud', true], ['configuredProviderIds', ['anthropic']], ['configuredProviderIds', ['anthropic', 'openai']], ['provider', 'anthropic']] };
+  const NEW: Cells = { code: 0, lines: ['  Pulling keys from codeep.dev...', ' synced 2 keys.', '  Using Anthropic'], asked: [], writes: [['syncKeysToCloud', true], ['provider', 'anthropic']] };
+  const OLD_UNKNOWN: Cells = { code: 0, lines: ['  Pulling keys from codeep.dev...', ' synced 2 keys.', '  Agents already up to date.'], asked: [], writes: [['syncKeysToCloud', true], ['configuredProviderIds', ['retired-provider']]] };
+  const NEW_UNKNOWN: Cells = { code: 0, lines: ['  Pulling keys from codeep.dev...', ' synced 0 keys.', '  Skipped 2 keys for providers this version has no address for.', '  Agents already up to date.'], asked: [], writes: [['syncKeysToCloud', true]] };
+
+  it('accepts exactly the old case without its writes to the old index', () => {
+    expect(a.accepts(diff(pick(), 'writes[1][0]', 'configuredProviderIds', 'provider', OLD, NEW), live())).toBe(true);
+    expect(classify(diff(pick('ollama'), 'writes[1][0]', 'configuredProviderIds', 'provider', OLD, NEW), live())).toBe('34-pull-bound-records');
+    expect(a.mustHitProviders).toEqual(['z.ai']);
+  });
+
+  it('accepts a key under an id with no template becoming "skipped", with the count and the line, and the index not written', () => {
+    expect(a.accepts(diff(pick('z.ai', 'unknown-only'), 'lines[1]', ' synced 2 keys.', ' synced 0 keys.', OLD_UNKNOWN, NEW_UNKNOWN), live())).toBe(true);
+    // one skipped, singular
+    const oldOne: Cells = { ...OLD_UNKNOWN, lines: ['  Pulling keys from codeep.dev...', ' synced 3 keys.', 'x'], writes: [['configuredProviderIds', ['a']]] };
+    const newOne: Cells = { ...NEW_UNKNOWN, lines: ['  Pulling keys from codeep.dev...', ' synced 2 keys.', '  Skipped 1 key for providers this version has no address for.', 'x'], writes: [] };
+    expect(a.accepts(diff(pick('z.ai', 'prototype-and-real'), 'lines[1]', 'a', 'b', oldOne, newOne), live())).toBe(false); // (the scenario decides how many are unknown: grok is real, two names are prototype ones)
+  });
+
+  it('does not accept it with one more change: another write dropped, a line changed, the exit code, a write added, a different kind of case', () => {
+    const dropped = { ...NEW, writes: [['syncKeysToCloud', true]] };
+    const lines = { ...NEW, lines: ['  Pulling keys from codeep.dev...', ' synced 2 keys.', '  Using OpenAI'] };
+    const code = { ...NEW, code: 1 };
+    const added = { ...NEW, writes: [...(NEW.writes as unknown[]), ['protocol', 'anthropic']] };
+    for (const wrong of [dropped, lines, code, added]) expect(a.accepts(diff(pick(), 'writes[1][0]', 'a', 'b', OLD, wrong), live())).toBe(false);
+    expect(a.accepts(diff({ ...pick(), kind: 'ask' }, 'writes[1][0]', 'a', 'b', OLD, NEW), live())).toBe(false);
+    // the unknown-id case with the count NOT lowered, or the skipped line missing, is not excused
+    expect(a.accepts(diff(pick('z.ai', 'unknown-only'), 'lines[1]', 'a', 'b', OLD_UNKNOWN, { ...NEW_UNKNOWN, lines: ['  Pulling keys from codeep.dev...', ' synced 2 keys.', '  Skipped 2 keys for providers this version has no address for.', '  Agents already up to date.'] }), live())).toBe(false);
+    expect(a.accepts(diff(pick('z.ai', 'unknown-only'), 'lines[1]', 'a', 'b', OLD_UNKNOWN, { ...NEW_UNKNOWN, lines: ['  Pulling keys from codeep.dev...', ' synced 0 keys.', '  Agents already up to date.'] }), live())).toBe(false);
+  });
+
+  it('does not accept a case where the old one had nothing to excuse, an unknown scenario, or a prototype-named provider', () => {
+    expect(a.accepts(diff(pick(), 'writes[0][0]', 'a', 'b', NEW, NEW), live())).toBe(false);
+    expect(a.accepts(diff(pick('z.ai', 'no-such-scenario'), 'writes[1][0]', 'a', 'b', OLD, NEW), live())).toBe(false);
+    expect(a.accepts(diff(spec('pick', 'constructor', 'anthropic+openai', '', 'prototype'), 'writes[1][0]', 'a', 'b', OLD, NEW), live())).toBe(false);
+    expect(a.accepts(diff(pick(), 'writes[1][0]', 'a', 'b', { code: 0 }, NEW), live())).toBe(false);
+  });
+});

@@ -62,7 +62,18 @@ import { handleCommand, type AppCommandContext } from './commands';
 import { runSkill, runAgentTask } from './agentExecution';
 import { undoAllActions, undoLastAction } from '../utils/agent';
 import { setPendingPlan, getPendingPlan, clearPendingPlan } from '../utils/planMode';
-import { config, saveSession, loadSession, getSessionsDir, setApiKey, clearApiKey, saveProfile, deleteProfile, getProjectPermission, hasWritePermission } from '../config/index';
+import { config, saveSession, loadSession, getSessionsDir, setApiKey, clearApiKey, saveProfile, deleteProfile, getProjectPermission, hasWritePermission, keyOriginOf } from '../config/index';
+
+/**
+ * Gives a provider a key the way /login does: bound to the origin the provider sends to (step 3.4). A provider the CLI cannot use has no origin to
+ * bind a key to (setApiKey refuses): for a test that needs such a provider to be "configured" its slot is only listed in the index.
+ */
+async function giveKey(key: string, id: string): Promise<void> {
+  const origin = keyOriginOf(id);
+  if (origin !== null) { await setApiKey(key, id, origin); return; }
+  const list = (config.get('configuredProviders') || []) as string[];
+  config.set('configuredProviders', [...list, `${id}@https://unusable.example.test`]);
+}
 import { agentConfirmationMode, pinAgentConfirmation } from './agentConfirmation';
 import { PROVIDERS } from '../config/providers';
 import { App } from './App';
@@ -1272,8 +1283,8 @@ describe('the provider a fresh session starts on', () => {
   });
 
   it('logging out of the current provider moves to one that still has a key', async () => {
-    await setApiKey('test-key-anthropic-0000', 'anthropic');
-    await setApiKey('test-key-google-00000000', 'google');
+    await giveKey('test-key-anthropic-0000', 'anthropic');
+    await giveKey('test-key-google-00000000', 'google');
     config.set('provider', 'anthropic');
     const { ctx, notices } = makeCtx(projectDir);
     let answered: Promise<void> | undefined;
@@ -1634,8 +1645,8 @@ describe('provider identity in the slash commands comes from the registry', () =
 
   it('/logout lists, in display order, the providers that have a key, and marks the current one (by the registry\'s fallback when the stored one is gone)', async () => {
     setProviderSource(sourceWith([bare('a-x'), bare('b-x')], { ids: ['a-x', 'b-x'], display: ['b-x', 'a-x'] }));
-    await setApiKey('sk-0123456789-a', 'a-x');
-    await setApiKey('sk-0123456789-b', 'b-x');
+    await giveKey('sk-0123456789-a', 'a-x');
+    await giveKey('sk-0123456789-b', 'b-x');
     config.set('provider', 'gone-provider');
     const { ctx, shown } = pickers(projectDir);
     await handleCommand('logout', [], ctx);
@@ -1655,9 +1666,10 @@ describe('provider identity in the slash commands comes from the registry', () =
       return seen;
     };
 
-    it('a provider of kind openrouter takes the OpenRouter flow under ANY id, and its own key goes to the catalogue request', async () => {
-      setProviderSource(sourceWith([bare('router-x', { kind: 'openrouter', models: { list: [{ id: 'r/a', name: 'A' }], endpoint: '/models' } })]));
-      await setApiKey('sk-router-0123456789', 'router-x');
+    it('a provider of kind openrouter takes the OpenRouter flow under ANY id; its key goes to the catalogue request only when that key is bound to the catalogue\'s origin (step 3.4, L14)', async () => {
+      // a provider of this kind whose own address IS the catalogue's origin: its key is the key for that origin and goes along
+      setProviderSource(sourceWith([bare('router-x', { kind: 'openrouter', protocols: [{ protocol: 'openai-chat', baseUrl: 'https://openrouter.ai/api/v1' }], models: { list: [{ id: 'r/a', name: 'A' }], endpoint: '/models' } })]));
+      await giveKey('sk-router-0123456789', 'router-x');
       config.set('provider', 'router-x');
       const seen = modelRequests();
       const { ctx, notices, shown } = pickers(projectDir);
@@ -1668,6 +1680,105 @@ describe('provider identity in the slash commands comes from the registry', () =
       // the fetch failed: the shortlist is the registry's picker list of THIS provider
       expect(shown[0].args[0]).toBe('Select OpenRouter Model');
       expect(shown[0].args[1]).toEqual([{ key: 'r/a', label: 'A - ', description: '' }]);
+    });
+
+    it('... and a provider of that kind at ANOTHER address does not send its key to the catalogue: the request goes without Authorization', async () => {
+      setProviderSource(sourceWith([bare('router-y', { kind: 'openrouter', models: { list: [{ id: 'r/a', name: 'A' }], endpoint: '/models' } })]));
+      await giveKey('sk-router-ELSEWHERE-0123', 'router-y'); // bound to https://x.example.test
+      config.set('provider', 'router-y');
+      const seen = modelRequests();
+      const { ctx } = pickers(projectDir);
+      await handleCommand('model', [], ctx);
+      expect(seen.urls).toEqual(['https://openrouter.ai/api/v1/models']);
+      expect(seen.headers[0]?.Authorization).toBeUndefined();
+      expect(JSON.stringify(seen.headers)).not.toContain('sk-router-ELSEWHERE-0123');
+    });
+
+    it('the ModelScope list is asked with the key of (modelscope, the origin of ITS address); a key bound to another origin is not sent (L14)', async () => {
+      config.set('provider', 'modelscope');
+      await clearApiKey('modelscope');
+      await setApiKey('sk-ms-OFFICIAL-0123456789', 'modelscope', 'https://api-inference.modelscope.cn');
+      let seen = modelRequests();
+      await handleCommand('model', [], pickers(projectDir).ctx);
+      expect(seen.urls).toEqual(['https://api-inference.modelscope.cn/v1/models']);
+      expect(seen.headers[0]?.Authorization).toBe('Bearer sk-ms-OFFICIAL-0123456789');
+      await clearApiKey('modelscope');
+      await setApiKey('sk-ms-ELSEWHERE-0123456789', 'modelscope', 'http://elsewhere.example.test');
+      seen = modelRequests();
+      await handleCommand('model', [], pickers(projectDir).ctx);
+      expect(seen.urls).toEqual(['https://api-inference.modelscope.cn/v1/models']);
+      expect(seen.headers[0]?.Authorization).toBeUndefined();
+      await clearApiKey('modelscope');
+    });
+
+    it('the custom endpoint\'s list is asked with the key of (custom, the origin of the CONFIGURED address): the key of the old address does not follow the setting', async () => {
+      config.set('provider', 'custom');
+      await clearApiKey('custom');
+      const savedUrl = config.get('customBaseUrl');
+      try {
+        config.set('customBaseUrl', 'http://custom.example.test:8000/v1');
+        await setApiKey('sk-custom-CONFIGURED-0123456789', 'custom', 'http://custom.example.test:8000');
+        let seen = modelRequests();
+        await handleCommand('model', [], pickers(projectDir).ctx);
+        expect(seen.urls).toEqual(['http://custom.example.test:8000/v1/models']);
+        expect(seen.headers[0]?.Authorization).toBe('Bearer sk-custom-CONFIGURED-0123456789');
+        // the address is changed: the stored key is for the old one
+        config.set('customBaseUrl', 'http://moved.example.test:9000/v1');
+        seen = modelRequests();
+        await handleCommand('model', [], pickers(projectDir).ctx);
+        expect(seen.urls).toEqual(['http://moved.example.test:9000/v1/models']);
+        expect(seen.headers[0]?.Authorization).toBeUndefined();
+        // a blank around the saved address is not part of it (the chat trims it too): the list is fetched with the key of that address (review E-2)
+        config.set('customBaseUrl', '  http://custom.example.test:8000/v1 ');
+        seen = modelRequests();
+        await handleCommand('model', [], pickers(projectDir).ctx);
+        expect(seen.urls).toEqual(['http://custom.example.test:8000/v1/models']);
+        expect(seen.headers[0]?.Authorization).toBe('Bearer sk-custom-CONFIGURED-0123456789');
+      } finally {
+        config.set('customBaseUrl', savedUrl);
+        await clearApiKey('custom');
+      }
+    });
+
+    it('/login stores the key under the PICKED provider at the origin that provider sends to; /logout lists a provider whose only key is bound to another origin', async () => {
+      config.set('provider', 'z.ai');
+      await clearApiKey('deepseek');
+      const { ctx, notices } = makeCtx(projectDir);
+      let answered: Promise<void> | undefined;
+      (ctx.app as unknown as { showLogin: unknown }).showLogin = vi.fn((_providers: unknown, cb: (r: { providerId: string; apiKey: string } | null) => Promise<void>) => { answered = cb({ providerId: 'deepseek', apiKey: 'sk-login-0123456789' }); });
+      await handleCommand('login', [], ctx);
+      await answered;
+      expect(notices).toContain('Logged in successfully');
+      const { getApiKey: read, storedKeyOrigins: origins } = await import('../config/index');
+      expect(read('deepseek', 'https://api.deepseek.com')).toBe('sk-login-0123456789');
+      expect(read('deepseek', 'http://elsewhere.example.test')).toBe('');
+      expect(origins('deepseek')).toEqual(['https://api.deepseek.com']);
+      // /logout: the only key is one bound to an address the provider does not use now
+      await clearApiKey('deepseek');
+      await setApiKey('sk-old-0123456789', 'deepseek', 'http://old.example.test');
+      const shown2: Array<Array<{ id: string }>> = [];
+      const c2 = makeCtx(projectDir);
+      (c2.ctx.app as unknown as { showLogoutPicker: unknown }).showLogoutPicker = vi.fn((list: Array<{ id: string }>) => { shown2.push(list); });
+      await handleCommand('logout', [], c2.ctx);
+      expect(shown2[0]?.map((p) => p.id)).toContain('deepseek');
+      await clearApiKey('deepseek');
+    });
+
+    it('/login says WHY a key could not be kept when the store gives a reason (a typed KeyNotStoredError), and keeps the old sentence otherwise', async () => {
+      const { ctx, notices } = makeCtx(projectDir);
+      let answered: Promise<void> | undefined;
+      // a provider the CLI cannot select is refused before anything is stored (E12); a provider whose address has no origin makes setApiKey throw the typed error
+      const index = await import('../config/index');
+      const spy = vi.spyOn(index, 'keyOriginOf').mockReturnValue(null);
+      try {
+        (ctx.app as unknown as { showLogin: unknown }).showLogin = vi.fn((_p: unknown, cb: (r: { providerId: string; apiKey: string } | null) => Promise<void>) => { answered = cb({ providerId: 'deepseek', apiKey: 'sk-login-0123456789' }); });
+        await handleCommand('login', [], ctx);
+        await answered;
+      } finally {
+        spy.mockRestore();
+      }
+      expect(notices.some((n) => n.startsWith('The key was not saved: deepseek has no valid address'))).toBe(true);
+      expect(notices).not.toContain('Logged in successfully');
     });
 
     it('openrouter itself no longer needs its id for this: a source that makes it a plain generic provider takes the static picker', async () => {
@@ -1896,7 +2007,7 @@ describe('/protocol, /thinking, /login and /rewind ask the registry for the prot
 
     it('skips a remaining provider setProvider refuses and switches to the next one, announcing only that one', async () => {
       setProviderSource(sourceWith([providerOnly('cur-x', [chatEntry]), respOnly(), providerOnly('ok-x', [chatEntry])]));
-      for (const id of ['cur-x', 'resp-only', 'ok-x']) await setApiKey('sk-0123456789-test', id);
+      for (const id of ['cur-x', 'resp-only', 'ok-x']) await giveKey('sk-0123456789-test', id);
       const notices = await logoutOf('cur-x', 'cur-x');
       expect(config.get('provider')).toBe('ok-x');
       expect(notices).toContain('Switched to Name of ok-x');
@@ -1905,7 +2016,7 @@ describe('/protocol, /thinking, /login and /rewind ask the registry for the prot
 
     it('says nothing about a switch when no remaining provider can be selected, and does not claim "No providers configured" either', async () => {
       setProviderSource(sourceWith([providerOnly('cur-x', [chatEntry]), respOnly()]));
-      for (const id of ['cur-x', 'resp-only']) await setApiKey('sk-0123456789-test', id);
+      for (const id of ['cur-x', 'resp-only']) await giveKey('sk-0123456789-test', id);
       const notices = await logoutOf('cur-x', 'cur-x');
       expect(config.get('provider')).toBe('cur-x');
       expect(notices.some((n) => n.startsWith('Switched to'))).toBe(false);
@@ -1915,7 +2026,7 @@ describe('/protocol, /thinking, /login and /rewind ask the registry for the prot
 
     it('with a provider the CLI can select first, switches to it as before', async () => {
       setProviderSource(sourceWith([providerOnly('cur-x', [chatEntry]), providerOnly('ok-x', [chatEntry]), respOnly()]));
-      for (const id of ['cur-x', 'resp-only', 'ok-x']) await setApiKey('sk-0123456789-test', id);
+      for (const id of ['cur-x', 'resp-only', 'ok-x']) await giveKey('sk-0123456789-test', id);
       const notices = await logoutOf('cur-x', 'cur-x');
       expect(config.get('provider')).toBe('ok-x');
       expect(notices).toContain('Switched to Name of ok-x');
