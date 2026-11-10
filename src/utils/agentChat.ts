@@ -17,6 +17,7 @@ import { createHash } from 'crypto';
 import { ProjectContext } from './project';
 import { UnsafeProjectPathError, readProjectFile, writeProjectFile } from './projectPaths';
 import { config, Message, resolveBaseUrl } from '../config/index';
+import { identityModelFor, oneLine } from '../config/identityName';
 import { loadProjectIntelligence, generateContextFromIntelligence } from './projectIntelligence';
 import { formatCommandIndex } from './commandIndex';
 import { syncProgress, generateProjectId } from './codeepCloud';
@@ -24,6 +25,7 @@ import { openAIWireSetting, type OpenAIWire } from '../config/openaiWire';
 import { noStreamWithToolsFor, selectAgentWire } from '../config/providerWire';
 import { outputLimitFor, protocolIdOf, providerInfo, providerKind, resolveFor, type Resolution } from '../config/providerRegistry';
 import { reasoningFields } from '../providers/index';
+import { RESPONSES_RESERVED_BODY_KEYS, withRequestBody } from '../config/providerRequest';
 import type { TierRequest } from '../providers/index';
 import { recordTokenUsage, extractOpenAIUsage, extractAnthropicUsage, extractResponsesUsage, responsesReportedCost } from './tokenTracker';
 import { parseOpenAIToolCalls, parseAnthropicToolCalls, parseToolCalls, parseResponsesFunctionCalls } from './toolParsing';
@@ -32,7 +34,7 @@ import { readOpenRouterPreferences } from './openrouterPrefs';
 import { completionWithGap, openRouterBodyFields, reportedCostFor } from './kindRules';
 import { checkApiRateLimit } from './ratelimit';
 import { ApiError } from '../api/index';
-import { snapshotRequestTarget, ollamaNativeBase, requestHeaders, type RequestTarget } from '../api/requestTarget';
+import { snapshotRequestTarget, ollamaNativeBase, requestHeaders, targetForEntry, type RequestTarget } from '../api/requestTarget';
 import { bodyForRetry, learnedOmissions, newCorrectionRun } from '../api/selfCorrection';
 import { anthropicText, anthropicRefusalNotice, isAnthropicRefusalNotice } from '../api/anthropicContent';
 import { handleStream, handleOpenAIAgentStream, handleAnthropicAgentStream } from './agentStream';
@@ -73,7 +75,9 @@ export function resolveAgentRequestTarget(runtime?: AgentChatRuntime): RequestTa
   const protocol = runtime?.protocol ?? config.get('protocol');
   const providerId = runtime?.providerId ?? config.get('provider');
   const baseUrl = resolveBaseUrl(providerId, protocol);
-  if (!baseUrl) throw new Error(`Provider ${providerId} does not support ${protocol} protocol`);
+  // An ApiError 400, not a bare Error (review B-2): runAgent stops at once on a 4xx ApiError and RETRIES every other error (5 s + 10 s per iteration), so a bare Error
+  // made "this provider has no entry for the stored protocol" a retry loop that ended with a wrong "safety limit" text. The sentence is unchanged.
+  if (!baseUrl) throw new ApiError(`Provider ${providerId} does not support ${protocol} protocol`, 400);
   return snapshotRequestTarget(providerId, protocol, baseUrl);
 }
 
@@ -394,8 +398,9 @@ export function getAgentSystemPrompt(projectContext: ProjectContext, runtime?: A
   const root = projectContext.root || process.cwd();
   // State the real underlying model/provider so "which model are you"
   // gets a truthful answer instead of a hallucinated one.
-  const model = String(runtime?.model || config.get('model') || '');
-  const providerId = String(runtime?.providerId || config.get('provider') || '');
+  // On one line (review F-1): the model id can come from a provider file (`defaultModel`); the provider id is shaped by the id pattern, and is reduced anyway
+  const model = identityModelFor(runtime?.model || config.get('model'));
+  const providerId = oneLine(String(runtime?.providerId || config.get('provider') || ''));
   const identity = model
     ? `You are Codeep, an autonomous AI coding agent operating inside this project. The underlying model is \`${model}\` (via ${providerId}). If asked which model or provider you are, answer truthfully with these details. Never claim to be Claude or any other model unless that is genuinely the configured model.`
     : `You are Codeep, an autonomous AI coding agent operating inside this project. Never refer to yourself as Claude or any other AI unless that is genuinely the configured model.`;
@@ -496,10 +501,11 @@ export async function agentChat(
     return await agentChatFallback(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime, target);
   }
 
-  // The headers are the snapshot's (E1): the auth header, anthropic-version on the Anthropic protocol, and whatever the entry adds
+  // The headers are those of the entry that SENDS this turn (E1, E10, step 3.5a N1): the snapshot's for the entry of the stored protocol, the Responses
+  // entry's own when the turn upgraded to the Responses API; the auth header, anthropic-version on the Anthropic protocol, and whatever the entry adds
   // (OpenRouter's attribution headers, SCHEMA 6). A request that would go without the auth header its entry asks for is refused here,
   // before the timer below starts (E7).
-  const headers = requestHeaders(target);
+  const headers = requestHeaders(targetForEntry(target, selection.entry));
 
   const controller = new AbortController();
   const timeoutMs = dynamicTimeout || config.get('apiTimeout');
@@ -578,9 +584,10 @@ export async function agentChat(
         // The snapshot's address without its /v1, not a second read of the setting.
         const ollamaUrl = ollamaNativeBase(target);
         const cfgCtx = Number(config.get('ollamaNumCtx')) || 0;
-        const numCtx = cfgCtx > 0 ? cfgCtx : ((await getOllamaContextLength(model, ollamaUrl)) ?? undefined);
+        const numCtx = cfgCtx > 0 ? cfgCtx : ((await getOllamaContextLength(model, ollamaUrl, headers)) ?? undefined);
         const res = await streamOllamaNativeChat({
           baseUrl: ollamaUrl,
+          headers,
           model,
           messages: [],
           rawMessages: [{ role: 'system', content: systemPrompt }, ...messages] as unknown[],
@@ -645,6 +652,7 @@ export async function agentChat(
         max_tokens: outputTokens,
       };
     }
+    body = withRequestBody(resolution.provider, body);
 
     let response = await fetch(endpoint, {
       method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal,
@@ -797,10 +805,10 @@ async function agentChatResponses(a: ResponsesCallArgs): Promise<AgentChatRespon
   const temperature = dialect === 'xai' && a.resolution.model.supports.temperature
     ? Number(config.get('temperature'))
     : undefined;
-  const body = buildResponsesBody({
+  const body = withRequestBody(a.resolution.provider, buildResponsesBody({
     model: a.model, instructions: a.systemPrompt, input, tools, dialect, reasoning,
     maxOutputTokens, stream, temperature,
-  });
+  }), RESPONSES_RESERVED_BODY_KEYS);
 
   const response = await fetch(`${a.baseUrl}/responses`, {
     method: 'POST', headers: a.headers, body: JSON.stringify(body), signal: a.signal,
@@ -934,6 +942,7 @@ export async function agentChatFallback(
         max_tokens: outputTokens,
       };
     }
+    body = withRequestBody(resolution.provider, body);
 
     const response = await fetch(endpoint, {
       method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal,

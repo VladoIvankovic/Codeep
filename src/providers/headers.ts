@@ -6,8 +6,11 @@
 import type { AuthMode, ProtocolEntry, ProtocolId, ProviderKind } from './types';
 import { hasOwn, isPlainObject, newObject, setOwn } from './util';
 
-/** Header names no file may set (SCHEMA 4.5). */
-export const FORBIDDEN_HEADER_NAMES: readonly string[] = ['host', 'content-length', 'transfer-encoding', 'connection'];
+/**
+ * Header names no file may set (SCHEMA 4.5; `content-type` since step 3.5a: the client sets `Content-Type: application/json` itself on every request, and a
+ * second key that differs only in case would make `fetch` fold the two into "application/json, text/plain"). Compared in lower case.
+ */
+export const FORBIDDEN_HEADER_NAMES: readonly string[] = ['host', 'content-length', 'transfer-encoding', 'connection', 'content-type'];
 
 const TOKEN_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
@@ -20,7 +23,7 @@ export function isHeaderToken(name: string): boolean {
   return TOKEN_NAME.test(name);
 }
 
-/** Whether a header name may not be set from the file (SCHEMA 4.5): host, content-length, transfer-encoding, connection. */
+/** Whether a header name may not be set from the file (SCHEMA 4.5): host, content-length, transfer-encoding, connection and content-type. */
 export function isForbiddenHeaderName(name: string): boolean {
   return FORBIDDEN_HEADER_NAMES.includes(name.toLowerCase());
 }

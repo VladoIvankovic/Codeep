@@ -19,6 +19,7 @@
  *                      as `chat()` always did. One reading of the reported cost (utils/kindRules.ts `reportedCostFor`) replaced the three.
  */
 import { HISTORIES, canonicalJson, factsOf } from './usage';
+import { CHANGED_PROVIDERS, undoIdentityNames } from './identityNames';
 import type { CellDifference } from './usage';
 
 export type Cells = Record<string, unknown>;
@@ -46,11 +47,22 @@ export const isRecord = (value: unknown): value is Record<string, unknown> => va
 export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 export const same = (a: unknown, b: unknown): boolean => canonicalJson(a as Cells) === canonicalJson(b as Cells);
 
-/** The accepted form: the new cells must equal the expectation computed from the old ones. */
+/**
+ * The accepted form: the new cells must equal the expectation computed from the old ones. The system prompt of a plain chat() may carry the provider's NEW name in its
+ * identity sentence (step 3.5a N6): the name is put back as it was before the comparison (identityNames.ts), so the rest of every prompt must still hash the same as the recording.
+ */
 export const exact = (expect: (d: CellDifference) => Cells | null) => (d: CellDifference): boolean => {
   const expected = expect(d);
-  return expected !== null && same(expected, d.newCells);
+  return expected !== null && same(expected, undoIdentityNames(d.newCells, d.spec.provider));
 };
+
+/**
+ * N6 on its own: a case in which nothing changed but the name in the identity sentence. The expectation is the recorded cells; the live cells with the old name put back
+ * must equal them, and they must not already equal them (a difference exists).
+ */
+export function expectNameOnly(d: CellDifference): Cells | null {
+  return !same(d.oldCells, d.newCells) ? d.oldCells : null;
+}
 
 // ---- K3: the cost a reply reports must be a finite number on every path
 
@@ -136,6 +148,15 @@ export function expectNativeSystem(d: CellDifference, withSystemMessages: boolea
 }
 
 export const ALLOWANCES: readonly Allowance[] = [
+  {
+    id: 'N6-identity-name',
+    schema: 'A03 (SCHEMA 2 `name`), step 3.5a N6',
+    reason: 'The identity sentence of the system prompt of a plain chat() names the provider as its FILE does (the registry), on one line; until 3.5a a table keyed by id in api/index.ts gave a name to 13 ids and the raw id to the rest. 18 of the 24 built-in providers are called something else in the sentence now. Nothing else of the case changed: with the old name put back, every cell equals the recording',
+    accepts: exact(expectNameOnly),
+    mustHitProviders: [...CHANGED_PROVIDERS],
+    mustHitPairs: CHANGED_PROVIDERS.map((p) => `${p}|chat`),
+    pathOf: pathOfCase,
+  },
   {
     id: '6-native-system',
     schema: '21 #6 (decision Q3 of the owner)',

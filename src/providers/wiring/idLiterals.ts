@@ -15,6 +15,14 @@
  * id, a carrier under another name (`const p = config.get('provider'); p === 'ollama'`), `String(config.get('provider'))`.
  *
  * Pure: no file system; the guard reads the files and counts. idLiterals.test.ts holds the examples in both directions, run on a COPY of the source.
+ *
+ * The second rule of the file (step 3.5a N10), `scanIdTables`, looks for the OTHER way a name decides: a TABLE keyed by ids. `buildIdentityLine` had one until 3.5a (`known = { 'z.ai': 'Z.AI',
+ * openai: 'OpenAI', ... }`), invisible to the comparison rule above. A hit is an object literal with TWO OR MORE property names (identifiers, string literals, shorthand properties)
+ * that are ids of built-in providers. Measured on the tree at 3.5a: ONE hit, `PROTOCOLS` in config/index.ts, which is a table of the two PROTOCOL names ('openai', 'anthropic') that
+ * happen to be provider ids too: a false hit that the guard counts in a table (RESIDUAL_ID_TABLES) like the others. What this rule does NOT see: a Set, an array or a Map of ids (the
+ * order lists of the registry itself, `['z.ai', 'z.ai-cn']` and two more in utils/mcpIntegration.ts for the hosted tools of phases 5 and 6, the names of protocols and kinds in
+ * config/providerRegistry.ts and providers/validate.ts), a table built by code, computed keys, spread members, and a table with a single id; also method and accessor members (`{ 'z.ai'() {}, openai() {} }`), an `enum` of ids, ids written
+ * in a JSON or text file, and a `switch` or ternary over something that is not a carrier of a provider id (review H-1 of 3.5a: these were silent, not mentioned).
  */
 import ts from 'typescript';
 
@@ -85,6 +93,36 @@ export function scanIdLiterals(fileRel: string, text: string, ids: ReadonlySet<s
           if (id !== null) add(clause, id);
         }
       }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return out;
+}
+
+export interface IdTableHit {
+  file: string;
+  line: number;
+  /** The built-in ids among the keys, in the order written. */
+  ids: string[];
+  /** The literal as written, for the report. */
+  text: string;
+}
+
+/** The object literals of one file's text that have two or more keys that are ids of built-in providers (see the header). */
+export function scanIdTables(fileRel: string, text: string, ids: ReadonlySet<string>): IdTableHit[] {
+  const source = ts.createSourceFile(fileRel, text, ts.ScriptTarget.Latest, true, fileRel.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const out: IdTableHit[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isObjectLiteralExpression(node)) {
+      const keys: string[] = [];
+      for (const property of node.properties) {
+        if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property)) continue;
+        const name = property.name;
+        if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) keys.push(name.text);
+      }
+      const found = keys.filter((key, i) => ids.has(key) && keys.indexOf(key) === i);
+      if (found.length >= 2) out.push({ file: fileRel, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, ids: found, text: node.getText(source).replace(/\s+/g, ' ').slice(0, 120) });
     }
     ts.forEachChild(node, visit);
   };

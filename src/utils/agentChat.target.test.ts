@@ -35,11 +35,13 @@ vi.mock('../api/ollamaNative.js', () => ({
   streamOllamaNativeChat: vi.fn(),
 }));
 
-import { agentChat, agentChatFallback } from './agentChat';
+import { agentChat, agentChatFallback, resolveAgentRequestTarget } from './agentChat';
 import { planTasks } from './taskPlanner';
 import { snapshotRequestTarget } from '../api/requestTarget';
 import { ApiError } from '../api/apiError';
-import { streamOllamaNativeChat } from '../api/ollamaNative.js';
+import { getOllamaContextLength, streamOllamaNativeChat } from '../api/ollamaNative.js';
+import { resetProviderSource, setProviderSource } from '../config/providerRegistry';
+import { sourceFromTexts } from '../providers/wiring/cloneSource';
 
 const KEY_A = 'key-for-provider-a-0001';
 const KEY_B = 'key-for-provider-b-0002';
@@ -174,11 +176,50 @@ describe('agentChat() and the text-tool fallback after a refused tools request',
     expect(native.mock.calls[0][0].baseUrl).toBe('http://one.example.test:11434');
   });
 
+  it('sign Ollama\'s native transport with the auth and the headers of the provider\'s entry, also for /api/show (review B-1 of step 3.5a)', async () => {
+    const OL = 'http://ol2.example.test:11434';
+    const source = sourceFromTexts({
+      ol2: JSON.stringify({ schemaVersion: 1, providers: [{ id: 'ol2', name: 'Ollama two', kind: 'ollama', protocols: [{ protocol: 'openai-chat', baseUrl: `${OL}/v1`, auth: 'bearer', headers: { 'X-Org': 'acme' } }] }] }),
+    });
+    expect(source.problems).toEqual([]);
+    setProviderSource(source);
+    try {
+      useConfig('ol2', 'openai', { ollamaNativeApi: true });
+      cfg.urls.ol2 = `${OL}/v1`;
+      cfg.keys.ol2 = 'sk-test-0001-native';
+      const native = vi.mocked(streamOllamaNativeChat);
+      native.mockReset();
+      native.mockImplementation(async () => ({ text: 'done', toolCalls: [], promptTokens: null, completionTokens: null }) as never);
+      vi.mocked(getOllamaContextLength).mockClear();
+
+      await agentChat(messages, 'system', undefined, undefined, undefined, undefined, { providerId: 'ol2', protocol: 'openai', model: 'm1' });
+
+      const signed = { 'Content-Type': 'application/json', Authorization: 'Bearer sk-test-0001-native', 'X-Org': 'acme' };
+      expect(native.mock.calls[0][0].baseUrl).toBe(OL);
+      expect(native.mock.calls[0][0].headers).toEqual(signed);
+      expect(vi.mocked(getOllamaContextLength).mock.calls[0]).toEqual(['m1', OL, signed]);
+    } finally {
+      resetProviderSource();
+    }
+  });
+
   it('still say so when the provider has no endpoint for the protocol', async () => {
     useConfig(A);
     cfg.urls[A] = null;
     await expect(agentChat(messages, 'system')).rejects.toThrow(`Provider ${A} does not support openai protocol`);
     await expect(agentChatFallback(messages, 'system')).rejects.toThrow(`Provider ${A} does not support openai protocol`);
+    // an ApiError 400, not a bare Error (review B-2 of 3.5a): runAgent stops at once on a 4xx ApiError and RETRIES every other error (5 s + 10 s per iteration)
+    for (const call of [
+      () => agentChat(messages, 'system'),
+      () => agentChatFallback(messages, 'system'),
+    ]) {
+      const error = await call().then(() => null, (e: unknown) => e);
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(400);
+    }
+    const direct = (() => { try { resolveAgentRequestTarget(); } catch (e) { return e; } return null; })();
+    expect(direct).toBeInstanceOf(ApiError);
+    expect((direct as ApiError).status).toBe(400);
   });
 });
 
@@ -369,5 +410,65 @@ describe('the headers of the agent turns and the planner are the snapshot\'s (st
       expect((await planTasks('build a thing in several steps', planProject, runtime(id))).tasks).toHaveLength(1);
     }
     expect(calls).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------- step 3.5a N1: the turn is signed by the entry that SENDS it
+
+describe('an agent turn that goes over the Responses API is signed by the Responses entry (step 3.5a N1, E10)', () => {
+  const GW = 'https://gw.example.test';
+  const responsesBody = JSON.stringify({ status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'done' }] }] });
+  const install = (): void => {
+    const source = sourceFromTexts({
+      gw: JSON.stringify({
+        schemaVersion: 1,
+        providers: [{
+          id: 'gw', name: 'Gateway', defaultModel: 'm1', models: { list: [{ id: 'm1', supports: { responses: true } }] },
+          protocols: [
+            { protocol: 'openai-chat', baseUrl: `${GW}/v1`, auth: 'bearer', headers: { 'X-Chat': 'chat-entry' } },
+            { protocol: 'openai-responses', baseUrl: `${GW}/v1`, auth: 'x-api-key', headers: { 'X-Resp': 'resp-entry' } },
+          ],
+        }],
+      }),
+    });
+    expect(source.problems).toEqual([]);
+    setProviderSource(source);
+    useConfig('gw', 'openai', { openaiWireApi: 'auto' });
+    cfg.keys.gw = 'key-for-gw-0001';
+    cfg.urls.gw = `${GW}/v1`;
+  };
+  afterEach(() => { resetProviderSource(); });
+  const record = (): void => {
+    global.fetch = vi.fn(async (url: unknown, init?: RequestInit) => {
+      calls.push({ url: String(url), headers: { ...(init?.headers as Record<string, string>) } });
+      return new Response(String(url).endsWith('/responses') ? responsesBody : JSON.stringify({ choices: [{ message: { content: 'done', tool_calls: [] } }] }), { status: 200 });
+    }) as typeof fetch;
+  };
+
+  it('the Responses turn carries the Responses entry\'s auth and headers and nothing of the chat entry', async () => {
+    install();
+    record();
+    await agentChat(messages, 'system');
+    expect(calls.map((c) => c.url)).toEqual([`${GW}/v1/responses`]);
+    expect(calls[0].headers).toEqual({ 'Content-Type': 'application/json', 'x-api-key': 'key-for-gw-0001', 'X-Resp': 'resp-entry' });
+  });
+
+  it('the same provider with the switch on `chat` goes over the chat entry with the chat entry\'s headers', async () => {
+    install();
+    cfg.values.openaiWireApi = 'chat';
+    record();
+    await agentChat(messages, 'system');
+    expect(calls.map((c) => c.url)).toEqual([`${GW}/v1/chat/completions`]);
+    expect(calls[0].headers).toEqual({ 'Content-Type': 'application/json', Authorization: 'Bearer key-for-gw-0001', 'X-Chat': 'chat-entry' });
+  });
+
+  it('a snapshot taken by the run (runtime.target) is used as it is: the Responses turn is still signed by the Responses entry', async () => {
+    install();
+    const target = snapshotRequestTarget('gw', 'openai', `${GW}/v1`);
+    record();
+    cfg.keys.gw = 'rotated-key-0002'; // after the snapshot: no effect
+    await agentChat(messages, 'system', undefined, undefined, undefined, undefined, { providerId: 'gw', model: 'm1', protocol: 'openai', target });
+    expect(calls[0].headers['x-api-key']).toBe('key-for-gw-0001');
+    expect(calls[0].headers).not.toHaveProperty('Authorization');
   });
 });

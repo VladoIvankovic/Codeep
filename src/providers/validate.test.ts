@@ -345,7 +345,7 @@ describe('4.5: header syntax', () => {
   const protocolHeaders = (headers: any) => twoProviders((p) => (p.protocols[0].headers = headers));
   const skipped = (r: ParseResult): boolean => r.providers[0]!.config!.protocols.map((x) => x.protocol).join() === 'anthropic';
 
-  it.each(['host', 'Host', 'HOST', 'content-length', 'Content-Length', 'transfer-encoding', 'TRANSFER-ENCODING', 'connection', 'Connection'])('the header %s is forbidden', (name) => {
+  it.each(['host', 'Host', 'HOST', 'content-length', 'Content-Length', 'transfer-encoding', 'TRANSFER-ENCODING', 'connection', 'Connection', 'content-type', 'Content-Type', 'CONTENT-TYPE'])('the header %s is forbidden', (name) => {
     const r = protocolHeaders({ [name]: 'x' });
     expect(skipped(r)).toBe(true);
     expect(where(r, 'invalid-header-name')).toHaveLength(1);

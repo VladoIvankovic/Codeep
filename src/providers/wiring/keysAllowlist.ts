@@ -27,7 +27,7 @@ import type { CellDifference } from './keys';
 import { canonicalJson, flatten } from './keys';
 import { hasEntry } from './addressAllowlist';
 import {
-  CATALOGUE, adoptable, envKey, envOf, namedByOldStores, oldRecords, originFor, otherOf, partsOf, storedKey,
+  CATALOGUE, adoptable, envKey, envOf, namedByOldStores, oldRecords, originFor, otherOf, partsOf, storedKey, unapprovedName,
 } from './keysModel';
 import { ALL_IDS } from './keys';
 
@@ -141,6 +141,18 @@ function oneNow(id: string, c: Ctx): string {
 
 const NO_ADDRESS_TEXT = (id: string): string => `throw: The key was not saved: ${id} has no valid address to bind it to. Check its address in the settings.`;
 const NO_KEY_TEXT = 'throw: API key not configured';
+
+/**
+ * The ending of a request that has no key (step 3.5a N4), as the spec words it, in the corpus's own form (`throw: ` and the first 160 characters of the message):
+ *   a variable of the provider is set, not empty and not approved at the origin the request goes to  ->  the sentence that names it and the command (3.4 said
+ *   only "API key not configured": review D-1); otherwise the plain sentence. The sentence for "a key is stored for ANOTHER origin" cannot occur in a `req` case (a load
+ *   binds a 3.x key to the origin the provider sends to at that moment, so a slot for another origin does not exist); if it ever did, no allowance would accept it.
+ */
+export function noKeyText(id: string, origin: string | null, env: Record<string, string>): string {
+  const name = unapprovedName(id, origin, env);
+  if (name === '' || origin === null) return NO_KEY_TEXT;
+  return `throw: ${`${name} is set but is not approved for ${origin}. Approve it with \`codeep keys approve ${id} ${origin} ${name}\`, or run /login to store a key for this address.`.slice(0, 160)}`;
+}
 
 /** The origin the request for (provider, stored protocol) goes to in the `target` and `switch` kinds: the address of the entry, else the stand-in address of the corpus. */
 function targetOrigin(id: string, stored: string, over: string): string {
@@ -257,13 +269,13 @@ export function expectedCells(d: Pick<CellDifference, 'spec' | 'oldCells' | 'new
       }
       if (!first) {
         // 3.14.0 refused for the address (chat: "does not support"); the new key check answers first: no address, no key
-        if (key === '' && required && path === 'chat' && at === null && typeof old.ended === 'string' && old.ended.includes('does not support')) { next.ended = NO_KEY_TEXT; return next; }
+        if (key === '' && required && path === 'chat' && at === null && typeof old.ended === 'string' && old.ended.includes('does not support')) { next.ended = noKeyText(c.subject, at, envOf(c.env, c.subject)); return next; }
         return null;
       }
       if (key === '' && required) {
         next.requests = [];
         // the planner swallows the refusal (it falls back to a single task), so its call still ends `ok`, without a request
-        if (path !== 'planner') next.ended = NO_KEY_TEXT;
+        if (path !== 'planner') next.ended = noKeyText(c.subject, at, envOf(c.env, c.subject));
         return next;
       }
       const liveRequests = Array.isArray(d.newCells.requests) ? (d.newCells.requests as Record<string, unknown>[]) : [];

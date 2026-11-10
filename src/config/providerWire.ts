@@ -16,6 +16,8 @@
  *     resolved address of the chain equals the entry's official address (trailing `/` ignored, surrounding blanks of the resolved
  *     one ignored), or the user forces Responses. `selectProtocol` has the weaker same-ORIGIN rule (SCHEMA 5.4); it would send a
  *     request to the official path while the user configured another path of the same host.
+ *   - A Responses entry counts only where it names the SAME address as the chat entry (trailing `/` ignored; review C-1 of 3.5a): the request is addressed by the
+ *     chain (`<address>/responses`) and signed by the entry (N1), so an entry at another path of the same host would be signed by one and sent to the other.
  *   - The user's switch (`openaiWireApi`) is `noResponses` for `chat` and `force` for `responses` (H5); `auto` and anything else is neither.
  *   - Native tools are decided on the entry that is USED, after the Responses upgrade (H6).
  *   - Everything about an unknown provider, or a name from Object.prototype, is the answer for an unknown provider (H10).
@@ -66,13 +68,16 @@ function chooseEntry(resolution: Resolution, input: WireInput): ProtocolEntry | 
   // H3: a stored protocol the provider does not offer is not a choice at all
   if (!offered.some((entry) => entry.protocol === userChoice)) return null;
   const force = input.setting === 'responses';
-  let candidates = offered;
+  const chat = offered.find((entry) => entry.protocol === 'openai-chat');
+  const official = chat ? trimSlashes(chat.baseUrl) : '';
+  // C-1 (review of 3.5a): the request goes to <the address of the chain>/responses, never to the Responses entry's own address, and it is SIGNED by that entry (N1).
+  // An entry that names another address than the chat entry would be signed by one entry and sent to the path of the other, so it counts only where it names the
+  // same address as the chat entry (trailing slashes ignored); another path of the same origin is not an upgrade. All 24 built-in templates name the same address.
+  let candidates = offered.filter((entry) => entry.protocol !== 'openai-responses' || (official !== '' && trimSlashes(entry.baseUrl) === official));
   if (!force) {
     // H4: Responses only at the official address of the chain; the 3.x rule is exact equality, not the same origin
-    const chat = offered.find((entry) => entry.protocol === 'openai-chat');
-    const official = chat ? trimSlashes(chat.baseUrl) : '';
     const resolved = trimSlashes(typeof input.resolvedBaseUrl === 'string' ? input.resolvedBaseUrl.trim() : '');
-    if (official === '' || resolved !== official) candidates = offered.filter((entry) => entry.protocol !== 'openai-responses');
+    if (official === '' || resolved !== official) candidates = candidates.filter((entry) => entry.protocol !== 'openai-responses');
   }
   return selectProtocol({ protocols: candidates }, resolution.model, 'cli', {
     carriesTools: true,

@@ -22,6 +22,9 @@ import { envApprovalNotice } from './keysCommand.js';
 
 export type FailOn = 'error' | 'warning' | 'info' | 'none';
 
+/** A sentence that ends with a full stop (the key-missing sentences end with one, except the plain "API key not configured"). */
+const sentenceOf = (text: string): string => (text.endsWith('.') ? text : `${text}.`);
+
 export interface ReviewArgs {
   files: string[];
   json: boolean;
@@ -217,15 +220,18 @@ function defaultDeps(): ReviewDeps {
     },
     aiReview: async (result) => {
       try {
-        const { loadAllApiKeys, isConfigured, keyOriginOf } = await import('../config/index.js');
+        const { loadAllApiKeys, isConfigured, keyMissingMessage, keyOriginOf } = await import('../config/index.js');
         await loadAllApiKeys();
         const providerId = config.get('provider');
-        const envNotice = envApprovalNotice(providerId);
-        if (envNotice !== null) process.stderr.write(`codeep review --ai: ${envNotice}\n`);
-        if (!isConfigured(providerId, keyOriginOf(providerId))) {
-          process.stderr.write('codeep review --ai: no API key configured for the current provider; skipping the AI pass (deterministic results below).\n');
+        const origin = keyOriginOf(providerId);
+        if (!isConfigured(providerId, origin)) {
+          // the one sentence for "no key for this address" (step 3.5a N4, J-4): it says when a variable is set but not approved, or a key is stored for another address
+          process.stderr.write(`codeep review --ai: ${sentenceOf(keyMissingMessage(providerId, origin))} Skipping the AI pass (deterministic results below).\n`);
           return null;
         }
+        // a key is there, and a variable of the provider is set but not approved for this address: say so, once
+        const envNotice = envApprovalNotice(providerId);
+        if (envNotice !== null) process.stderr.write(`codeep review --ai: ${envNotice}\n`);
         const { getGitDiff } = await import('./git.js');
         const { chat } = await import('../api/index.js');
         const d = getGitDiff(false, cwd);
@@ -261,14 +267,17 @@ export async function runFixPlan(plan: FixPlan, context: ProjectContext): Promis
     // has always done this; the fix path never did, which is why a CI run with
     // a perfectly good key in the environment spent its whole iteration budget
     // being rejected.
-    const { loadAllApiKeys, isConfigured, keyOriginOf } = await import('../config/index.js');
+    const { loadAllApiKeys, isConfigured, keyMissingMessage, keyOriginOf } = await import('../config/index.js');
     await loadAllApiKeys();
     const providerId = config.get('provider');
-    const envNotice = envApprovalNotice(providerId);
-    if (envNotice !== null) process.stderr.write(`codeep review --fix: ${envNotice}\n`);
-    if (!isConfigured(providerId, keyOriginOf(providerId))) {
+    const origin = keyOriginOf(providerId);
+    if (!isConfigured(providerId, origin)) {
+      // the same sentence as the run error (step 3.5a N4, J-4), on stderr; the result keeps saying the fix agent could not start
+      process.stderr.write(`codeep review --fix: ${sentenceOf(keyMissingMessage(providerId, origin))}\n`);
       return `${summariseFixPlan(plan)} No API key is configured for the current provider, so the fix agent could not start.`;
     }
+    const envNotice = envApprovalNotice(providerId);
+    if (envNotice !== null) process.stderr.write(`codeep review --fix: ${envNotice}\n`);
 
     const { runAgent } = await import('./agent.js');
     const { NO_CONFIRMER_REFUSAL } = await import('./toolExecution.js');

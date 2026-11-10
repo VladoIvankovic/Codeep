@@ -181,9 +181,8 @@ export function providerFor(id: string): ProviderConfig | null {
  * Read from the provider's entry by id, never from a name. An unknown provider, an empty id and a name like `constructor` have no entry: they are
  * `generic` (SCHEMA 21 #15), never `undefined` and never an exception.
  *
- * Not stored in a RequestTarget: nobody but this module knows it better, and the source of the providers does not change while the process runs
- * (3.3). STEP 3.5 LIMIT: when the provider files can be loaded again in the middle of a run, a request must carry the `kind` of the provider it
- * was taken for (like its address and key), or a reload between two attempts could change what an attempt does.
+ * Not stored in a RequestTarget: nobody but this module knows it better, and the source of the providers does not change while a run is going. Step 3.5b keeps it so by ONE
+ * rule (the source is replaced only when no run is going) rather than by a snapshot that carries `kind`, `quirks`, the limits and everything else a request reads here.
  */
 export function providerKind(providerId: string): ProviderKind {
   return providerFor(providerId)?.kind ?? 'generic';

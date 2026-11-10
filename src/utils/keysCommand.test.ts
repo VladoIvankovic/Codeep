@@ -8,7 +8,8 @@ vi.mock('../config/configStore', async (importOriginal) => ({
 }));
 
 import { config, getApiKey, isEnvApproved, listApprovedEnvKeys, loadApiKey } from '../config/index';
-import { approveCommand, envApprovalNotice, KEYS_USAGE, runKeysCommand } from './keysCommand';
+import { envApprovalNotice, KEYS_USAGE, runKeysCommand } from './keysCommand';
+import { approveCommand } from '../config/keyApproval';
 import type { KeysIO } from './keysCommand';
 
 const SECRET = 'sk-FAKE-keysCommand-0123456789-DO-NOT-PRINT';
@@ -205,7 +206,7 @@ describe('the notice at start (decisions L8, L16)', () => {
     process.env.OPENAI_BASE_URL = `${PROXY}/v1`;
     process.env.ANTHROPIC_API_KEY = 'sk-FAKE-anthropic-0123456789';
     const notice = envApprovalNotice('openai');
-    expect(notice).toBe(`Environment variable OPENAI_API_KEY is set but is not approved for ${PROXY}. Approve it: \`${approveCommand('openai', PROXY, 'OPENAI_API_KEY')}\`, or store a key for this address with /login.`);
+    expect(notice).toBe(`OPENAI_API_KEY is set but is not approved for ${PROXY}. Approve it with \`${approveCommand('openai', PROXY, 'OPENAI_API_KEY')}\`, or run /login to store a key for this address.`);
     expect(notice).not.toContain(SECRET);
     // anthropic is at its own address: approved, nothing to say; a provider with no variable set has nothing to say
     expect(envApprovalNotice('anthropic')).toBeNull();

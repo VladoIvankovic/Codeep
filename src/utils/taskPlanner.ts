@@ -4,7 +4,7 @@
 
 import { config, Message, resolveBaseUrl } from '../config/index';
 import { snapshotRequestTarget, requestHeaders, type RequestTarget } from '../api/requestTarget';
-import { keyRequired } from '../config/providerRequest';
+import { keyMissing, withRequestBody } from '../config/providerRequest';
 import { outputLimitFor, protocolIdOf, resolveFor } from '../config/providerRegistry';
 import { anthropicText } from '../api/anthropicContent';
 
@@ -84,8 +84,8 @@ Break this down into subtasks. Each task = one file or one logical unit. Respond
       target = snapshotRequestTarget(provider, protocol, resolved);
     }
     const { apiKey, baseUrl } = target;
-    // a key only where the entry asks for one (Ollama and a custom endpoint send none: SCHEMA 21 #12)
-    if (keyRequired(target.auth) && !apiKey) {
+    // a key only where the entry asks for one (Ollama and a custom endpoint send none: SCHEMA 21 #12) and no header of the file stands in for it
+    if (keyMissing(target, apiKey)) {
       throw new Error('No API key configured');
     }
 
@@ -101,7 +101,7 @@ Break this down into subtasks. Each task = one file or one logical unit. Respond
     const maxTokens = outputLimitFor(resolution, {
       requested: PLAN_OUTPUT_TOKENS, protocol: protocolIdOf(protocol), tier: 'auto',
     });
-    const requestBody = protocol === 'anthropic'
+    const requestBody = withRequestBody(resolution.provider, protocol === 'anthropic'
       ? {
           model,
           max_tokens: maxTokens,
@@ -119,7 +119,7 @@ Break this down into subtasks. Each task = one file or one logical unit. Respond
           // which 400 on a temperature they do not accept.
           ...(!resolution.model.supports.temperature ? {} : { temperature: 0.3 }),
           max_tokens: maxTokens,
-        };
+        });
 
     // The snapshot's headers (E1); a request that would go without the auth header its entry asks for is refused (E7), here as a single-task plan
     const headers = requestHeaders(target);

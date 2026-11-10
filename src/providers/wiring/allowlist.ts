@@ -24,6 +24,7 @@
  * is not a corpus difference either (it needs a rejected request; the retry tests are retry.test.ts and src/api/selfCorrection.test.ts).
  */
 import type { FieldDifference } from './corpus';
+import { CHANGED_PROVIDERS, nameChanged, undoIdentityNames } from './identityNames';
 
 export interface Allowance {
   id: string;
@@ -196,11 +197,36 @@ function acceptsNativeSystem(d: FieldDifference): boolean {
     const [prompt, ack] = [asRecord(oldMessages[0]), asRecord(oldMessages[1])];
     if (prompt?.role !== 'user' || ack?.role !== 'assistant' || ack.content !== 'Understood.') return false;
     const expected = { messages: oldMessages.slice(2), system: [{ cache_control: { type: 'ephemeral' }, text: prompt.content, type: 'text' }] };
-    return JSON.stringify(sortDeep({ messages: now.messages, system: now.system })) === JSON.stringify(sortDeep(expected));
+    // the prompt may carry the provider's NEW name (step 3.5a N6): put the old one back before comparing (identityNames.ts), so everything else of the prompt must hash the same
+    return JSON.stringify(sortDeep({ messages: now.messages, system: undoIdentityNames(now.system, d.spec.provider) })) === JSON.stringify(sortDeep(expected));
   });
 }
 
+// ---- 3.5a: the NAME in the identity sentence of a plain chat() (N6)
+
+const PROMPT_FIELD = /^r\[\d+\]\.body\.(messages\[0\]\.content|system\[0\]\.text)$/;
+const parsedToken = (text: string): unknown => { try { return JSON.parse(text); } catch { return undefined; } };
+
+/**
+ * N6: the system prompt of a plain chat() says `via <name>`; the name is the provider's own since 3.5a (the registry's) and was a table's or the raw id before. The prompt is the
+ * only thing that changed: with the OLD name put back, the live token is the recorded one (so the language, the chat-mode text, the project context all hash the same).
+ */
+function acceptsIdentityName(d: FieldDifference): boolean {
+  if (!nameChanged(d.spec.provider) || !['chat-openai', 'chat-anthropic'].includes(d.spec.path) || !PROMPT_FIELD.test(d.field)) return false;
+  const before = parsedToken(d.old);
+  const after = parsedToken(d.new);
+  return typeof before === 'string' && typeof after === 'string' && before !== after && undoIdentityNames(after, d.spec.provider) === before;
+}
+
 export const ALLOWANCES: readonly Allowance[] = [
+  {
+    id: 'N6-identity-name',
+    schema: 'A03 (SCHEMA 2 `name`), step 3.5a N6',
+    reason: 'The identity sentence of the system prompt of a plain chat() names the provider as its FILE does (the registry), on one line; until 3.5a a table keyed by id in api/index.ts gave a name to 13 ids and the raw id to the rest. 18 of the 24 built-in providers are called something else in the sentence now (Z.AI -> "Z.AI (ZhipuAI)", the raw id "qwen" -> "Qwen (Alibaba) — Coding Plan"). The prompt differs in that word and in nothing else',
+    accepts: acceptsIdentityName,
+    mustHitProviders: [...CHANGED_PROVIDERS],
+    mustHitPairs: CHANGED_PROVIDERS.map((p) => `${p}|chat-openai`),
+  },
   {
     id: '6-native-system',
     schema: '6 (3.3f, decision Q3 of the owner)',

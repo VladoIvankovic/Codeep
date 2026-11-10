@@ -89,8 +89,8 @@ describe('#5 explains a tools request that became the text-tool request, for Ast
       expect(ok('gpt-6-astra', 'proxy', field, '"x"', '<absent>'), field).toBeNull();
     }
   });
-  it('is one entry among seven, each difference has at most one explanation', () => {
-    expect(ALLOWANCES.map((a) => a.id)).toEqual(['6-native-system', '7-cap-on-plain-chat', '2-model-cap-128000', '5-tools-on-chat', '12-no-stand-in-key', '4-zai-anthropic-bearer', '18-openrouter-attribution']);
+  it('is one entry among eight (step 3.5a added the identity name), each difference has at most one explanation', () => {
+    expect(ALLOWANCES.map((a) => a.id)).toEqual(['N6-identity-name', '6-native-system', '7-cap-on-plain-chat', '2-model-cap-128000', '5-tools-on-chat', '12-no-stand-in-key', '4-zai-anthropic-bearer', '18-openrouter-attribution']);
   });
 });
 

@@ -1,12 +1,13 @@
 import * as http from 'node:http';
 import * as https from 'node:https';
 import { Message, config, resolveBaseUrl, describeUnsendableKey, isEnvApproved } from '../config/index';
+import { identityModelFor, identityNameFor } from '../config/identityName';
 import { originOf } from '../config/keyOrigin';
 import { withRetry, isNetworkError } from '../utils/retry';
 import { checkApiRateLimit } from '../utils/ratelimit';
 import { ProjectContext } from '../utils/project';
 import { defaultStoredProtocol, outputLimitFor, protocolIdOf, providerFor, providerInfo, providerKind, resolveFor } from '../config/providerRegistry';
-import { keyRequired, requestHeadersFor } from '../config/providerRequest';
+import { keyMissing, requestHeadersFor, withRequestBody } from '../config/providerRequest';
 import type { AuthMode } from '../providers/index';
 import { reasoningFields, requestTimeoutMs } from '../providers/index';
 import type { TierRequest } from '../providers/index';
@@ -16,7 +17,7 @@ import { loadProjectRules } from '../utils/agent';
 import { recordTokenUsage, extractOpenAIUsage, extractAnthropicUsage } from '../utils/tokenTracker';
 import { completionWithGap, openRouterBodyFields, reportedCostFor } from '../utils/kindRules';
 import { anthropicText, anthropicRefusalNotice } from './anthropicContent';
-import { assertAuthHeaderSent, keyNotConfigured, snapshotRequestTarget, ollamaNativeBase, requestHeaders, type RequestTarget } from './requestTarget';
+import { assertAuthHeaderSent, keyNotConfigured, snapshotRequestTarget, ollamaNativeBase, requestHeaders, warnOmittedOnce, type RequestTarget } from './requestTarget';
 import { ApiError } from './apiError';
 import { bodyForRetry, learnedOmissions, newCorrectionRun, type CorrectionRun } from './selfCorrection';
 
@@ -229,12 +230,13 @@ export async function chat(
   const baseUrl = resolveBaseUrl(providerId, stored);
   const target = snapshotRequestTarget(providerId, stored, baseUrl ?? '');
 
-  // A key is needed only where the entry asks for one (Ollama and a custom endpoint send none: SCHEMA 21 #12)
-  if (keyRequired(target.auth) && !target.apiKey) {
+  // A key is needed only where the entry asks for one (Ollama and a custom endpoint send none: SCHEMA 21 #12) and no header of the file stands in for it (N3)
+  if (keyMissing(target, target.apiKey)) {
     throw keyNotConfigured(target);
   }
   if (!baseUrl) {
-    throw new Error(`Provider ${providerId} does not support ${protocol === 'anthropic' ? 'Anthropic' : 'OpenAI'} protocol`);
+    // an ApiError 400, like the one in resolveAgentRequestTarget (review B-2): the sentence is unchanged
+    throw new ApiError(`Provider ${providerId} does not support ${protocol === 'anthropic' ? 'Anthropic' : 'OpenAI'} protocol`, 400);
   }
 
   // Log API request
@@ -330,15 +332,11 @@ const LANGUAGE_NAMES: Record<string, string> = {
  * Claude transcripts).
  */
 function buildIdentityLine(who: { providerId: string; model: string }): string {
-  const model = String(who.model || '');
+  // The model id is on one line too (review F-1): it can come from a provider file's `defaultModel`, and it is put into a prompt
+  const model = identityModelFor(who.model);
   const providerId = String(who.providerId || '');
-  const known: Record<string, string> = {
-    'z.ai': 'Z.AI', 'z.ai-api': 'Z.AI', 'z.ai-cn': 'Z.AI', 'z.ai-cn-api': 'Z.AI',
-    openai: 'OpenAI', anthropic: 'Anthropic', deepseek: 'DeepSeek', google: 'Google',
-    minimax: 'MiniMax', 'minimax-api': 'MiniMax', 'minimax-cn': 'MiniMax',
-    openrouter: 'OpenRouter', ollama: 'Ollama (local)',
-  };
-  const providerName = known[providerId] || providerId || 'your configured provider';
+  // The name is the one the provider's file gives (the registry), on one line (step 3.5a N6: it goes into a prompt); a table keyed by id lived here until 3.5a
+  const providerName = identityNameFor(providerId, providerInfo(providerId)?.name);
   if (model) {
     return `You are Codeep, an AI coding assistant. You are running on the \`${model}\` model via ${providerName}. If asked which model or provider you are, answer truthfully with these details — do not claim to be a different model.`;
   }
@@ -494,7 +492,7 @@ async function chatOpenAI(
     openRouterProvider = readOpenRouterPreferences() ?? undefined;
   }
 
-  const body: Record<string, unknown> = {
+  const body: Record<string, unknown> = withRequestBody(resolution.provider, {
     model,
     messages,
     stream,
@@ -503,7 +501,7 @@ async function chatOpenAI(
     ...(useCompletionTokens ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens }),
     ...reasoningFields(resolved, protocolIdOf('openai'), resolution.provider.kind, tier, false),
     ...openRouterBodyFields(kind, openRouterProvider),
-  };
+  });
   const requestBody = JSON.stringify(body);
 
   try {
@@ -516,9 +514,10 @@ async function chatOpenAI(
       // The address of the snapshot, without its /v1 — not a second read of the setting.
       const ollamaUrl = ollamaNativeBase(target);
       const cfgCtx = Number(config.get('ollamaNumCtx')) || 0;
-      const numCtx = cfgCtx > 0 ? cfgCtx : ((await getOllamaContextLength(model, ollamaUrl)) ?? undefined);
+      const numCtx = cfgCtx > 0 ? cfgCtx : ((await getOllamaContextLength(model, ollamaUrl, headers)) ?? undefined);
       const result = await streamOllamaNativeChat({
         baseUrl: ollamaUrl,
+        headers,
         model,
         messages,
         numCtx,
@@ -845,7 +844,7 @@ async function chatAnthropic(
       ...systemMessages.map((m) => ({ type: 'text' as const, text: m.content })),
     ];
     const omitTemperature = !resolved.supports.temperature || learnedOmissions(providerId, baseUrl, model).has('temperature');
-    const body: Record<string, unknown> = {
+    const body: Record<string, unknown> = withRequestBody(resolution.provider, {
       model,
       messages,
       max_tokens: maxTokens,
@@ -855,7 +854,7 @@ async function chatAnthropic(
       ...reasoningFields(resolved, protocolIdOf('anthropic'), resolution.provider.kind, tier, false),
       stream,
       system,
-    };
+    });
     let response = await fetch(`${baseUrl}/v1/messages`, {
       method: 'POST',
       headers,
@@ -1032,10 +1031,11 @@ export async function validateApiKey(apiKey: string, providerId?: string): Promi
   const origin = originOf(baseUrl);
   const signed = requestHeadersFor(provider, protocol, apiKey, { origin, env: process.env, approve: (variable) => isEnvApproved(provider, origin, variable) });
   refuseUnsendableKey(apiKey, signed.auth);
-  if (keyRequired(signed.auth) && apiKey === '') {
+  if (keyMissing(signed, apiKey)) {
     return { valid: false, error: 'API key not configured' };
   }
-  assertAuthHeaderSent(signed);
+  assertAuthHeaderSent(signed, { providerId: provider, origin });
+  warnOmittedOnce(provider, origin, signed.auth, signed.omitted);
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...signed.headers };
 
   // Build request based on protocol
@@ -1043,11 +1043,11 @@ export async function validateApiKey(apiKey: string, providerId?: string): Promi
   const tokenParam = protocol === 'openai' && providerFor(provider)?.quirks.useMaxCompletionTokens === true
     ? { max_completion_tokens: 5 }
     : { max_tokens: 5 };
-  const body = {
+  const body = withRequestBody(providerFor(provider), {
     model,
     messages: [{ role: 'user', content: 'hi' }],
     ...tokenParam,
-  };
+  });
 
   try {
     const response = await fetch(`${baseUrl}${endpoint}`, {

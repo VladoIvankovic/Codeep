@@ -9,8 +9,8 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  ALLOWED_FROM_PROVIDERS, ALLOWED_FROM_TRACKER, allowedListProblems, countResidualUses, DEFERRED_TO_LATER_STEPS, exportsOfModule, forbiddenOf, idLiteralMismatches,
-  importsOracleOrHarness, isHarness, isOracle, isProductionFile, KEPT_ON_THE_OLD_MODULE, residualMismatches, RESIDUAL_ID_LITERALS, RESIDUAL_OLD_IDENTITY_NAMES,
+  ALLOWED_FROM_PROVIDERS, ALLOWED_FROM_TRACKER, allowedListProblems, countResidualUses, DEFERRED_TO_LATER_STEPS, exportsOfModule, forbiddenOf, idLiteralMismatches, idTableMismatches,
+  importsOracleOrHarness, isHarness, isOracle, isProductionFile, KEPT_ON_THE_OLD_MODULE, residualMismatches, RESIDUAL_ID_LITERALS, RESIDUAL_ID_TABLES, RESIDUAL_OLD_IDENTITY_NAMES,
   RESIDUAL_OLD_IDENTITY_USES, scanReexports, scanSingleArgument, scanSource, scanTree, WATCHED,
 } from './guard';
 import type { WatchedModule } from './guard';
@@ -815,6 +815,62 @@ describe('3.3f: attempts to get round the guard, on COPIES of the source (a scra
     });
     try {
       expect(scanTree(dir).violations.map((v) => `${v.file}:${v.name}`)).toEqual(['src/utils/catalogueExport.ts:getEffectiveMaxTokens']);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+// ---------------------------------------------------------------- step 3.5a (N10): the tables keyed by ids
+
+describe('3.5a N10: object literals keyed by provider ids', () => {
+  const ids = new Set(providerIds());
+  const real = scanTree(root, WATCHED, ids);
+  const makeTree = (files: Record<string, string>): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'codeep-guard-35a-'));
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(join(dir, name, '..'), { recursive: true });
+      writeFileSync(join(dir, name), text);
+    }
+    return dir;
+  };
+  const BASE = { 'src/config/providers.ts': 'export function getProvider() {}\nexport const PROVIDERS = {};\n', 'src/utils/tokenTracker.ts': 'export function recordTokenUsage() {}\n' };
+
+  it('on the real tree there is exactly one: `PROTOCOLS` of config/index.ts, a table of the two protocol names that are also provider ids; the table of display names of api/index.ts is gone', () => {
+    expect(real.idTables).toEqual({ 'src/config/index.ts': 1 });
+    expect(idTableMismatches(real.idTables)).toEqual([]);
+    expect(real.idTableHits).toHaveLength(1);
+    expect(real.idTableHits[0].ids).toEqual(['openai', 'anthropic']);
+    expect(real.idTableHits[0].text).toContain("'OpenAI Compatible'");
+    expect(Object.fromEntries(Object.entries(RESIDUAL_ID_TABLES).map(([file, entry]) => [file, entry.tables]))).toEqual({ 'src/config/index.ts': 1 });
+    expect(real.idTables).not.toHaveProperty(['src/api/index.ts']);
+  });
+
+  it('a table ADDED to a new file or to an old one is counted and fails the comparison with the table; one that went leaves a stale entry', () => {
+    const dir = makeTree({
+      ...BASE,
+      'src/api/a.ts': "export const names = { 'z.ai': 'Z.AI', openai: 'OpenAI', anthropic: 'Anthropic' };\n",
+      'src/config/index.ts': "export const a = { openai: 1, google: 2 };\nexport const b = { ollama: 1, custom: 2 };\n",
+    });
+    try {
+      const scan = scanTree(dir, WATCHED, new Set(['ollama', 'z.ai', 'custom', 'openai', 'google', 'anthropic']));
+      expect(scan.idTables).toEqual({ 'src/api/a.ts': 1, 'src/config/index.ts': 2 });
+      expect(idTableMismatches(scan.idTables)).toEqual([
+        'src/api/a.ts: 1 object literal(s) keyed by built-in provider ids and no entry in the table',
+        'src/config/index.ts: 2 table(s), the table excuses 1',
+      ]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+    expect(idTableMismatches({})).toEqual(['src/config/index.ts: no table left, the table still excuses 1 (remove the entry)']);
+    expect(idTableMismatches({ 'src/config/index.ts': 0 })).toEqual(['src/config/index.ts: 0 table(s), the table still excuses 1 (update the table)']);
+  });
+
+  it('an entry needs a reason and at least one table', () => {
+    expect(idTableMismatches({ 'src/x.ts': 1 }, { 'src/x.ts': { tables: 1, reason: '  ' } })).toEqual(['src/x.ts: an entry needs at least one table and a reason']);
+    expect(idTableMismatches({ 'src/x.ts': 1 }, { 'src/x.ts': { tables: 0, reason: 'r' } }).length).toBeGreaterThan(0);
+  });
+
+  it('the rule is off when the ids are not given (the other tests of the guard do not pass them)', () => {
+    const dir = makeTree({ ...BASE, 'src/api/a.ts': "export const names = { openai: 1, google: 2 };\n" });
+    try {
+      expect(scanTree(dir).idTables).toEqual({});
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

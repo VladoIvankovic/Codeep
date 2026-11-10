@@ -55,9 +55,31 @@ function hash8(text: string): string {
   return createHash('sha1').update(text).digest('hex').slice(0, 8);
 }
 
+/** The token a long string is recorded as: `<length:hash>`. */
+export function tokenOf(text: string): string {
+  return `<${text.length}:${hash8(text)}>`;
+}
+
+/**
+ * A recorded system prompt is a token (`<length:hash>`), which cannot be turned back into text. Step 3.5a N6 changed the NAME in the identity sentence of a plain chat
+ * (the table of api/index.ts gave 'Z.AI', the registry says 'Z.AI (ZhipuAI)'), so the token of such a prompt differs from the recorded one by that name and nothing else. To
+ * let an allowance PROVE that, the pieces of every long string that holds the identity sentence are kept here, by token: the text before the name, the name, the text after
+ * it. An allowance puts the OLD name back, takes the token of that text and requires it to be the recorded one (identityNames.ts). The map is never emptied during a
+ * process; it holds one entry per distinct prompt the corpora produce. It is not part of any recorded cell.
+ */
+export interface IdentityParts { before: string; name: string; after: string }
+export const identityParts = new Map<string, IdentityParts>();
+const IDENTITY_SENTENCE = / via (.*?)\. If asked which model or provider you are, answer truthfully with these details — do not claim to be a different model\./;
+
 /** Long strings (system prompts, message texts) become <length:hash>; everything else stays readable. Keys are sorted. */
 export function canonValue(value: unknown): unknown {
-  if (typeof value === 'string') return value.length > 60 ? `<${value.length}:${hash8(value)}>` : value;
+  if (typeof value === 'string') {
+    if (value.length <= 60) return value;
+    const token = tokenOf(value);
+    const at = IDENTITY_SENTENCE.exec(value);
+    if (at) identityParts.set(token, { before: `${value.slice(0, at.index)} via `, name: at[1], after: value.slice(at.index + ' via '.length + at[1].length) });
+    return token;
+  }
   if (Array.isArray(value)) return value.map(canonValue);
   if (value !== null && typeof value === 'object') {
     const out: Record<string, unknown> = {};

@@ -137,30 +137,34 @@ export function extractContextLength(showResponse: unknown): number | null {
   return null;
 }
 
-// Per-model context-length cache so we hit /api/show at most once per model.
+// Context-length cache so we hit /api/show at most once per (server, model). Keyed by BOTH: two Ollama providers at different addresses can serve a model of the
+// same name with different windows (review A-1 of 3.5a; the key used to be the model name alone).
 const contextLengthCache = new Map<string, number | null>();
 
 /**
- * Fetch a model's real maximum context window via `/api/show`. Cached per model;
+ * Fetch a model's real maximum context window via `/api/show`. Cached per server address and model;
  * returns null on any error (caller falls back to its default). Never throws.
+ * `headers` are the ones the provider's entry signs its requests with (auth, the entry's own headers): without them an authenticating proxy answers 401, which
+ * would be cached as "unknown" (review B-1 of 3.5a). `Content-Type` is this function's own.
  */
-export async function getOllamaContextLength(model: string, ollamaBaseUrl: string): Promise<number | null> {
-  if (contextLengthCache.has(model)) return contextLengthCache.get(model) ?? null;
+export async function getOllamaContextLength(model: string, ollamaBaseUrl: string, headers?: Readonly<Record<string, string>>): Promise<number | null> {
   const base = ollamaBaseUrl.replace(/\/+$/, '').replace(/\/v1$/, '');
+  const cacheKey = `${base}\n${model}`;
+  if (contextLengthCache.has(cacheKey)) return contextLengthCache.get(cacheKey) ?? null;
   try {
     const res = await fetch(`${base}/api/show`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...headers, 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: model }),
       signal: AbortSignal.timeout(5000),
     });
-    if (!res.ok) { contextLengthCache.set(model, null); return null; }
+    if (!res.ok) { contextLengthCache.set(cacheKey, null); return null; }
     const data = await res.json();
     const ctx = extractContextLength(data);
-    contextLengthCache.set(model, ctx);
+    contextLengthCache.set(cacheKey, ctx);
     return ctx;
   } catch {
-    contextLengthCache.set(model, null);
+    contextLengthCache.set(cacheKey, null);
     return null;
   }
 }
@@ -182,6 +186,8 @@ export interface OllamaChatOptions {
   keepAlive?: string;
   temperature?: number;
   timeoutMs?: number;
+  /** The headers the provider's entry signs its requests with (`requestHeaders(target)`: auth, the entry's headers). `Content-Type` and `Content-Length` are this module's. */
+  headers?: Readonly<Record<string, string>>;
   /** Stops the request when it fires (Stop / cancel). The promise then
    *  rejects with an error named 'AbortError', as fetch does. */
   signal?: AbortSignal;
@@ -262,7 +268,7 @@ export function streamOllamaNativeChat(opts: OllamaChatOptions): Promise<OllamaC
       port: u.port,
       path: u.pathname + u.search,
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+      headers: { ...opts.headers, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
       timeout: opts.timeoutMs ?? 120_000,
     }, (res) => {
       if (res.statusCode && res.statusCode >= 400) {

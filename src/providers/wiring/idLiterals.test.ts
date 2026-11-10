@@ -3,7 +3,7 @@
  * a plain text search finds (protocol comparisons, kind comparisons, names of sub-commands) that it must not.
  */
 import { describe, expect, it } from 'vitest';
-import { scanIdLiterals } from './idLiterals';
+import { scanIdLiterals, scanIdTables } from './idLiterals';
 
 const IDS: ReadonlySet<string> = new Set(['openrouter', 'ollama', 'google', 'anthropic', 'openai', 'custom', 'modelscope', 'z.ai', 'deepseek']);
 const hits = (text: string): string[] => scanIdLiterals('src/example.ts', text, IDS).map((h) => h.id);
@@ -105,5 +105,52 @@ describe('what the rule reports', () => {
 
   it('tsx files are parsed as tsx', () => {
     expect(scanIdLiterals('src/x.tsx', "const a = <div>{providerId === 'ollama' ? 1 : 2}</div>;", IDS).map((h) => h.id)).toEqual(['ollama']);
+  });
+});
+
+// ---------------------------------------------------------------- the table rule (step 3.5a N10)
+
+const tables = (text: string): string[][] => scanIdTables('src/example.ts', text, IDS).map((h) => h.ids);
+
+describe('scanIdTables: an object literal keyed by two or more built-in ids is a table of providers', () => {
+  it.each([
+    // the table buildIdentityLine had until 3.5a, in its own shape
+    ["const known: Record<string, string> = { 'z.ai': 'Z.AI', openai: 'OpenAI', anthropic: 'Anthropic', deepseek: 'DeepSeek', ollama: 'Ollama (local)' };", [['z.ai', 'openai', 'anthropic', 'deepseek', 'ollama']]],
+    ["const a = { openai: 1, anthropic: 2 };", [['openai', 'anthropic']]],
+    ["const a = { 'openai': 1, 'google': 2 };", [['openai', 'google']]],
+    ["const a = { openai, google };", [['openai', 'google']]],
+    ["const a = { openai: 1, other: 2, google: 3 };", [['openai', 'google']]],
+    ["const a = { [`x`]: 1, openai: 1, google: 3 };", [['openai', 'google']]],
+    ["const a = { ...rest, openai: 1, google: 3 };", [['openai', 'google']]],
+    ["f({ openai: 1, google: 3 });", [['openai', 'google']]],
+    ["export default { custom: 1, modelscope: 2 };", [['custom', 'modelscope']]],
+    ["const a = { x: { openai: 1, google: 2 }, y: { ollama: 1, custom: 2 } };", [['openai', 'google'], ['ollama', 'custom']]],
+    ["const a = { openai: 1, openai: 2, google: 3 };", [['openai', 'google']]],
+  ])('%s', (text, expected) => {
+    expect(tables(text)).toEqual(expected);
+  });
+
+  it.each([
+    ['one id is not a table', "const a = { openai: 1, other: 2 };"],
+    ['the same id twice is one id', "const a = { openai: 1, openai: 2 };"],
+    ['keys that are not ids', "const a = { foo: 1, bar: 2, baz: 3 };"],
+    ['a computed key is not seen', "const a = { ['openai']: 1, [x]: 2 };"],
+    ['values that are ids are not keys', "const a = { first: 'openai', second: 'google' };"],
+    ['an array of ids is not an object literal (named in the header as not seen)', "const a = ['openai', 'google', 'anthropic'];"],
+    ['a type literal is no value', "type T = { openai: string; google: string };"],
+    ['an interface is no value', "interface I { openai: string; google: string }"],
+    ['a destructuring pattern is no table', "const { openai, google } = x;"],
+    ['a Map built from pairs is not seen', "const m = new Map([['openai', 1], ['google', 2]]);"],
+    ['a table built by code is not seen', "const t: Record<string, number> = {}; t['openai'] = 1; t['google'] = 2;"],
+    ['the keys of ANOTHER set of names', "const a = { generic: 1, openrouter2: 2 };"],
+  ])('%s: not a hit', (_label, text) => {
+    expect(tables(text)).toEqual([]);
+  });
+
+  it('reports the file, the line and the literal as written', () => {
+    const found = scanIdTables('src/a.ts', "const x = 1;\nconst t = {\n  openai: 1,\n  google: 2,\n};\n", IDS);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ file: 'src/a.ts', line: 2, ids: ['openai', 'google'] });
+    expect(found[0].text).toBe('{ openai: 1, google: 2, }');
   });
 });

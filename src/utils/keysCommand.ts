@@ -17,7 +17,7 @@
  */
 import { approveEnvKey, config, keyOriginOf, listApprovedEnvKeys, revokeEnvKey, unapprovedEnvVariable } from '../config/index.js';
 import { configStoreKind } from '../config/configStore.js';
-import { autoApproved, describeTriple, ENV_NAME } from '../config/keyApproval.js';
+import { approveCommand, autoApproved, describeTriple, ENV_NAME, missingKeySentence } from '../config/keyApproval.js';
 import { isSlotId, originOf } from '../config/keyOrigin.js';
 import { declaredProviders, providerFor } from '../config/providerRegistry.js';
 
@@ -39,11 +39,6 @@ export const KEYS_USAGE = [
   'any approval; every other (provider, address, variable) needs `approve`. A key stored with /login needs none: it is bound to its address already.',
 ].join('\n');
 
-/** The command words (not the address, which the user typed) for the notice and `list`. */
-export function approveCommand(id: string, origin: string, variable: string): string {
-  return `codeep keys approve ${id} ${origin} ${variable}`;
-}
-
 /**
  * The one notice at start (L8, L16): the ACTIVE provider has a variable of its `envKey` set that is not approved for the address it sends to.
  * Null when there is nothing to say. The text names the provider, the address and the variable's NAME, never its value; the wording is a proposal.
@@ -53,7 +48,8 @@ export function envApprovalNotice(providerId: string): string | null {
   if (origin === null) return null;
   const variable = unapprovedEnvVariable(providerId, origin);
   if (variable === null) return null;
-  return `Environment variable ${variable} is set but is not approved for ${origin}. Approve it: \`${approveCommand(providerId, origin, variable)}\`, or store a key for this address with /login.`;
+  // the same sentence the run error gives for this case (keyApproval.ts `missingKeySentence`, step 3.5a N4)
+  return missingKeySentence({ providerId, origin, unapprovedVariable: variable, otherOrigin: null });
 }
 
 function list(io: KeysIO): number {

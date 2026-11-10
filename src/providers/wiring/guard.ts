@@ -17,6 +17,9 @@
  *    `config.get('provider') !== 'x'`, `case 'x':` over such an expression; not protocols, not kinds, not sub-command names) is counted per file (RESIDUAL_ID_LITERALS),
  *    and what is left is two files: config/index.ts (3: the address overrides of `ollama`, `custom` and `openai`, 3.6; the `z.ai` of the key variables went in
  *    3.4) and renderer/commands.ts (4: the model-list flows of `modelscope` and `custom`, 3.5). The ids come from the registry, not from a list written here.
+ * 3a. (step 3.5a N10) Nor by a TABLE keyed by names: an object literal with two or more keys that are ids of built-in providers is counted per file (RESIDUAL_ID_TABLES; `buildIdentityLine`
+ *    had one until 3.5a). Measured: one, `PROTOCOLS` in config/index.ts, a table of protocol names. NOT seen (written in idLiterals.ts): a Set, array or Map of ids (the order lists of the
+ *    registry, three lists in utils/mcpIntegration.ts for the hosted tools of phases 5 and 6), a table built by code, computed keys.
  * 3b. (step 3.4, keysGuard.ts, its own file and test) Only config/index.ts, config/configStore.ts and utils/telegramCredentials.ts may import utils/keychain, and no
  *    production file names a key variable of the registry (`process.env.OPENAI_API_KEY`...): keys are asked for through the (provider, origin) resolver.
  * 4. `extractOpenAIUsage` is called with exactly ONE argument (scanSingleArgument): a second argument (the provider id) would run the oracle's `google` branch, and any
@@ -25,8 +28,8 @@
  *
  * What it does NOT see (known, contrived, not closed): a function reached through a module that is neither watched nor an oracle file, an absolute-path or `file:` specifier,
  * `eval`, a file that is not .ts/.tsx (none exist under src/); an id carried under another name (`const p = config.get('provider'); p === 'ollama'`, `currentProvider`,
- * `String(providerId)`, `this.config.get('provider')`), a test through a list or a Set (`['ollama'].includes(id)`), a lookup table keyed by id (the display names of
- * `buildIdentityLine` in api/index.ts are one: step 3.5 reads `providerInfo(id)?.name` instead), a variable that holds the literal. What it DOES see besides `providerId`,
+ * `String(providerId)`, `this.config.get('provider')`), a test through a list or a Set (`['ollama'].includes(id)`), a lookup table keyed by id built other than as an object literal (the display names of
+ * `buildIdentityLine` were an object literal and are caught by 3a since 3.5a, when they went to `providerInfo(id)?.name`), a variable that holds the literal. What it DOES see besides `providerId`,
  * `provider` and `providerName`: a property named `id` (`provider.id === 'ollama'`). A production file may not import a `__fixtures__` directory (those files are never scanned).
  *
  * The oracle set is the code the golden test (src/providers/golden) uses as its independent witness until step 3.7: src/config/providers.ts and src/utils/tokenTracker.ts
@@ -34,8 +37,8 @@
  * guard with them.
  */
 import ts from 'typescript';
-import { scanIdLiterals } from './idLiterals';
-import type { IdLiteralHit } from './idLiterals';
+import { scanIdLiterals, scanIdTables } from './idLiterals';
+import type { IdLiteralHit, IdTableHit } from './idLiterals';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
@@ -620,6 +623,38 @@ export function idLiteralMismatches(measured: Readonly<Record<string, number>>, 
   return out;
 }
 
+export interface IdTableUse {
+  /** How many object literals with two or more keys that are built-in provider ids the file has. */
+  tables: number;
+  reason: string;
+}
+
+/**
+ * The table of step 3.5a (N10): object literals keyed by provider ids (idLiterals.ts `scanIdTables`), per file, with the reason. Measured on the tree at 3.5a: one, and it is not a table of
+ * providers (see the reason). `buildIdentityLine`'s `known` table, which the comparison rule could not see, went in 3.5a.
+ */
+export const RESIDUAL_ID_TABLES: Readonly<Record<string, IdTableUse>> = {
+  'src/config/index.ts': {
+    tables: 1,
+    reason: '`PROTOCOLS`, the display names of the two STORED PROTOCOLS (`openai`, `anthropic`), which are also ids of two built-in providers; a table of protocols, not of providers',
+  },
+};
+
+/** What differs between the id-table counts measured in the tree and the table (empty when exactly equal). Pure, so the test can attack it with made-up numbers. */
+export function idTableMismatches(measured: Readonly<Record<string, number>>, table: Readonly<Record<string, IdTableUse>> = RESIDUAL_ID_TABLES): string[] {
+  const out: string[] = [];
+  for (const [file, tables] of Object.entries(measured)) {
+    if (!Object.prototype.hasOwnProperty.call(table, file)) out.push(`${file}: ${tables} object literal(s) keyed by built-in provider ids and no entry in the table`);
+    else if (tables > table[file].tables) out.push(`${file}: ${tables} table(s), the table excuses ${table[file].tables}`);
+    else if (tables < table[file].tables) out.push(`${file}: ${tables} table(s), the table still excuses ${table[file].tables} (update the table)`);
+  }
+  for (const file of Object.keys(table)) {
+    if (!Object.prototype.hasOwnProperty.call(measured, file)) out.push(`${file}: no table left, the table still excuses ${table[file].tables} (remove the entry)`);
+    if (table[file].reason.trim() === '' || table[file].tables < 1) out.push(`${file}: an entry needs at least one table and a reason`);
+  }
+  return out;
+}
+
 export interface TreeScan {
   scanned: string[];
   violations: Violation[];
@@ -627,6 +662,9 @@ export interface TreeScan {
   /** Id-literal comparisons per file (only when `ids` was given), and the hits behind them. */
   idLiterals: Record<string, number>;
   idHits: IdLiteralHit[];
+  /** Object literals keyed by two or more built-in ids per file (step 3.5a N10), and the hits behind them. */
+  idTables: Record<string, number>;
+  idTableHits: IdTableHit[];
   /** What each production file takes from the watched modules. */
   taken: { file: string; module: string; name: string }[];
 }
@@ -642,6 +680,8 @@ export function scanTree(repoRoot: string, watched: readonly WatchedModule[] = W
   const residual: Record<string, number> = {};
   const idLiterals: Record<string, number> = {};
   const idHits: IdLiteralHit[] = [];
+  const idTables: Record<string, number> = {};
+  const idTableHits: IdTableHit[] = [];
   const taken: { file: string; module: string; name: string }[] = [];
   const modules = watched.map((w) => w.module);
   const walk = (dir: string): void => {
@@ -667,9 +707,11 @@ export function scanTree(repoRoot: string, watched: readonly WatchedModule[] = W
       if (ids) {
         const hits = scanIdLiterals(rel, text, ids);
         if (hits.length > 0) { idLiterals[rel] = hits.length; idHits.push(...hits); }
+        const tables = scanIdTables(rel, text, ids);
+        if (tables.length > 0) { idTables[rel] = tables.length; idTableHits.push(...tables); }
       }
     }
   };
   walk(join(repoRoot, 'src'));
-  return { scanned, violations, residual, idLiterals, idHits, taken };
+  return { scanned, violations, residual, idLiterals, idHits, idTables, idTableHits, taken };
 }

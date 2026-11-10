@@ -177,6 +177,44 @@ describe('selectAgentWire: the wire of an agent turn is the 3.x wire (H2, H4, H5
     }
   });
 
+  it('a Responses entry at ANOTHER PATH of the same host is no upgrade either, not even when forced (review C-1 of 3.5a): the request is addressed by the chain and would be signed by the other entry', () => {
+    inject('path-x', 'openai', {
+      protocols: [entry('openai-chat', 'https://gw.example.test/v1'), entry('openai-responses', 'https://gw.example.test/other')],
+    });
+    for (const setting of ['auto', 'responses']) {
+      for (const base of ['https://gw.example.test/v1', 'https://gw.example.test/other', 'https://gw.example.test']) {
+        const s = selectAgentWire('path-x', 'gpt-6-sol', { storedProtocol: 'openai', resolvedBaseUrl: base, setting });
+        expect(s.wire, `${setting} ${base}`).toBe('chat');
+        expect(s.entry?.protocol, `${setting} ${base}`).toBe('openai-chat');
+      }
+    }
+    // the control: the same address (trailing slashes ignored) is still an upgrade, and then it is the Responses entry that signs
+    inject('same-x', 'openai', {
+      protocols: [entry('openai-chat', 'https://gw.example.test/v1'), entry('openai-responses', 'https://gw.example.test/v1//')],
+    });
+    for (const setting of ['auto', 'responses']) {
+      const s = selectAgentWire('same-x', 'gpt-6-sol', { storedProtocol: 'openai', resolvedBaseUrl: 'https://gw.example.test/v1', setting });
+      expect(s.wire, setting).toBe('responses');
+      expect(s.entry?.protocol, setting).toBe('openai-responses');
+    }
+  });
+
+  it('every built-in template names the same address on its Responses entry as on its chat entry, so the C-1 rule changes nothing for the 24', () => {
+    resetProviderSource();
+    let responsesEntries = 0;
+    for (const id of LEGACY_PROVIDER_IDS) {
+      const provider = providerFor(id);
+      const chat = provider?.protocols.find((p) => p.protocol === 'openai-chat');
+      for (const p of provider?.protocols ?? []) {
+        if (p.protocol !== 'openai-responses') continue;
+        responsesEntries += 1;
+        expect(chat, id).toBeDefined();
+        expect(p.baseUrl.replace(/\/+$/, ''), id).toBe(chat!.baseUrl.replace(/\/+$/, ''));
+      }
+    }
+    expect(responsesEntries).toBeGreaterThan(0);
+  });
+
   it('H3 on a Responses-only provider: stored `openai` names a chat entry it does not have, so there is no entry', () => {
     inject('resp-only', 'openai', { protocols: [entry('openai-responses', OFFICIAL)] });
     const s = selectAgentWire('resp-only', 'gpt-6-sol', { storedProtocol: 'openai', resolvedBaseUrl: OFFICIAL, setting: 'auto' });

@@ -39,6 +39,8 @@ import {
   loadAllApiKeys,
   loadApiKey,
   getConfiguredProviders,
+  keyMissingMessage,
+  approveEnvKey,
   isTelemetryEnabled,
   telemetryForcedOffByEnv,
   isKeySyncEnabled,
@@ -98,6 +100,39 @@ describe('config API key storage — secure, no plaintext, bound to (provider, o
     expect(config.get('configuredProviders')).toEqual([`minimax@${MINIMAX}`]);
     expect(config.get('configuredProviderIds')).toEqual([]);
     expect(config.get('keysSecured')).toBe(true);
+  });
+
+  it('keyMissingMessage, over the real key store: a variable set and not approved first, then a key stored for another origin, then the plain sentence (step 3.5a N4)', async () => {
+    const PROXY = 'http://proxy.example.test';
+    process.env.OPENAI_API_KEY = 'sk-openai-env-0042';
+    try {
+      // 1. the variable is set and not approved at the proxy: named, with the command; a stored key for the official origin does not outrank it
+      await setApiKey('sk-openai-stored', 'openai', 'https://api.openai.com');
+      expect(keyMissingMessage('openai', PROXY)).toBe(`OPENAI_API_KEY is set but is not approved for ${PROXY}. Approve it with \`codeep keys approve openai ${PROXY} OPENAI_API_KEY\`, or run /login to store a key for this address.`);
+      // 2. approved for the proxy: the variable is no longer the reason; the key stored for another origin is
+      approveEnvKey({ id: 'openai', origin: PROXY, variable: 'OPENAI_API_KEY' });
+      expect(keyMissingMessage('openai', PROXY)).toBe(`A key is stored for openai at https://api.openai.com, not for ${PROXY}. Run /login to store one for this address.`);
+      // the slot of the address itself is never "another" origin
+      expect(keyMissingMessage('openai', 'https://api.openai.com')).toBe('API key not configured');
+      // 3. nothing at all
+      await clearApiKey('openai');
+      expect(keyMissingMessage('openai', PROXY)).toBe('API key not configured');
+    } finally {
+      delete process.env.OPENAI_API_KEY;
+    }
+  });
+
+  it('keyMissingMessage never throws and never names a value: no address, a provider nobody declared, a name of Object.prototype', () => {
+    process.env.OPENAI_API_KEY = 'sk-openai-env-0042';
+    try {
+      for (const [id, origin] of [['openai', null], ['no-such-provider', 'http://x.example.test'], ['constructor', 'http://x.example.test'], ['', null]] as const) {
+        const text = keyMissingMessage(id, origin);
+        expect(text, id).toBe('API key not configured');
+        expect(text).not.toContain('sk-openai-env-0042');
+      }
+    } finally {
+      delete process.env.OPENAI_API_KEY;
+    }
   });
 
   it('keyOriginOf follows the stored protocol of the ACTIVE provider (a provider with two origins), and the protocol a provider starts on for any other', async () => {

@@ -7,6 +7,7 @@
  */
 
 import { KeyNotStoredError } from '../config/configStore';
+import { isLocalOllamaAddress } from '../config/ollamaAddress';
 import { Message } from './App';
 import {
   config,
@@ -19,6 +20,7 @@ import {
   clearApiKey,
   getApiKey,
   keyOriginOf,
+  ollamaAddressForActive,
   storedKeyOrigins,
   saveSession,
   startNewSession,
@@ -159,10 +161,9 @@ export async function handleCommand(
       if (args[0] === 'pull') {
         const modelName = args[1];
         if (!modelName) { ctx.app.notify('Usage: /model pull <model-name>'); break; }
-        const ollamaUrl = (config.get('ollamaUrl') || 'http://localhost:11434').toLowerCase();
-        const isLocal = ollamaUrl.includes('localhost') || ollamaUrl.includes('127.0.0.1') || ollamaUrl.includes('[::1]');
-        if (!isLocal) {
-          ctx.app.notify(`Ollama is on a remote server (${config.get('ollamaUrl')}).\nSSH into that machine and run: ollama pull ${modelName}`);
+        const ollamaUrl = ollamaAddressForActive();
+        if (!isLocalOllamaAddress(ollamaUrl)) {
+          ctx.app.notify(`Ollama is on a remote server (${ollamaUrl}).\nSSH into that machine and run: ollama pull ${modelName}`);
           break;
         }
         ctx.app.notify(`Pulling ${modelName}... (this may take a while)`);
@@ -176,8 +177,7 @@ export async function handleCommand(
 
       // /model browse — curated catalog of recommended local coding models.
       if (args[0] === 'browse') {
-        const ollamaUrl = (config.get('ollamaUrl') || 'http://localhost:11434').toLowerCase();
-        const isLocal = ollamaUrl.includes('localhost') || ollamaUrl.includes('127.0.0.1') || ollamaUrl.includes('[::1]');
+        const isLocal = isLocalOllamaAddress(ollamaAddressForActive());
         const { OLLAMA_CODING_MODELS, catalogAgentHint } = await import('../utils/ollamaCatalog');
         const items = OLLAMA_CODING_MODELS.map(m => ({
           key: m.pull,
@@ -204,9 +204,7 @@ export async function handleCommand(
       if (args[0] === 'rm' || args[0] === 'remove' || args[0] === 'delete') {
         const modelName = args[1];
         if (!modelName) { ctx.app.notify('Usage: /model rm <model-name>'); break; }
-        const ollamaUrl = (config.get('ollamaUrl') || 'http://localhost:11434').toLowerCase();
-        const isLocal = ollamaUrl.includes('localhost') || ollamaUrl.includes('127.0.0.1') || ollamaUrl.includes('[::1]');
-        if (!isLocal) {
+        if (!isLocalOllamaAddress(ollamaAddressForActive())) {
           ctx.app.notify(`Ollama is on a remote server. SSH in and run: ollama rm ${modelName}`);
           break;
         }
@@ -297,8 +295,7 @@ export async function handleCommand(
         ctx.app.notify('Fetching models from Ollama...');
         const ollamaModels = await fetchOllamaModels();
         if (!ollamaModels || ollamaModels.length === 0) {
-          const ollamaUrl = config.get('ollamaUrl') || 'http://localhost:11434';
-          ctx.app.notify(`Could not reach Ollama at ${ollamaUrl}. Is it running?`);
+          ctx.app.notify(`Could not reach Ollama at ${ollamaAddressForActive()}. Is it running?`);
           break;
         }
         const modelItems = ollamaModels.map(m => ({

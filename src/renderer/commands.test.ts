@@ -1818,16 +1818,25 @@ describe('provider identity in the slash commands comes from the registry', () =
       expect(shown[0].args[0]).toBe('Select Model');
     });
 
-    it('a provider of kind ollama is the one that takes Ollama\'s flow, whatever its id is', async () => {
+    it('a provider of kind ollama is the one that takes Ollama\'s flow, whatever its id is, and it is asked at the address of ITS entry (step 3.5a N5), not at the setting ollamaUrl', async () => {
       const ollama = BUILT_IN_SOURCE.get('ollama')!;
-      setProviderSource(sourceWith([{ ...ollama, id: 'my-ollama' } as ProviderConfig]));
+      setProviderSource(sourceWith([{ ...ollama, id: 'my-ollama', protocols: ollama.protocols.map((p) => ({ ...p, baseUrl: 'http://my-ollama.example.test:11434/v1' })) } as ProviderConfig]));
       config.set('provider', 'my-ollama');
-      config.set('ollamaUrl', 'http://ollama.example.test:11434');
+      config.set('ollamaUrl', 'http://ollama.example.test:11434'); // the address of the BUILT-IN ollama: not this provider's
       const seen = modelRequests();
       const { ctx, notices } = pickers(projectDir);
       await handleCommand('model', [], ctx);
-      expect(seen.urls).toEqual(['http://ollama.example.test:11434/api/tags']);
+      expect(seen.urls).toEqual(['http://my-ollama.example.test:11434/api/tags']);
       expect(notices).toContain('Fetching models from Ollama...');
+    });
+
+    it('the built-in `ollama` is still asked at the setting ollamaUrl (the override is applied by resolveBaseUrl)', async () => {
+      config.set('provider', 'ollama');
+      config.set('ollamaUrl', 'http://ollama.example.test:11434/');
+      const seen = modelRequests();
+      const { ctx } = pickers(projectDir);
+      await handleCommand('model', [], ctx);
+      expect(seen.urls).toEqual(['http://ollama.example.test:11434/api/tags']);
     });
 
     it('ModelScope and custom stay on their ids: their own texts and addresses', async () => {

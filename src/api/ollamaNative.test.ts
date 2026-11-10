@@ -9,6 +9,8 @@ import {
   extractContextLength,
   extractOllamaToolCalls,
   streamOllamaNativeChat,
+  getOllamaContextLength,
+  _clearOllamaContextCache,
 } from './ollamaNative';
 
 describe('parseOllamaChatLine', () => {
@@ -200,5 +202,87 @@ describe('streamOllamaNativeChat — stopping', () => {
     })).rejects.toMatchObject({ name: 'AbortError' });
     await new Promise(r => setTimeout(r, 50));
     expect(requests).toBe(0);
+  });
+});
+
+describe('the native transport is signed by the provider\'s entry (review B-1 of step 3.5a)', () => {
+  // A local stand-in for Ollama that records the headers of every request and answers like /api/chat and /api/show do.
+  let server: http.Server | undefined;
+  let seen: Array<{ path: string; headers: http.IncomingHttpHeaders; body: string }> = [];
+  const start = async (contextLength = 4096): Promise<string> => {
+    seen = [];
+    server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        seen.push({ path: req.url ?? '', headers: req.headers, body });
+        if (req.url === '/api/show') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ model_info: { 'llama.context_length': contextLength } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+        res.end('{"message":{"content":"ok"},"done":true,"prompt_eval_count":1,"eval_count":1}\n');
+      });
+    });
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
+    return `http://127.0.0.1:${(server!.address() as AddressInfo).port}`;
+  };
+  afterEach(async () => {
+    server?.closeAllConnections();
+    await new Promise((r) => (server ? server.close(r) : r(undefined)));
+    server = undefined;
+    _clearOllamaContextCache();
+  });
+  const chatWith = (baseUrl: string, headers?: Record<string, string>) =>
+    streamOllamaNativeChat({ baseUrl, model: 'm', messages: [{ role: 'user', content: 'hi' }], timeoutMs: 5000, ...(headers ? { headers } : {}) });
+
+  it('the auth and the headers the entry signs with reach /api/chat; Content-Type and Content-Length stay the transport\'s own', async () => {
+    const baseUrl = await start();
+    await chatWith(baseUrl, { Authorization: 'Bearer sk-test-0001', 'X-Org': 'acme', 'Content-Type': 'text/plain', 'Content-Length': '1' });
+    const [request] = seen;
+    expect(request.path).toBe('/api/chat');
+    expect(request.headers.authorization).toBe('Bearer sk-test-0001');
+    expect(request.headers['x-org']).toBe('acme');
+    expect(request.headers['content-type']).toBe('application/json');
+    expect(request.headers['content-length']).toBe(String(Buffer.byteLength(request.body)));
+  });
+
+  it('without headers the request carries exactly what it always did: the built-in ollama has no auth and no headers of its own', async () => {
+    const baseUrl = await start();
+    await chatWith(baseUrl);
+    await chatWith(baseUrl, { 'Content-Type': 'application/json' }); // what requestHeaders gives for auth none and no headers
+    for (const request of seen) {
+      expect(Object.keys(request.headers).sort()).toEqual(['connection', 'content-length', 'content-type', 'host']);
+    }
+  });
+
+  it('/api/show gets the same headers (an authenticating proxy would answer 401, which would be cached as "unknown"), and the answer is cached per server AND model (review A-1)', async () => {
+    const first = await start(4096);
+    expect(await getOllamaContextLength('m', first, { Authorization: 'Bearer sk-test-0001', 'X-Org': 'acme' })).toBe(4096);
+    expect(seen[0].path).toBe('/api/show');
+    expect(seen[0].headers.authorization).toBe('Bearer sk-test-0001');
+    expect(seen[0].headers['x-org']).toBe('acme');
+    expect(seen[0].headers['content-type']).toBe('application/json');
+    // the same server and model: from the cache, no second request
+    expect(await getOllamaContextLength('m', `${first}/v1`)).toBe(4096);
+    expect(seen).toHaveLength(1);
+    // the same model name on another server: asked there, and it has its own window
+    await new Promise((r) => server!.close(r));
+    server = undefined;
+    const second = await start(8192);
+    expect(second).not.toBe(first);
+    expect(await getOllamaContextLength('m', second)).toBe(8192);
+    expect(seen).toHaveLength(1);
+    // another model on the first server's address is asked too (the cache key is the pair)
+    expect(await getOllamaContextLength('other', second)).toBe(8192);
+    expect(seen).toHaveLength(2);
+  });
+
+  it('a failed /api/show is remembered for that server and model only', async () => {
+    const dead = 'http://127.0.0.1:1';
+    expect(await getOllamaContextLength('m', dead)).toBeNull();
+    const alive = await start(2048);
+    expect(await getOllamaContextLength('m', alive)).toBe(2048);
   });
 });

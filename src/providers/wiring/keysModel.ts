@@ -63,6 +63,19 @@ export function approved(id: string, origin: string | null, variable: string): b
   return known(id) && origin !== null && origin === ORIGIN[id] && NAMES[id].includes(variable);
 }
 
+/**
+ * The first variable of the provider (in order of precedence) that is set, not empty and NOT approved at `origin` ('' when there is none, or no origin): the one the
+ * sentence "X is set but is not approved for Y" names (step 3.5a N4). Written from the spec, not from keyStore.ts `unapprovedVariable`.
+ */
+export function unapprovedName(id: string, origin: string | null, env: Record<string, string>): string {
+  if (!known(id) || origin === null) return '';
+  for (const name of NAMES[id]) {
+    const value = env[name];
+    if (value !== undefined && value !== '' && !approved(id, origin, name)) return name;
+  }
+  return '';
+}
+
 /** The key the ENVIRONMENT gives (id, origin): the first set, non-empty variable of the provider's names, when approved; '' otherwise. */
 export function envKey(id: string, origin: string | null, env: Record<string, string>): string {
   if (!known(id) || origin === null) return '';

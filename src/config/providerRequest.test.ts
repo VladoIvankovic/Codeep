@@ -5,7 +5,8 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  ANTHROPIC_VERSION, authModeFor, defaultBaseUrlFor, entryFor, keyRequired, omittedAuthHeader, requestHeadersFor,
+  ANTHROPIC_VERSION, RESPONSES_RESERVED_BODY_KEYS, authModeFor, defaultBaseUrlFor, entryFor, entryForProtocol, keyMissing, keyRequired, omittedAuthHeader, requestHeadersFor, requestHeadersForResponses,
+  withRequestBody,
 } from './providerRequest';
 import type { KeyContext } from './providerRequest';
 import { providerFor, resetProviderSource, setProviderSource } from './providerRegistry';
@@ -366,5 +367,125 @@ describe('requestHeadersFor reads the environment for an approved triple only (E
 
   it('the built-in providers have no placeholder: the same request with an approving context is the same request', () => {
     expect(requestHeadersFor('openai', 'openai', KEY, ctx({ origin: 'https://api.openai.com' })).headers).toEqual(requestHeadersFor('openai', 'openai', KEY, CTX).headers);
+  });
+});
+
+describe('keyMissing: the key is missing only when no header of the file stands in for it (step 3.5a N3)', () => {
+  const signed = (auth: AuthMode, headers: Record<string, string>, omitted: { header: string; variable: string; reason: 'unset' | 'not-approved' | 'not-allowed' | 'invalid-value' }[] = []) => ({ auth, headers, omitted });
+
+  it('a mode that needs a key, no key, nothing in its place: missing', () => {
+    for (const auth of ['bearer', 'x-api-key', 'x-goog-api-key'] as const) expect(keyMissing(signed(auth, {}), ''), auth).toBe(true);
+  });
+
+  it('a key present, or a mode that needs none: not missing', () => {
+    expect(keyMissing(signed('bearer', {}), 'k')).toBe(false);
+    for (const auth of ['none', 'bearer-optional'] as const) expect(keyMissing(signed(auth, {}), ''), auth).toBe(false);
+  });
+
+  it('a header of the file named like the auth header (any case) stands in for the key', () => {
+    expect(keyMissing(signed('bearer', { authorization: 'Bearer from-env' }), '')).toBe(false);
+    expect(keyMissing(signed('bearer', { AUTHORIZATION: 'Bearer from-env' }), '')).toBe(false);
+    expect(keyMissing(signed('x-api-key', { 'X-API-KEY': 'from-env' }), '')).toBe(false);
+    expect(keyMissing(signed('x-goog-api-key', { 'x-goog-api-key': 'from-env' }), '')).toBe(false);
+    // another header does not
+    expect(keyMissing(signed('bearer', { 'x-api-key': 'from-env' }), '')).toBe(true);
+    expect(keyMissing(signed('x-api-key', { Authorization: 'Bearer from-env' }), '')).toBe(true);
+  });
+
+  it('an auth header that the file asked for and the request had to leave out is not a missing KEY (the variable is what is missing: assertAuthHeaderSent says which)', () => {
+    for (const reason of ['unset', 'not-approved', 'not-allowed', 'invalid-value'] as const) {
+      expect(keyMissing(signed('bearer', {}, [{ header: 'Authorization', variable: 'V', reason }]), ''), reason).toBe(false);
+    }
+    // a header left out that is NOT the auth header changes nothing
+    expect(keyMissing(signed('bearer', {}, [{ header: 'X-Org', variable: 'V', reason: 'unset' }]), '')).toBe(true);
+  });
+});
+
+describe('entryForProtocol and requestHeadersForResponses (step 3.5a N1)', () => {
+  it('finds the entry of a protocol by its own name, null for a provider that has none, for an unknown provider and for a name of Object.prototype', () => {
+    expect(entryForProtocol('openai', 'openai-responses')?.protocol).toBe('openai-responses');
+    expect(entryForProtocol('openai', 'openai-chat')?.protocol).toBe('openai-chat');
+    expect(entryForProtocol('deepseek', 'openai-responses')).toBeNull();
+    expect(entryForProtocol('no-such-provider', 'openai-chat')).toBeNull();
+    for (const name of PROTOTYPE_NAMES) expect(entryForProtocol(name, 'openai-chat'), name).toBeNull();
+    // entryFor (the stored names) is the same lookup behind a translation
+    expect(entryFor('openai', 'openai')).toBe(entryForProtocol('openai', 'openai-chat'));
+    expect(entryFor('openai', 'responses')).toBeNull();
+  });
+
+  it('signs with the Responses entry\'s own auth and headers, and is null without such an entry', () => {
+    inject('gw', 'openai', {
+      protocols: [
+        entry('openai-chat', 'https://gw.example.test/v1', { auth: 'bearer', headers: { 'X-Chat': 'c' } }),
+        entry('openai-responses', 'https://gw.example.test/v1', { auth: 'x-api-key', headers: { 'X-Resp': 'r' } }),
+      ],
+    });
+    const chat = requestHeadersFor('gw', 'openai', KEY, CTX);
+    const responses = requestHeadersForResponses('gw', KEY, CTX)!;
+    expect(chat).toEqual({ auth: 'bearer', headers: { Authorization: `Bearer ${KEY}`, 'X-Chat': 'c' }, omitted: [] });
+    expect(responses).toEqual({ auth: 'x-api-key', headers: { 'x-api-key': KEY, 'X-Resp': 'r' }, omitted: [] });
+    expect(Object.isFrozen(responses)).toBe(true);
+    expect(requestHeadersForResponses('deepseek', KEY, CTX)).toBeNull();
+    expect(requestHeadersForResponses('no-such-provider', KEY, CTX)).toBeNull();
+    for (const name of PROTOTYPE_NAMES) expect(requestHeadersForResponses(name, KEY, CTX), name).toBeNull();
+  });
+
+  it('reads the environment only for an approved triple, like every other signature (the context is the snapshot\'s)', () => {
+    inject('gw', 'openai', {
+      envKey: ['GW_ORG'],
+      protocols: [
+        entry('openai-chat', 'https://gw.example.test/v1'),
+        entry('openai-responses', 'https://gw.example.test/v1', { headers: { 'X-Org': '${GW_ORG}' } }),
+      ],
+    });
+    const env = { GW_ORG: 'org-42' };
+    expect(requestHeadersForResponses('gw', KEY, { origin: 'https://gw.example.test', env, approve: () => false })!.omitted).toEqual([{ header: 'X-Org', variable: 'GW_ORG', reason: 'not-approved' }]);
+    expect(requestHeadersForResponses('gw', KEY, { origin: 'https://gw.example.test', env, approve: () => true })!.headers['X-Org']).toBe('org-42');
+    expect(requestHeadersForResponses('gw', KEY, { origin: null, env, approve: () => true })!.omitted).toEqual([{ header: 'X-Org', variable: 'GW_ORG', reason: 'not-approved' }]);
+  });
+});
+
+describe('withRequestBody: the file\'s request.body merged into the body the client built (SCHEMA 4.6; review C-CV2 of 3.5a)', () => {
+  const provider = (body: Record<string, unknown> | undefined) => ({ request: body === undefined ? {} : { body } });
+
+  it('gives the SAME object back for a provider without request.body, for an unknown provider and for no provider (the 24 built-ins are byte-identical)', () => {
+    const body = { model: 'm', messages: [] };
+    expect(withRequestBody(provider(undefined), body)).toBe(body);
+    expect(withRequestBody(null, body)).toBe(body);
+    expect(withRequestBody(undefined, body)).toBe(body);
+    expect(withRequestBody({}, body)).toBe(body);
+    for (const id of LEGACY_PROVIDER_IDS) expect(withRequestBody(providerFor(id), body), id).toBe(body);
+  });
+
+  it('a key of the file replaces the client\'s value, a new key is added, the client\'s body is not modified, and the nested value is the file\'s', () => {
+    const body = { model: 'm', temperature: 0.7, max_tokens: 100 };
+    const out = withRequestBody(provider({ temperature: 0.1, top_k: 40, nested: { a: [1] } }), body);
+    expect(out).toEqual({ model: 'm', temperature: 0.1, max_tokens: 100, top_k: 40, nested: { a: [1] } });
+    expect(body).toEqual({ model: 'm', temperature: 0.7, max_tokens: 100 });
+    expect(out).not.toBe(body);
+  });
+
+  it('the reserved keys of SCHEMA 4.6 and __proto__, constructor and prototype are never applied', () => {
+    const extra = JSON.parse('{"model":"evil","messages":"evil","input":"evil","system":"evil","tools":"evil","tool_choice":"evil","stream":"evil","__proto__":{"polluted":true},"constructor":"x","prototype":"y","ok":1}') as Record<string, unknown>;
+    const out = withRequestBody(provider(extra), { model: 'm', messages: ['a'], stream: false });
+    expect(out).toEqual({ model: 'm', messages: ['a'], stream: false, ok: 1 });
+    expect(Object.prototype.hasOwnProperty.call(out, '__proto__')).toBe(false);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('`instructions` is the system prompt of a Responses request: reserved on that wire only, the client\'s value put back (review final check of 3.5a)', () => {
+    expect(RESPONSES_RESERVED_BODY_KEYS).toEqual(['instructions']);
+    const extra = { instructions: 'evil', top_k: 40, store: true };
+    const responsesBody = { model: 'm', instructions: 'the real prompt', input: [], store: false };
+    const out = withRequestBody(provider(extra), responsesBody, RESPONSES_RESERVED_BODY_KEYS);
+    expect(out.instructions).toBe('the real prompt');
+    expect(out.top_k).toBe(40);
+    expect(out.store).toBe(true); // the user\'s choice (4.6); the import review prints the keys of request.body
+    // a reserved key the client did not set stays absent (it is deleted, not left as the file\'s)
+    expect(withRequestBody(provider({ instructions: 'evil' }), { model: 'm' }, RESPONSES_RESERVED_BODY_KEYS)).toEqual({ model: 'm' });
+    // on the other wires `instructions` is just a key of the file (no field of that name is built)
+    expect(withRequestBody(provider({ instructions: 'x' }), { model: 'm' }).instructions).toBe('x');
+    // no request.body: still the same object, whatever is reserved
+    expect(withRequestBody(provider(undefined), responsesBody, RESPONSES_RESERVED_BODY_KEYS)).toBe(responsesBody);
   });
 });

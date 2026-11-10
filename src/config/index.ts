@@ -4,7 +4,8 @@ import { join, dirname, relative, resolve, sep, isAbsolute } from 'path';
 import { randomUUID } from 'crypto';
 
 import { defaultBaseUrlFor } from './providerRequest';
-import { defaultStoredProtocol, providerFor, providerIds, providerInfo, replacementFor } from './providerRegistry';
+import { defaultStoredProtocol, providerFor, providerIds, providerInfo, providerKind, replacementFor } from './providerRegistry';
+import { ollamaRootOf } from './ollamaAddress';
 import { openAIWireSetting, type OpenAIWire } from './openaiWire';
 import { selectAgentWire } from './providerWire';
 import { logSession } from '../utils/logger';
@@ -15,6 +16,7 @@ import { configStoreKind, openConfigStore } from './configStore';
 import { createKeyStore } from './keyStore';
 import type { KeyConfig, KeyStore } from './keyStore';
 import { originOf } from './keyOrigin';
+import { missingKeySentence } from './keyApproval';
 import type { ApprovedTriple } from './keyApproval';
 
 interface Session {
@@ -677,6 +679,20 @@ export function isEnvApproved(providerId: string, origin: string | null, variabl
 export function unapprovedEnvVariable(providerId: string, origin: string | null): string | null {
   return keyStore().unapprovedVariable(providerId, origin);
 }
+/**
+ * Why there is no key for (provider, origin), as the one sentence of keyApproval.ts `missingKeySentence` (step 3.5a N4): a variable that is set and not approved, else a key
+ * stored for another origin, else "API key not configured". The ARGUMENTS name the request (the snapshot's provider and origin), never the active provider: a request
+ * that began on one provider must not read another one's state afterwards (api/requestTarget.ts). Never throws; a store that cannot be read gives the plain sentence.
+ */
+export function keyMissingMessage(providerId: string, origin: string | null): string {
+  let unapprovedVariable: string | null = null;
+  let otherOrigin: string | null = null;
+  if (origin !== null) {
+    try { unapprovedVariable = unapprovedEnvVariable(providerId, origin); } catch { /* the next case */ }
+    try { otherOrigin = storedKeyOrigins(providerId).find((o) => o !== origin) ?? null; } catch { /* the plain sentence */ }
+  }
+  return missingKeySentence({ providerId, origin, unapprovedVariable, otherOrigin });
+}
 export const listApprovedEnvKeys = (): ApprovedTriple[] => keyStore().approvals();
 export const approveEnvKey = (triple: ApprovedTriple): void => keyStore().approve(triple);
 export const revokeEnvKey = (triple: ApprovedTriple): void => keyStore().revoke(triple);
@@ -868,8 +884,34 @@ export async function fetchOpenRouterModels(apiKey?: string): Promise<{ id: stri
   }
 }
 
+/**
+ * The address of Ollama's own API (no `/v1`) for a provider of kind `ollama` (step 3.5a N5): the address of ITS entry, through `resolveBaseUrl`, so the built-in `ollama`
+ * still answers with the setting `ollamaUrl` (that override is applied there; 3.6 moves it into a file) and a provider the user defined answers with the address in its
+ * file. Null for a provider that has no OpenAI-compatible or Anthropic entry (unknown, retired, a name like `constructor`).
+ */
+export function ollamaAddressFor(providerId: string): string | null {
+  for (const protocol of ['openai', 'anthropic'] as const) {
+    const base = resolveBaseUrl(providerId, protocol);
+    if (base) return ollamaRootOf(base);
+  }
+  return null;
+}
+
+/**
+ * The address Ollama is asked at when no caller names one: the ACTIVE provider's own when it is of kind `ollama` (the health check, `/model`, `/model pull|browse|rm`),
+ * else the built-in `ollama` provider's (what the start-up detection of a local Ollama has always asked while another provider is active: measured and kept in step
+ * 3.5a), else the setting. In practice the chain ends at the second step: `resolveBaseUrl` answers for the id `ollama` (it applies the setting `ollamaUrl` there)
+ * whether or not the registry has such a provider, so the setting is only a defensive last word. Consequence (review C-CV6): a registry without a provider called
+ * `ollama` still gets the start-up offer "Ollama detected ... run /provider"; 3.5c should ask for a provider of kind `ollama` in the registry first.
+ */
+export function ollamaAddressForActive(): string {
+  const active = config.get('provider');
+  const own = providerKind(active) === 'ollama' ? ollamaAddressFor(active) : null;
+  return own ?? ollamaAddressFor('ollama') ?? (config.get('ollamaUrl') || 'http://localhost:11434').replace(/\/+$/, '');
+}
+
 export async function fetchOllamaModels(baseUrl?: string): Promise<{ id: string; name: string; description: string }[] | null> {
-  const url = (baseUrl || config.get('ollamaUrl') || 'http://localhost:11434').replace(/\/$/, '');
+  const url = (baseUrl || ollamaAddressForActive()).replace(/\/$/, '');
   try {
     const res = await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(5000) });
     if (!res.ok) return null;

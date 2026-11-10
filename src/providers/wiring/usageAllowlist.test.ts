@@ -24,8 +24,8 @@ const useCells = (costs: unknown[], extra: Cells = {}): Cells => ({
 });
 
 describe('the list', () => {
-  it('has the entries of step 3.3f in order, once each, each with a reason and the providers it must hit', () => {
-    expect(ALLOWANCES.map((a) => a.id)).toEqual(['6-native-system', '19-system-history', '19-leading-user', '3-nonfinite-cost']);
+  it('has the entries of step 3.3f and the identity name of step 3.5a in order, once each, each with a reason and the providers it must hit', () => {
+    expect(ALLOWANCES.map((a) => a.id)).toEqual(['N6-identity-name', '6-native-system', '19-system-history', '19-leading-user', '3-nonfinite-cost']);
     for (const a of ALLOWANCES) {
       expect(a.reason.length, a.id).toBeGreaterThan(60);
       expect(a.mustHitProviders.length, a.id).toBeGreaterThan(0);

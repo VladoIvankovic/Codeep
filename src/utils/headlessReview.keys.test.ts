@@ -75,8 +75,23 @@ describe('review --fix', () => {
     await runFixPlan(plan, context);
     const text = stderr.join('');
     expect(text.match(/is set but is not approved/g)).toHaveLength(1);
-    expect(text).toContain('codeep review --fix: Environment variable OPENAI_API_KEY is set but is not approved for http://proxy.example.test.');
-    expect(text).toContain('codeep keys approve openai http://proxy.example.test OPENAI_API_KEY');
+    expect(text).toContain('codeep review --fix: OPENAI_API_KEY is set but is not approved for http://proxy.example.test. Approve it with `codeep keys approve openai http://proxy.example.test OPENAI_API_KEY`, or run /login to store a key for this address.');
+    expect(text).not.toContain(SECRET);
+  });
+
+  it('with no key at all it says why on stderr with the one sentence of the run error (J-4): the plain sentence, or the unapproved variable, once', async () => {
+    h.configured = false;
+    config.set('provider', 'deepseek');
+    await runFixPlan(plan, context);
+    expect(stderr.join('')).toBe('codeep review --fix: API key not configured.\n');
+    stderr.length = 0;
+    config.set('provider', 'openai');
+    config.set('protocol', 'openai');
+    process.env.OPENAI_API_KEY = SECRET;
+    process.env.OPENAI_BASE_URL = 'http://proxy.example.test/v1';
+    await runFixPlan(plan, context);
+    const text = stderr.join('');
+    expect(text).toBe('codeep review --fix: OPENAI_API_KEY is set but is not approved for http://proxy.example.test. Approve it with `codeep keys approve openai http://proxy.example.test OPENAI_API_KEY`, or run /login to store a key for this address.\n');
     expect(text).not.toContain(SECRET);
   });
 
@@ -103,7 +118,25 @@ describe('review --ai', () => {
     }
     expect(vi.mocked(isConfigured).mock.calls).toContainEqual(['openai', 'http://proxy.example.test']);
     const text = stderr.join('');
-    expect(text).toContain('codeep review --ai: Environment variable OPENAI_API_KEY is set but is not approved for http://proxy.example.test.');
+    expect(text).toContain('codeep review --ai: OPENAI_API_KEY is set but is not approved for http://proxy.example.test. Approve it with `codeep keys approve openai http://proxy.example.test OPENAI_API_KEY`, or run /login to store a key for this address.');
+    expect(text).not.toContain(SECRET);
+  });
+
+  it('with no key it says why on stderr with the sentence of the run error and skips the AI pass', async () => {
+    h.configured = false;
+    config.set('provider', 'openai');
+    config.set('protocol', 'openai');
+    process.env.OPENAI_API_KEY = SECRET;
+    process.env.OPENAI_BASE_URL = 'http://proxy.example.test/v1';
+    const dir = (await import('node:fs')).mkdtempSync((await import('node:path')).join((await import('node:os')).tmpdir(), 'codeep-hr-keys-'));
+    try {
+      await runHeadlessReview(['--ai', '--path', dir]).catch(() => 0);
+    } finally {
+      (await import('node:fs')).rmSync(dir, { recursive: true, force: true });
+    }
+    const text = stderr.join('');
+    expect(text.match(/is set but is not approved/g)).toHaveLength(1);
+    expect(text).toContain('codeep review --ai: OPENAI_API_KEY is set but is not approved for http://proxy.example.test. Approve it with `codeep keys approve openai http://proxy.example.test OPENAI_API_KEY`, or run /login to store a key for this address. Skipping the AI pass (deterministic results below).');
     expect(text).not.toContain(SECRET);
   });
 });

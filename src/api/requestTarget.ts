@@ -16,7 +16,11 @@
  * request builder below it. After that nothing in an attempt reads the active
  * provider, the key store or the URL settings again: the URL, the header and
  * the key of one request all come from the same snapshot, and the key of
- * provider A cannot be in a request to provider B.
+ * provider A cannot be in a request to provider B. (The one thing read later is the
+ * SENTENCE of a refusal: `keyNotConfigured` asks `keyMissingMessage` for the snapshot's
+ * own provider and origin, which looks at the environment, the approvals and the key
+ * store to say WHY there is no key. It decides nothing; the refusal itself was already
+ * made from the snapshot.)
  *
  * SHAPE (step 3.3e). One provider, one stored protocol of two (`openai`, `anthropic`: the names 3.x keeps in its settings; the
  * entry of the provider's file for it is found through the registry, src/config/providerRequest.ts), one address, one key, and now
@@ -28,32 +32,48 @@
  *
  * KIND (step 3.3f). What the CLI does differently per kind of provider (OpenRouter's body fields and cost, Ollama's transport, Google's token rule) is read from the
  * registry by the id in the snapshot (`providerKind`, src/config/providerRegistry.ts), NOT carried in it: the source of the providers does not change while a process
- * runs (3.3). LIMIT FOR STEP 3.5: when provider files can be loaded again in the middle of a run, the snapshot has to carry the `kind` of the provider it was taken for,
- * like its address and key, or a reload between two attempts of one request could change what an attempt does.
+ * runs (3.3). It stays so in 3.5b, by ONE rule instead of a snapshot that carries `kind`, `quirks`, the limits and the rest: the file as the source of the providers is
+ * replaced only when no run is going (step 3.5b), so nothing a request reads from the registry can change between two of its attempts.
  *
  * KEYS (step 3.4, SCHEMA 16). The snapshot carries the ORIGIN of its address (`originOf(baseUrl)`, config/keyOrigin.ts) and the key of (provider id, THAT origin) and of no
  * other origin: a stored key is sent only to the origin it was stored for (P2), so a provider whose address was overridden (OPENAI_BASE_URL for `openai`, `customBaseUrl` of
- * the custom endpoint, `ollamaUrl`) does not carry the key it had for its own address to the new one; a different origin needs the key asked for again (L12 words that:
- * "A key is stored for <id> at <other origin>, not for <origin>. Run /login ..."; an ApiError 401 like "API key not configured", or runAgent would retry it). An address with
+ * the custom endpoint, `ollamaUrl`) does not carry the key it had for its own address to the new one; a different origin needs the key asked for again. An address with
  * no origin (not http or https) has no key. An environment variable (an `envKey`, a `${NAME}` placeholder) is read for an APPROVED triple only (SCHEMA 16.3): `requestHeadersFor`
- * is given the origin, `process.env` and an approver (`isEnvApproved`), which closes E9 of 3.3e; the built-in providers have no `${NAME}` header, so no request of theirs changed.
+ * is given the origin, `process.env` and an approver (`isEnvApproved`), which closed E9 of 3.3e.
  *
- * STILL TO COME (step 3.5), neither reachable with the 24 built-ins:
- *   - The Responses entry of a provider has its own `auth` and `headers` in a file; the snapshot carries those of the entry of the STORED protocol (`openai-chat`), which is
- *     right for all 24 built-ins because their Responses entry has the same ones (E10). Step 3.5 must carry the headers of the entry in USE (`selection.entry`) before it lets
- *     a file make them differ.
- *   - `requestHeaders` puts `Content-Type` first and spreads the snapshot's headers after it, and the header builder forbids `host`, `content-length`, `transfer-encoding` and
- *     `connection` but not `content-type`: a file with `"content-type"` would send two keys that differ only in case (fetch folds them into "application/json, text/plain").
- *     Drop the default when the snapshot has one, or forbid the name.
- *   - `assertAuthHeaderSent` answers with the sentence about a character in the key whatever the reason the auth header was left out; a `${VAR}` that is not approved or not set is
- *     a different cause (`not-approved`, `unset`) and needs its own sentence.
- *   - The question "use the key of <other origin>?" and moving a key to a new origin (SCHEMA 16.1) are the user's, in the /provider flow (3.5); until then a key does not move.
+ * ANY VALID FILE (step 3.5a). The path of a request is the same for a provider a user wrote as for the 24 built-in ones (the clone proof, providers/wiring/clone.ts: 5,250 pairs
+ * of a provider and its copy under another id make the same requests). What 3.5a added to this file:
+ *   - N1  a request is signed by the entry that SENDS it. The snapshot also holds what the provider's `openai-responses` entry would send (`responses`: its own `auth` and
+ *         `headers`, taken with the same key, origin, environment and approver), and `targetForEntry(target, selection.entry)` gives agentChat the target to sign a Responses
+ *         turn with. The URL, the key, the origin and the body are not touched: a Responses entry is an upgrade only where it names the same ADDRESS as the chat entry
+ *         (providerWire.ts `chooseEntry`, review C-1), so the address the turn goes to is the entry's own and still the snapshot's.
+ *   - N3  `assertAuthHeaderSent` answers per cause (a key that cannot be sent: 400; a `${VAR}` header that replaces the auth header and whose variable is not approved or not
+ *         set: 401 naming the variable, the address and what to do), and "key missing" is judged by `keyMissing` (config/providerRequest.ts): a header of the file that stands in for
+ *         the key counts. A header that is NOT the auth header and had to be left out does not stop the request; `warnOmittedOnce` logs it once per process.
+ *   - N4  ONE sentence for "no key for this (provider, origin)": `keyNotConfigured` asks `keyMissingMessage` (config/index.ts) with the snapshot's own provider and origin:
+ *         a variable that is set and not approved, else a key stored for another origin, else "API key not configured" (config/keyApproval.ts `missingKeySentence`).
+ *   - `Content-Type`: the file may not set it (the list of forbidden header names has `content-type` since 3.5a), so `requestHeaders` puts the one `Content-Type` and the snapshot's
+ *         headers never hold a second.
+ *   - After the independent review: the opt-in native Ollama transport is signed by the entry too (it was given neither the auth nor the headers; `/api/show` as well); the stored protocol
+ *         a provider does not offer is an ApiError 400, not a bare Error that runAgent retried; the file's `request.body` is merged into every body the client builds, last, where each builder
+ *         finishes its body (`withRequestBody`, config/providerRequest.ts; SCHEMA 4.6; not on the native Ollama transport, whose body is Ollama's own shape); the command a sentence tells the
+ *         user to paste prints a placeholder instead of an address that is not plain (`approveCommand`); a model id from a file goes into the prompts on one line.
+ *
+ * STILL TO COME. Step 3.5b: the file `providers.json` as the source and its writer (the source is replaced only when no run is going), `codeep provider ...`, the key that moves
+ * with an address; a provider that has ONLY a Responses entry (the CLI cannot store or select it; 3.5b shows it as disabled with a sentence); the stored (provider, protocol) pair
+ * checked again whenever the source is replaced, and by `applyProfile` and the fallback of `getCurrentProvider` (a pair the provider does not offer is refused cleanly now, not repaired);
+ * `provider add|import` refuse or warn about the ids `ollama`, `custom` and `openai` until 3.6 moves their address overrides into files. 3.5c: `/provider`, `/model` from
+ * `models.endpoint`. 3.5d: the wizard and the question "use the key of <other origin>?" / "move the key to the new address?" (SCHEMA 16.1): until then a key does not move.
  */
 
-import { getApiKey, isEnvApproved, storedKeyOrigins } from '../config/index';
+import { getApiKey, isEnvApproved, keyMissingMessage } from '../config/index';
 import { originOf } from '../config/keyOrigin';
-import { keyRequired, omittedAuthHeader, requestHeadersFor } from '../config/providerRequest';
-import type { AuthMode, OmittedHeader } from '../providers/index';
+import { approveCommand, shownName } from '../config/keyApproval';
+import { ollamaRootOf } from '../config/ollamaAddress';
+import { keyMissing, omittedAuthHeader, requestHeadersFor, requestHeadersForResponses } from '../config/providerRequest';
+import type { SignedRequest } from '../config/providerRequest';
+import type { AuthMode, OmittedHeader, ProtocolEntry } from '../providers/index';
+import { logger } from '../utils/logger';
 import { ApiError } from './apiError';
 
 export interface RequestTarget {
@@ -82,6 +102,13 @@ export interface RequestTarget {
   readonly headers: Readonly<Record<string, string>>;
   /** Headers the entry asks for that this request does not carry (an unsendable key: `invalid-value`). Never a value. */
   readonly omitted: readonly OmittedHeader[];
+  /**
+   * The same request signed by the provider's `openai-responses` entry (`auth`, `headers`, `omitted`), or null when there is none or the stored protocol is not
+   * `openai` (step 3.5a N1). Taken at the same moment, with the same key, origin, environment and approver as everything above, so a request that goes over the
+   * Responses API (`targetForEntry`) is signed by the entry that sends it and reads no environment variable and no approval after the snapshot. Optional only so
+   * that a test can build a target by hand; a snapshot always sets it.
+   */
+  readonly responses?: SignedRequest | null;
 }
 
 /**
@@ -99,24 +126,42 @@ export function snapshotRequestTarget(
 ): RequestTarget {
   const origin = originOf(baseUrl);
   const apiKey = getApiKey(providerId, origin);
-  const signed = requestHeadersFor(providerId, protocol, apiKey, {
+  const context = {
     origin,
     env: process.env,
-    approve: (variable) => isEnvApproved(providerId, origin, variable),
-  });
-  return Object.freeze({ providerId, protocol, baseUrl, origin, auth: signed.auth, apiKey, headers: signed.headers, omitted: signed.omitted });
+    approve: (variable: string) => isEnvApproved(providerId, origin, variable),
+  };
+  const signed = requestHeadersFor(providerId, protocol, apiKey, context);
+  // N1: the Responses entry signs its own requests. Only the OpenAI protocol can be upgraded to it (providerWire.ts chooseEntry).
+  const responses = protocol === 'openai' ? requestHeadersForResponses(providerId, apiKey, context) : null;
+  return Object.freeze({ providerId, protocol, baseUrl, origin, auth: signed.auth, apiKey, headers: signed.headers, omitted: signed.omitted, responses });
+}
+
+/**
+ * The target to sign a request with, given the entry that SENDS it (step 3.5a N1, E10): `entry` is `selection.entry` of providerWire.ts, the entry the turn
+ * goes over after the Responses upgrade. For a Responses entry the `auth`, `headers` and `omitted` are those of that entry (the snapshot's `responses`); for
+ * every other entry, and for no entry, the target is returned as it is (the snapshot was taken for the entry of the stored protocol). The address, the key and
+ * the origin never change: they are the snapshot's.
+ */
+export function targetForEntry(target: RequestTarget, entry: Pick<ProtocolEntry, 'protocol'> | null): RequestTarget {
+  if (entry === null || entry.protocol !== 'openai-responses' || target.responses === undefined || target.responses === null) return target;
+  return Object.freeze({ ...target, auth: target.responses.auth, headers: target.responses.headers, omitted: target.responses.omitted });
 }
 
 /**
  * The headers of a request to `target`, with `Content-Type` (E1, E7): the one place the six request builders get theirs from. It refuses,
  * before anything leaves, a request that would go without the auth header its entry asks for:
- *   - the entry needs a key and there is none (`API key not configured`, the sentence chat() has always used, as an ApiError 401: see `keyNotConfigured`);
- *   - the key cannot be sent (the header builder left it out: a control character, DEL, a character above U+00FF): an ApiError 400 that
- *     names no part of the key. chat() and the key check refuse the keys `describeUnsendableKey` knows first, with their own sentence.
+ *   - the entry needs a key and there is none, and no header of the file stands in for it (`API key not configured`, or the sentence that says why: see
+ *     `keyNotConfigured`; an ApiError 401);
+ *   - the auth header was left out for a reason (`assertAuthHeaderSent`): a key that cannot be sent (400), or a `${NAME}` header that replaces the auth header
+ *     and whose variable is not approved or not set (401 naming the variable, the address and what to do).
+ * The refusals come first, before any timer or abort listener of the caller exists (3.3e A-2). A header of the file other than the auth header that had to be
+ * left out does not stop the request; it is logged once (`warnOmittedOnce`).
  */
 export function requestHeaders(target: RequestTarget): Record<string, string> {
-  if (keyRequired(target.auth) && target.apiKey === '') throw keyNotConfigured(target);
-  assertAuthHeaderSent(target);
+  if (keyMissing(target, target.apiKey)) throw keyNotConfigured(target);
+  assertAuthHeaderSent(target, target);
+  warnOmittedOnce(target.providerId, target.origin, target.auth, target.omitted);
   return { 'Content-Type': 'application/json', ...target.headers };
 }
 
@@ -127,23 +172,90 @@ export function requestHeaders(target: RequestTarget): Record<string, string> {
  * wrong "safety limit" text (3.3e review A-1). One function, so chat() (which checks first) and the header builder say it the same way.
  */
 export function keyNotConfigured(target?: Pick<RequestTarget, 'providerId' | 'origin'>): ApiError {
-  // L12: a key stored for ANOTHER origin of this provider (an overridden address, usually) is a different message from "no key at all". Both are
-  // ApiError 401 (a bare Error would be retried by runAgent). The names of the origins are in the message, never a key.
-  if (target !== undefined && target.origin !== null) {
-    try {
-      const other = storedKeyOrigins(target.providerId).find((origin) => origin !== target.origin);
-      if (other !== undefined) {
-        return new ApiError(`A key is stored for ${target.providerId} at ${other}, not for ${target.origin}. Run /login to store one for this address.`, 401);
-      }
-    } catch { /* the plain sentence below */ }
+  // N4 (the order is in keyApproval.ts `missingKeySentence`): a variable that is set but not approved for this address, else a key stored for ANOTHER origin of this
+  // provider, else "API key not configured". The request's own provider and origin, never the active provider (nothing reads it after the snapshot). Every one is an
+  // ApiError 401, or runAgent would retry it; the sentence names variables, addresses and commands, never a key or a value.
+  if (target === undefined) return new ApiError('API key not configured', 401);
+  try {
+    return new ApiError(keyMissingMessage(target.providerId, target.origin), 401);
+  } catch {
+    return new ApiError('API key not configured', 401); // a store that cannot be asked gives the plain sentence, still an ApiError 401
   }
-  return new ApiError('API key not configured', 401);
 }
 
-/** Refuses (ApiError 400, no part of the key in the text) a request whose entry asks for an auth header that the header builder had to leave out. */
-export function assertAuthHeaderSent(signed: Pick<RequestTarget, 'auth' | 'omitted'>): void {
-  if (omittedAuthHeader(signed) !== undefined) {
-    throw new ApiError('This API key cannot be used: it holds a character that cannot be sent in an HTTP header. Re-copy it and run /login to set it again.', 400);
+/**
+ * Refuses a request whose entry asks for an auth header that the header builder had to leave out, with a sentence for each cause (step 3.5a N3). Never a value, and
+ * no part of a key. `who` names the provider and the origin the request goes to (a sentence needs both to say what to approve); a caller without them gets the
+ * same refusal in plain words.
+ *   - `invalid-value`: the key (or the variable's value) holds a character that cannot be sent in an HTTP header: ApiError 400, the sentence 3.3e wrote.
+ *   - `not-approved`: the file says the credential comes from `${VAR}` and the user has not approved VAR for this address: ApiError 401 that names VAR, the address and
+ *     the command that approves it. 401 because the user, not the program, can mend it, and `runAgent` stops at once on a 4xx ApiError.
+ *   - `unset`: the same, and VAR is not set (or is empty) in the environment: ApiError 401 that says to set it.
+ *   - `not-allowed`: the header uses a variable the provider's `envKey` does not list. The loader refuses such a file, so this is a request nobody should be able to
+ *     make: ApiError 400.
+ * The stored key is NEVER used instead of a header the file said comes from the environment (SCHEMA 3, `auth`).
+ */
+export function assertAuthHeaderSent(signed: Pick<RequestTarget, 'auth' | 'omitted'>, who?: Pick<RequestTarget, 'providerId' | 'origin'>): void {
+  const left = omittedAuthHeader(signed);
+  if (left === undefined) return;
+  // Names are cut where they are SHOWN (the loader checks the shape of a header or variable name, not its length); a name inside a COMMAND is never cut, or the
+  // command could not work (review C-CV5). Never a value.
+  const variable = shownName(left.variable);
+  const header = shownName(left.header);
+  const provider = who?.providerId ?? 'this provider';
+  switch (left.reason) {
+    case 'not-approved': {
+      const how = who !== undefined && who.origin !== null
+        ? `Approve it with \`${approveCommand(who.providerId, who.origin, left.variable)}\`.`
+        : 'This provider has no http or https address to approve it for.';
+      const where = who?.origin ? ` for ${who.origin}` : '';
+      throw new ApiError(`The ${header} header of ${provider} is read from ${variable}, which is not approved${where}. ${how}`, 401);
+    }
+    case 'unset':
+      throw new ApiError(`The ${header} header of ${provider} is read from ${variable}, which is not set (or is empty) in the environment${who?.origin ? ` (address ${who.origin})` : ''}. Set ${variable} and run again.`, 401);
+    case 'not-allowed':
+      throw new ApiError(`The ${header} header of ${provider} uses an environment variable that the provider does not list in its envKey, so it cannot be sent.`, 400);
+    case 'invalid-value':
+      // the value of a VARIABLE that fills the header holds the character: /login cannot help, the variable can (review D-1); a stored KEY keeps the 3.3e sentence
+      if (left.variable !== '') {
+        throw new ApiError(`The ${header} header of ${provider} is read from ${variable}, whose value holds a character that cannot be sent in an HTTP header. Fix ${variable} and run again.`, 400);
+      }
+      throw new ApiError('This API key cannot be used: it holds a character that cannot be sent in an HTTP header. Re-copy it and run /login to set it again.', 400);
+  }
+}
+
+// ---------------------------------------------------------------- headers left out that are not the auth header
+
+const REASONS: Readonly<Record<OmittedHeader['reason'], (variable: string, who: string) => string>> = {
+  unset: (variable) => `${variable} is not set in the environment (or is empty)`,
+  'not-approved': (variable, who) => `${variable} is not approved for this address${who}`,
+  'not-allowed': () => 'it uses a variable the provider does not list in its envKey',
+  'invalid-value': () => 'its value holds a character that cannot be sent in an HTTP header',
+};
+
+const warned = new Set<string>();
+
+/** For tests: forget which omissions have been logged (the memory is per process). */
+export function resetOmittedWarnings(): void {
+  warned.clear();
+}
+
+/**
+ * One `logger.warn` per process per (provider, header, reason) for a header of the file that had to be left out of a request and is not the auth header (the auth
+ * header stops the request instead: `assertAuthHeaderSent`). The line names the provider, the header and the variable, never a value (SCHEMA 4.5: "a one-time
+ * warning names the header and the variable"). The request goes out without the header.
+ */
+export function warnOmittedOnce(providerId: string, origin: string | null, auth: AuthMode, omitted: readonly OmittedHeader[]): void {
+  const authLeft = omittedAuthHeader({ auth, omitted });
+  for (const left of omitted) {
+    if (left === authLeft) continue;
+    const header = shownName(left.header);
+    const key = JSON.stringify([providerId, header.toLowerCase(), left.reason]);
+    if (warned.has(key)) continue;
+    warned.add(key);
+    const variable = left.variable === '' ? '' : shownName(left.variable);
+    const hint = left.reason === 'not-approved' && origin !== null ? ` (approve it with \`${approveCommand(providerId, origin, left.variable)}\`)` : '';
+    logger.warn(`The ${header} header of ${providerId} was left out of the request: ${REASONS[left.reason](variable, origin ? ` ${origin}` : '')}${hint}.`);
   }
 }
 
@@ -154,5 +266,5 @@ export function assertAuthHeaderSent(signed: Pick<RequestTarget, 'auth' | 'omitt
  * `ollamaUrl` setting.
  */
 export function ollamaNativeBase(target: Pick<RequestTarget, 'baseUrl'>): string {
-  return target.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '');
+  return ollamaRootOf(target.baseUrl);
 }

@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ALLOWANCES, causeOfCase, causeOfValue, classify, expectedCells, familyOf, setKeychain } from './keysAllowlist';
+import { ALLOWANCES, causeOfCase, causeOfValue, classify, expectedCells, familyOf, noKeyText, setKeychain } from './keysAllowlist';
 import { canonicalJson, differences, specOf } from './keys';
 import type { CellDifference, Cells } from './keys';
 
@@ -105,6 +105,50 @@ describe('the exact prediction is accepted, by one entry per difference, and not
     expect(ids.filter((id, i) => familyOf(diffs[i].field) === 'key' && id !== null)).toEqual([]);
     // and the cause reader does not turn an unrelated provider's case into an entry of its own
     expect(causeOfCase({ spec: specOf(key), oldCells: oldOf(UP, key), newCells: round(live) })).not.toBe('10-env-first');
+  });
+});
+
+describe('the refusal of a request with no key says which variable is set and not approved (step 3.5a N4)', () => {
+  // written out, NOT computed: the corpus keeps the first 160 characters of the message after `throw: `
+  const SENTENCE = 'throw: OPENAI_API_KEY is set but is not approved for http://proxy.example.test. Approve it with `codeep keys approve openai http://proxy.example.test OPENAI_API_KEY`, ';
+  const KEY = K('req', 'openai', 'none', 'own', 'oai', 'chat|openai');
+  const withEnded = (text: string): Cells => ({ ...predicted(UP, KEY), ended: text });
+
+  it('the model predicts the sentence for exactly this case: openai, OPENAI_API_KEY set, no stored key, the address overridden to a proxy', () => {
+    expect(predicted(UP, KEY).ended).toBe(SENTENCE);
+    expect(noKeyText('openai', 'http://proxy.example.test', { OPENAI_API_KEY: 'x' })).toBe(SENTENCE);
+  });
+
+  it('accepts the live case that has this sentence, and the old text of 3.14.0 is no longer accepted for it', () => {
+    const { ids } = verdicts(UP, KEY, withEnded(SENTENCE));
+    expect(ids.length).toBeGreaterThan(0);
+    expect(ids.every((id) => id !== null)).toBe(true);
+    expect(verdicts(UP, KEY, withEnded('throw: API key not configured')).ids.some((id) => id === null)).toBe(true);
+  });
+
+  it('refuses the same sentence for another variable, another address, another provider, another command, or cut shorter', () => {
+    const wrong = [
+      SENTENCE.replace(/OPENAI_API_KEY/g, 'ANTHROPIC_API_KEY'),
+      SENTENCE.replace(/proxy\.example\.test/g, 'other.example.test'),
+      SENTENCE.replace(/openai/g, 'deepseek'),
+      SENTENCE.replace('codeep keys approve', 'codeep keys revoke'),
+      SENTENCE.replace('is set but is not approved', 'is not set'),
+      SENTENCE.slice(0, 120),
+      `${SENTENCE}x`,
+      'throw: A key is stored for openai at https://api.openai.com, not for http://proxy.example.test. Run /login to store one for this address.',
+    ];
+    for (const text of wrong) expect(verdicts(UP, KEY, withEnded(text)).ids.some((id) => id === null), text.slice(0, 70)).toBe(true);
+  });
+
+  it('a case with no variable set keeps the plain sentence, and the new sentence is refused there', () => {
+    // (such a case does not differ from the recording at all, so the model is asked directly)
+    expect(noKeyText('openai', 'http://proxy.example.test', {})).toBe('throw: API key not configured');
+    // a variable of ANOTHER provider (foreign) names nothing for openai at its own address: the key is found there, no refusal at all
+    expect(noKeyText('openai', 'http://proxy.example.test', { ANTHROPIC_API_KEY: 'x' })).toBe('throw: API key not configured');
+    expect(noKeyText('openai', 'http://proxy.example.test', { OPENAI_API_KEY: '' })).toBe('throw: API key not configured');
+    expect(noKeyText('openai', null, { OPENAI_API_KEY: 'x' })).toBe('throw: API key not configured');
+    // the approved case is not an "unapproved" one: openai at its own address
+    expect(noKeyText('openai', 'https://api.openai.com', { OPENAI_API_KEY: 'x' })).toBe('throw: API key not configured');
   });
 });
 

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { resetProviderSource, setProviderSource } from './providerRegistry';
 import type { ProviderSource } from './providerRegistry';
-import { autoApproved, describeTriple, isApproved, isListed, isTriple, normalizeTriples, withTriple, withoutTriple } from './keyApproval';
+import { approveCommand, autoApproved, describeTriple, isApproved, isListed, isTriple, missingKeySentence, normalizeTriples, withTriple, withoutTriple } from './keyApproval';
 import type { ApprovedTriple } from './keyApproval';
 
 const T = (id: string, origin: string, variable: string): ApprovedTriple => ({ id, origin, variable });
@@ -124,5 +124,64 @@ describe('the persistent list (decision L5b)', () => {
   });
   it('describeTriple names the three fields and nothing else', () => {
     expect(describeTriple(T('openai', 'http://p.test', 'OPENAI_API_KEY'))).toBe('openai http://p.test OPENAI_API_KEY');
+  });
+});
+
+describe('approveCommand: the words the program prints (moved here from the keys command in step 3.5a)', () => {
+  it('names the provider, the address and the variable, in that order, and nothing else', () => {
+    expect(approveCommand('openai', 'http://proxy.example.test', 'OPENAI_API_KEY')).toBe('codeep keys approve openai http://proxy.example.test OPENAI_API_KEY');
+  });
+
+  it('prints an origin that is not plain as the quoted placeholder "<address>", never as it stands (review C-CV1 of 3.5a: a host can hold ; $ ( ) { } , & and quotes)', () => {
+    for (const origin of ['https://a.example;{touch,x};y.example', 'https://a.example$(id)', 'https://a`id`.example', "https://a'b.example", 'https://a&b.example']) {
+      expect(approveCommand('gw', origin, 'GW_TOKEN'), origin).toBe('codeep keys approve gw "<address>" GW_TOKEN');
+      expect(approveCommand('gw', origin, 'GW_TOKEN'), origin).not.toContain(origin);
+    }
+    // a plain origin, with a port, an IPv6 literal, punycode or an underscore, is printed as it is (every address of the 24 built-in providers)
+    for (const origin of ['https://api.z.ai', 'http://localhost:11434', 'http://[::1]:8080', 'https://xn--pi-uka.example', 'http://my_service:8000']) {
+      expect(approveCommand('gw', origin, 'GW_TOKEN'), origin).toBe(`codeep keys approve gw ${origin} GW_TOKEN`);
+    }
+  });
+
+  it('missingKeySentence (N4 sentence 1) inherits it, and shows a long variable name cut while the command keeps the whole name', () => {
+    const hostile = missingKeySentence({ providerId: 'gw', origin: 'https://a.example;{touch,x};y.example', unapprovedVariable: 'GW_TOKEN', otherOrigin: null });
+    expect(hostile).toBe('GW_TOKEN is set but is not approved for https://a.example;{touch,x};y.example. Approve it with `codeep keys approve gw "<address>" GW_TOKEN`, or run /login to store a key for this address.');
+    const long = `V_${'A'.repeat(100)}`;
+    const sentence = missingKeySentence({ providerId: 'gw', origin: 'https://gw.example.test', unapprovedVariable: long, otherOrigin: null });
+    expect(sentence).toBe(`${long.slice(0, 61)}... is set but is not approved for https://gw.example.test. Approve it with \`codeep keys approve gw https://gw.example.test ${long}\`, or run /login to store a key for this address.`);
+  });
+});
+
+describe('missingKeySentence: the one sentence for "no key for this (provider, address)" (step 3.5a N4)', () => {
+  const ORIGIN = 'http://proxy.example.test';
+  const OTHER = 'https://api.openai.com';
+  const base = { providerId: 'openai', origin: ORIGIN, unapprovedVariable: null, otherOrigin: null };
+  const VARIABLE_SENTENCE = `OPENAI_API_KEY is set but is not approved for ${ORIGIN}. Approve it with \`codeep keys approve openai ${ORIGIN} OPENAI_API_KEY\`, or run /login to store a key for this address.`;
+  const ORIGIN_SENTENCE = `A key is stored for openai at ${OTHER}, not for ${ORIGIN}. Run /login to store one for this address.`;
+
+  it('1. a variable that is set and not approved: names it, the address and the command', () => {
+    expect(missingKeySentence({ ...base, unapprovedVariable: 'OPENAI_API_KEY' })).toBe(VARIABLE_SENTENCE);
+  });
+
+  it('2. a key stored for another origin: says which', () => {
+    expect(missingKeySentence({ ...base, otherOrigin: OTHER })).toBe(ORIGIN_SENTENCE);
+  });
+
+  it('3. nothing: the sentence 3.x has always used', () => {
+    expect(missingKeySentence(base)).toBe('API key not configured');
+  });
+
+  it('the ORDER: the variable first when both hold (the user\'s explicit intent), then the other origin, then the plain sentence', () => {
+    expect(missingKeySentence({ ...base, unapprovedVariable: 'OPENAI_API_KEY', otherOrigin: OTHER })).toBe(VARIABLE_SENTENCE);
+    expect(missingKeySentence({ ...base, otherOrigin: OTHER })).toBe(ORIGIN_SENTENCE);
+  });
+
+  it('with no address there is nothing to approve and nothing to compare: the plain sentence, whatever else is known', () => {
+    expect(missingKeySentence({ providerId: 'openai', origin: null, unapprovedVariable: 'OPENAI_API_KEY', otherOrigin: OTHER })).toBe('API key not configured');
+  });
+
+  it('the provider and the address in the text are the ones given (not a fixed provider)', () => {
+    expect(missingKeySentence({ providerId: 'gw-x', origin: 'https://gw.example.test:8443', unapprovedVariable: 'GW_KEY', otherOrigin: null }))
+      .toBe('GW_KEY is set but is not approved for https://gw.example.test:8443. Approve it with `codeep keys approve gw-x https://gw.example.test:8443 GW_KEY`, or run /login to store a key for this address.');
   });
 });

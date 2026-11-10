@@ -46,6 +46,16 @@ export function originOf(address: unknown): string | null {
   return `${url.protocol}//${url.host}`;
 }
 
+// The origins that are safe to PRINT inside a command a user is told to paste into a shell (review C-CV1): a host of letters, digits, `.`, `_` and `-` (an
+// internationalised host is already punycode), or a bracketed IPv6 literal, and a port. The URL parser keeps `; $ ( ) { } , & ' " ~` and the backtick in a host,
+// so an origin that passed `originOf` can still be a shell command; this pattern is what `approveCommand` prints and nothing else.
+const PLAIN_ORIGIN = /^https?:\/\/(?:[a-z0-9_.-]+|\[[0-9a-f:.]+\])(?::[0-9]{1,5})?$/;
+
+/** Whether `origin` (as `originOf` returns it) can be pasted into a shell command as it stands: see PLAIN_ORIGIN. */
+export function isPlainOrigin(origin: unknown): boolean {
+  return typeof origin === 'string' && PLAIN_ORIGIN.test(origin);
+}
+
 /** Whether `id` can be part of a slot: not empty, no `@`, no space, no control character (C0 or C1), no invisible or direction-changing character. */
 export function isSlotId(id: unknown): id is string {
   return typeof id === 'string' && id !== '' && id.length <= 200 && !id.includes('@') && !UNSAFE.test(id) && !INVISIBLE_IN_ID.test(id);

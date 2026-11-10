@@ -16,7 +16,7 @@
  * A different origin or a different variable is a NEW triple. Nothing here reads the environment, the disk or the network.
  */
 import { BUILT_IN_SOURCE } from './providerRegistry';
-import { isSlotId, originOf } from './keyOrigin';
+import { isPlainOrigin, isSlotId, originOf } from './keyOrigin';
 
 export interface ApprovedTriple {
   readonly id: string;
@@ -114,4 +114,47 @@ export function withoutTriple(list: readonly ApprovedTriple[], triple: ApprovedT
 /** What the user would see for a triple: `openai https://proxy.example OPENAI_API_KEY`. Never a value. */
 export function describeTriple(t: ApprovedTriple): string {
   return `${t.id} ${t.origin} ${t.variable}`;
+}
+
+/** A name (of a variable or a header) as a sentence shows it: the loader checks the shape of a name, not its length, so a long one is cut. Never a value. */
+export const shownName = (name: string): string => (name.length > 64 ? `${name.slice(0, 61)}...` : name);
+
+/**
+ * The command that approves a triple, for a message to the user. The id and the variable are words the program has checked (an id pattern, an environment-variable
+ * name pattern: neither can hold a character a shell reads). The ORIGIN is checked only to be an origin, and the URL parser lets a host hold `; $ ( ) { } , &` and
+ * quotes, so an address from a file (or from an override) could turn the pasted line into another command (review C-CV1). An origin that is not plain (see
+ * `isPlainOrigin`) is therefore replaced by the quoted placeholder "<address>"; `codeep keys list` shows the address, and `approve` refuses a word that is no address.
+ */
+export function approveCommand(id: string, origin: string, variable: string): string {
+  return `codeep keys approve ${id} ${isPlainOrigin(origin) ? origin : '"<address>"'} ${variable}`;
+}
+
+/** What the program knows when a request has no key for (provider, origin): see `missingKeySentence`. */
+export interface MissingKey {
+  readonly providerId: string;
+  /** The origin the request goes to, null when its address has none. */
+  readonly origin: string | null;
+  /** The first variable of the provider's `envKey` that is set (and not empty) but not approved for this origin (its NAME), or null. */
+  readonly unapprovedVariable: string | null;
+  /** An origin of this provider that HAS a stored key and is not `origin`, or null. */
+  readonly otherOrigin: string | null;
+}
+
+/**
+ * The one sentence for "there is no key for this (provider, origin)" (step 3.5a N4; the run error, the headless review and the notice at start all say it
+ * through this function). Three cases, tested in this order, the first that holds wins:
+ *   1. a variable of the provider's `envKey` is set, not empty, and not approved for this origin: the user has a key and the program is not allowed to read it for
+ *      this address; the sentence names the variable, the address and the command that approves it (the explicit intent of the user comes first);
+ *   2. a key is stored for ANOTHER origin of this provider (an overridden address, usually): it says which, and that /login stores one for this address;
+ *   3. nothing: the sentence 3.x has always used.
+ * Pure: it is given the facts. Names, addresses and commands only, never a value.
+ */
+export function missingKeySentence(m: MissingKey): string {
+  if (m.origin !== null && m.unapprovedVariable !== null) {
+    return `${shownName(m.unapprovedVariable)} is set but is not approved for ${m.origin}. Approve it with \`${approveCommand(m.providerId, m.origin, m.unapprovedVariable)}\`, or run /login to store a key for this address.`;
+  }
+  if (m.origin !== null && m.otherOrigin !== null) {
+    return `A key is stored for ${m.providerId} at ${m.otherOrigin}, not for ${m.origin}. Run /login to store one for this address.`;
+  }
+  return 'API key not configured';
 }
