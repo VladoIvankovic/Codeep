@@ -14,6 +14,10 @@
  *   12-validate-ollama-no-auth     SCHEMA 21 #12 (3.3e, E4)  Ollama's key check carries no Authorization header
  *   15-prototype-stored-protocol   SCHEMA 21 #15 (H10)       a STORED PROTOCOL named like a member of Object.prototype is no protocol the provider has
  *   5-tools-on-chat                SCHEMA 21 #5  (H6)        GPT-6 Astra and 6.1 Sol on Chat Completions send no native tools from the first request
+ *
+ * Step 3.5b1 (O6(d)). One entry:
+ *   35b1-fallback-protocol         (3.5b1 O6(d))             the fallback of getCurrentProvider ("the stored provider no longer exists") puts the stored protocol right for the provider it
+ *                                                            falls back to: an ABSENT protocol is written as that provider's own start protocol (3.14.0 left it absent)
  */
 import { flatten } from './wire';
 import type { CellDifference, Cells, Kind, WSpec } from './wire';
@@ -159,6 +163,24 @@ function acceptsToolsOnChat(d: CellDifference): boolean {
   return false;
 }
 
+// ---- step 3.5b1 O6(d): the fallback of getCurrentProvider corrects the stored protocol too
+
+/**
+ * `/protocol` (kind `protocol`) starts with getCurrentProvider(). When the stored provider does not exist it falls back to the first provider the registry holds that the CLI can use:
+ * `z.ai` (WRITTEN OUT, as the first one declared) and, since step 3.5b1, also writes the protocol that provider starts on (`openai`, the first entry of z.ai) when the stored one is
+ * not one it offers. Only the case where the stored protocol is ABSENT (`undefined`) shows it in this corpus: a stored `openai` or `anthropic` is offered by z.ai and is left alone. A real
+ * configuration always holds a protocol (the default is `openai`), so this is the repair of a hand-edited file made visible; the extra write is the only thing that moved.
+ */
+function acceptsFallbackProtocol(d: CellDifference): boolean {
+  if (d.spec.kind !== 'protocol' || d.spec.scenario !== 'undefined') return false;
+  if (d.spec.cls !== 'unknown' && d.spec.cls !== 'prototype') return false; // the stored provider does not exist
+  if (!Array.isArray(d.oldCells.writes) || !Array.isArray(d.newCells.writes)) return false;
+  if (JSON.stringify(d.oldCells.writes) !== '[["provider","z.ai"]]') return false;
+  if (JSON.stringify(d.newCells.writes) !== '[["provider","z.ai"],["protocol","openai"]]') return false;
+  // nothing else moved: the same select, the same ending
+  return JSON.stringify({ ...d.oldCells, writes: null }) === JSON.stringify({ ...d.newCells, writes: null });
+}
+
 export const ALLOWANCES: readonly Allowance[] = [
   {
     id: '15-prototype-wire',
@@ -200,6 +222,14 @@ export const ALLOWANCES: readonly Allowance[] = [
     mustHitProviders: ['openai'],
     mustHitModels: ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-astra-2026-09-01', 'gpt-6.1-sol-2026-09-01', 'GPT-6-ASTRA', 'gpt-6-1-sol', 'openai/gpt-6.1-sol'],
     mustHitKinds: ['fn', 'agentwire', 'agentchat'],
+  },
+  {
+    id: '35b1-fallback-protocol',
+    schema: '3.5b1 O6(d)',
+    reason: 'When the stored provider no longer exists, getCurrentProvider falls back to the first provider the CLI can use (z.ai) and now also writes the protocol that provider starts on if the stored one is not offered by it; an absent stored protocol (a hand-edited configuration) was left absent by 3.14.0, so /protocol then showed a protocol nobody had stored',
+    accepts: acceptsFallbackProtocol,
+    mustHitProviders: ['no-such-provider', 'constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf'],
+    mustHitKinds: ['protocol'],
   },
 ];
 

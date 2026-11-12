@@ -394,3 +394,42 @@ describe('13-rewind-unselectable-provider: the active provider and model stay, n
     expect(acceptsRewindUnselectable(d({ ...newCells, extra: 1 }))).toBe(false);
   });
 });
+
+describe('35b1-profile-unknown-provider: the pair a profile names is put right when its provider is not held (O6(c))', () => {
+  const s = (provider: string, model = 'gpt-5.5', kind: KSpec['kind'] = 'profile') => spec(kind, provider, model, '', 'foreign');
+  const oldCells = (provider: string, model = 'gpt-5.5'): Cells => ({ model, provider });
+  const newCells: Cells = { model: 'glm-5.3', provider: 'z.ai' };
+  const d = (provider: string, field: 'provider' | 'model', cells: Cells = newCells, model = 'gpt-5.5', kind: KSpec['kind'] = 'profile') =>
+    diff(s(provider, model, kind), field, field === 'provider' ? provider : model, field === 'provider' ? 'z.ai' : 'glm-5.3', oldCells(provider, model), cells);
+
+  it('accepts the real shape for a provider nobody holds (both fields), also the prototype names', () => {
+    for (const provider of ['no-such-provider', 'constructor', '__proto__', 'toString', 'Z.AI', ' ']) {
+      expect(classify(d(provider, 'provider'), live()), provider).toBe('35b1-profile-unknown-provider');
+      expect(classify(d(provider, 'model'), live()), provider).toBe('35b1-profile-unknown-provider');
+    }
+  });
+  it('is not about a provider the catalogue holds (nothing moves for those)', () => {
+    for (const provider of ['z.ai', 'anthropic', 'openai', 'ollama']) {
+      expect(classify(d(provider, 'provider'), live()), provider).toBeNull();
+      expect(classify(d(provider, 'model'), live()), provider).toBeNull();
+    }
+  });
+  it('wants exactly the first usable provider and its default model: another provider, another model, an extra cell are not excused', () => {
+    expect(classify(d('no-such-provider', 'provider', { model: 'glm-5.3', provider: 'anthropic' }), live())).toBeNull();
+    expect(classify(d('no-such-provider', 'provider', { model: 'before', provider: 'z.ai' }), live())).toBeNull();
+    expect(classify(d('no-such-provider', 'model', { model: 'glm-5.2', provider: 'z.ai' }), live())).toBeNull();
+    expect(classify(d('no-such-provider', 'provider', { ...newCells, protocol: 'openai' }), live())).toBeNull();
+    expect(classify(d('no-such-provider', 'provider', { provider: 'z.ai' }), live())).toBeNull();
+  });
+  it('needs the old provider to be the profile\'s own, and the field to be one of the two', () => {
+    const wrongOld = diff(s('no-such-provider'), 'provider', 'before', 'z.ai', { model: 'gpt-5.5', provider: 'before' }, newCells);
+    expect(classify(wrongOld, live())).toBeNull();
+    const otherField = diff(s('no-such-provider'), 'shown', 'a', 'b', oldCells('no-such-provider'), newCells);
+    expect(classify(otherField, live())).toBeNull();
+  });
+  it('is limited to applyProfile: a persona, rewind or startup case with the same cells is not excused', () => {
+    for (const kind of ['persona', 'rewind', 'startup', 'cost'] as KSpec['kind'][]) {
+      expect(classify(d('no-such-provider', 'provider', newCells, 'gpt-5.5', kind), live()), kind).toBeNull();
+    }
+  });
+});

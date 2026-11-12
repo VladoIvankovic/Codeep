@@ -33,6 +33,8 @@ import { formatToolDefinitions, getOpenAITools, getAnthropicTools, AdditionalToo
 import { readOpenRouterPreferences } from './openrouterPrefs';
 import { completionWithGap, openRouterBodyFields, reportedCostFor } from './kindRules';
 import { checkApiRateLimit } from './ratelimit';
+import { trackRun } from '../config/runTracker';
+import { unavailableProviderSentence } from '../config/providerFile';
 import { ApiError } from '../api/index';
 import { snapshotRequestTarget, ollamaNativeBase, requestHeaders, targetForEntry, type RequestTarget } from '../api/requestTarget';
 import { bodyForRetry, learnedOmissions, newCorrectionRun } from '../api/selfCorrection';
@@ -77,7 +79,8 @@ export function resolveAgentRequestTarget(runtime?: AgentChatRuntime): RequestTa
   const baseUrl = resolveBaseUrl(providerId, protocol);
   // An ApiError 400, not a bare Error (review B-2): runAgent stops at once on a 4xx ApiError and RETRIES every other error (5 s + 10 s per iteration), so a bare Error
   // made "this provider has no entry for the stored protocol" a retry loop that ended with a wrong "safety limit" text. The sentence is unchanged.
-  if (!baseUrl) throw new ApiError(`Provider ${providerId} does not support ${protocol} protocol`, 400);
+  // Under providers.json the sentence names the file when the provider is disabled or missing there (step 3.5b1 review E-2); otherwise it is the one 3.x always used.
+  if (!baseUrl) throw new ApiError(unavailableProviderSentence(providerId) ?? `Provider ${providerId} does not support ${protocol} protocol`, 400);
   return snapshotRequestTarget(providerId, protocol, baseUrl);
 }
 
@@ -465,6 +468,20 @@ export async function agentChat(
    * invoke). Optional — built-in tools work the same whether this is
    * omitted or an empty array.
    */
+  additionalTools?: AdditionalToolDef[],
+  runtime?: AgentChatRuntime,
+): Promise<AgentChatResponse> {
+  // A TRACKED run (config/runTracker.ts, step 3.5b1 O5): the source of the providers is not replaced while a turn is going. Inside runAgent this nests (each call counts once).
+  // (`async` on purpose, as for chat(): rateLimitWiring.test.ts reads the source text from the declaration of this function to the one of the fallback, which now holds agentChatTurn too.)
+  return trackRun(() => agentChatTurn(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime));
+}
+
+async function agentChatTurn(
+  messages: Message[],
+  systemPrompt: string,
+  onChunk?: (chunk: string) => void,
+  abortSignal?: AbortSignal,
+  dynamicTimeout?: number,
   additionalTools?: AdditionalToolDef[],
   runtime?: AgentChatRuntime,
 ): Promise<AgentChatResponse> {
@@ -858,6 +875,20 @@ export async function agentChatFallback(
   additionalTools?: AdditionalToolDef[],
   runtime?: AgentChatRuntime,
   /** The caller's snapshot (agentChat's): this is the same attempt, so it goes to the same address with the same key. */
+  resolved?: RequestTarget,
+): Promise<AgentChatResponse> {
+  // tracked like agentChat (reached directly by callers outside a run; nested when agentChat calls it)
+  return trackRun(() => agentChatFallbackTurn(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime, resolved));
+}
+
+async function agentChatFallbackTurn(
+  messages: Message[],
+  systemPrompt: string,
+  onChunk?: (chunk: string) => void,
+  abortSignal?: AbortSignal,
+  dynamicTimeout?: number,
+  additionalTools?: AdditionalToolDef[],
+  runtime?: AgentChatRuntime,
   resolved?: RequestTarget,
 ): Promise<AgentChatResponse> {
   const target = resolved ?? resolveAgentRequestTarget(runtime);

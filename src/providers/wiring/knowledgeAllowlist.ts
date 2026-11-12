@@ -27,6 +27,8 @@
  *   15-rewind-prototype-provider SCHEMA 21 #15 (added in 3.3c)  /rewind of a checkpoint whose PROVIDER is named like a member of Object.prototype:
  *                            3.14.0's setProvider accepted it (this corpus' config spy let it write undefined; the real store throws
  *                            there), setProvider refuses it now and the checkpoint is restored on the active provider
+ *   35b1-profile-unknown-provider  (3.5b1 O6(c))  applyProfile of a profile that names a provider the registry does not hold writes the first provider the CLI can use (z.ai) with its
+ *                            default model; 3.14.0 wrote the profile as it stood and left the fallback to the next getCurrentProvider (a provider with the model of another)
  * #9 (price, replacement and Responses by the raw match) produces no difference at all: both sides are raw.
  * Also NOT here, on purpose: a last-digit difference of a printed money figure (the corpus compares those with a
  * tolerance of one unit, knowledge.ts putText) and a number that differs in the 12th digit (relative tolerance).
@@ -346,6 +348,23 @@ function acceptsPersonaPrototypeProvider(d: CellDifference, live: ReadonlyMap<st
 const PROVIDER_LIST: readonly string[] = Object.keys(CAT.providers);
 const NON_GLOBAL: readonly string[] = PROVIDER_LIST.filter((p) => !GLOBAL_PROVIDERS.has(p));
 
+// ---- step 3.5b1 O6(c): applyProfile checks the pair before it writes it
+
+/**
+ * `applyProfile` (kind `profile`) of a profile whose provider the registry does not hold: the profile used to be written as it stood (the unknown provider and ITS model), and the next
+ * getCurrentProvider() fell back to the first provider and left the model of the other one beside it. Since step 3.5b1 the pair is put right before it is written: the first provider the
+ * CLI can use, `z.ai` (WRITTEN OUT, the first one declared), with its default model `glm-5.3` (WRITTEN OUT, from 3.14.0's catalogue). Both fields move together and nothing else is in the cells.
+ * The profiles of the 24 providers are unchanged in this corpus (a wrong protocol for one is repaired too, but the cells do not show the protocol).
+ */
+function acceptsProfileUnknownProvider(d: CellDifference): boolean {
+  if (d.spec.kind !== 'profile' || hasOwn(CAT.providers, d.spec.provider)) return false;
+  if (d.field !== 'provider' && d.field !== 'model') return false;
+  if (JSON.stringify(Object.keys(d.newCells).sort()) !== '["model","provider"]') return false;
+  if (d.newCells.provider !== 'z.ai' || d.newCells.model !== 'glm-5.3') return false;
+  // 3.14.0 wrote the provider of the profile as it was
+  return d.oldCells.provider === d.spec.provider;
+}
+
 export const ALLOWANCES: readonly Allowance[] = [
   {
     id: '1-not-own',
@@ -360,7 +379,9 @@ export const ALLOWANCES: readonly Allowance[] = [
     schema: '15',
     reason: 'An id (or provider) that names a member of Object.prototype found a function or an object in the 3.x plain-object tables: a NaN cost, a report that threw, a replacement that was Object itself; the new tables answer as for any unknown id',
     accepts: acceptsPrototype,
-    mustHitProviders: ['constructor', '__proto__', 'toString', 'z.ai', 'modelscope'],
+    // `toString` as a PROVIDER was hit only by the `profile` cases ("the model `constructor` of the provider `toString` was a function"); since step 3.5b1 those cases end on z.ai and
+    // belong to 35b1-profile-unknown-provider, so the name is no longer a must-hit PROVIDER here (it stays a must-hit MODEL)
+    mustHitProviders: ['constructor', '__proto__', 'z.ai', 'modelscope'],
     mustHitModels: ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'name'],
   },
   {
@@ -391,6 +412,14 @@ export const ALLOWANCES: readonly Allowance[] = [
     reason: 'A checkpoint of a provider that cannot be selected (here: one the registry does not know) leaves the active provider in place AND its model alone: the checkpoint\'s model belongs to the provider that could not be selected. The message names the active provider and model. 3.14.0 wrote the checkpoint\'s model onto the provider that stayed and printed the checkpoint\'s provider',
     accepts: (d) => acceptsRewindUnselectable(d),
     mustHitProviders: ['no-such-provider'],
+  },
+  {
+    id: '35b1-profile-unknown-provider',
+    schema: '3.5b1 O6(c)',
+    reason: 'A profile that names a provider the registry does not hold used to be written as it stood and left the fallback to the next getCurrentProvider, which kept the model of the vanished provider beside the new one; applyProfile now writes the first provider the CLI can use (z.ai) with its own default model, so the three settings belong together',
+    accepts: acceptsProfileUnknownProvider,
+    mustHitProviders: ['no-such-provider', 'constructor', '__proto__', 'toString'],
+    mustHitModels: ['glm-5.2', 'gpt-5.5', 'zzz-no-such-model'],
   },
   {
     id: 'e4-pricing-per-provider',

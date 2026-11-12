@@ -2,8 +2,11 @@
  * The id-literal rule (idLiterals.ts, step 3.3f K10 b), attacked in BOTH directions on COPIES of source text: what it must catch, and the three kinds of look-alikes
  * a plain text search finds (protocol comparisons, kind comparisons, names of sub-commands) that it must not.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { scanIdLiterals, scanIdTables } from './idLiterals';
+
+// This file reads the whole source tree: about 3 s on a quiet machine against the 5 s default, so a busy one (a simulator, a CI runner) timed it out (step 3.5b1 review).
+vi.setConfig({ testTimeout: 30_000 });
 
 const IDS: ReadonlySet<string> = new Set(['openrouter', 'ollama', 'google', 'anthropic', 'openai', 'custom', 'modelscope', 'z.ai', 'deepseek']);
 const hits = (text: string): string[] => scanIdLiterals('src/example.ts', text, IDS).map((h) => h.id);

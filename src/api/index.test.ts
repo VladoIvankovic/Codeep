@@ -87,6 +87,7 @@ import { injectProviders } from '../utils/__fixtures__/kindProviders';
 import { fakeHttpRequest } from '../providers/wiring/corpusMocks';
 import { state as netState } from '../providers/wiring/corpusMocks';
 import { withRetry } from '../utils/retry';
+import { activeRunCount, applyWhenIdle, resetRunTracker } from '../config/runTracker';
 import { recordTokenUsage, extractOpenAIUsage, extractAnthropicUsage } from '../utils/tokenTracker';
 
 const mockConfig = config as unknown as { get: ReturnType<typeof vi.fn> };
@@ -1489,5 +1490,59 @@ describe('chat() — max_tokens and the thinking field are those of the protocol
     const flat = await ask('z.ai', 'openai', 'glm-5.3', 'high');
     expect(flat.reasoning_effort).toBe('high');
     expect(flat.reasoning).toBeUndefined();
+  });
+});
+
+describe('chat() is a tracked run (step 3.5b1 O5)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetRunTracker();
+    mockConfig.get.mockImplementation((key: string) => ({
+      protocol: 'openai', model: 'gpt-4', provider: 'openai', language: 'en', apiTimeout: 30000, temperature: 0.7, maxTokens: 4096,
+    } as Record<string, unknown>)[key]);
+    mockGetApiKey.mockReturnValue('test-key');
+    mockWithRetry.mockImplementation(async (fn: () => Promise<unknown>) => fn());
+  });
+  afterEach(() => { resetRunTracker(); });
+
+  it('holds the count from the call to the end of the answer; a swap asked for meanwhile waits and happens once', async () => {
+    let answer!: (r: Response) => void;
+    global.fetch = vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    const run = chat('hi');
+    expect(activeRunCount()).toBe(1);
+    await vi.waitFor(() => expect(global.fetch).toHaveBeenCalled());
+    expect(activeRunCount()).toBe(1);
+    const swap = vi.fn();
+    expect(applyWhenIdle({ swap })).toBe('deferred');
+    answer(makeResponse({ choices: [{ message: { content: 'ok' } }] }));
+    await expect(run).resolves.toBe('ok');
+    expect(activeRunCount()).toBe(0);
+    expect(swap).toHaveBeenCalledTimes(1);
+  });
+
+  it('the Anthropic protocol is tracked too', async () => {
+    mockConfig.get.mockImplementation((key: string) => ({
+      protocol: 'anthropic', model: 'claude-opus-5-5', provider: 'anthropic', language: 'en', apiTimeout: 30000, temperature: 0.7, maxTokens: 4096,
+    } as Record<string, unknown>)[key]);
+    let answer!: (r: Response) => void;
+    global.fetch = vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    const run = chat('hi');
+    expect(activeRunCount()).toBe(1);
+    await vi.waitFor(() => expect(global.fetch).toHaveBeenCalled());
+    answer(makeResponse({ content: [{ type: 'text', text: 'ok' }] }));
+    await run;
+    expect(activeRunCount()).toBe(0);
+  });
+
+  it('a chat that is refused before any request (no key) and one that fails leave no count behind', async () => {
+    mockGetApiKey.mockReturnValue('');
+    const refused = chat('hi');
+    expect(activeRunCount()).toBe(1);
+    await expect(refused).rejects.toThrow('API key not configured');
+    expect(activeRunCount()).toBe(0);
+    mockGetApiKey.mockReturnValue('test-key');
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ error: { message: 'nope' } }), { status: 401 }));
+    await expect(chat('hi')).rejects.toThrow('nope');
+    expect(activeRunCount()).toBe(0);
   });
 });

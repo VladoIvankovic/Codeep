@@ -76,6 +76,7 @@ import { watchConfig, type ConfigWatch } from './configWatch';
 import { syncKeysLoginHint } from '../utils/accountSync';
 import { envApprovalNotice } from '../utils/keysCommand';
 import { takeConfigStoreNotice } from '../config/configStore';
+import { reloadProviders } from '../config/providerReload';
 
 // ─── Global state ─────────────────────────────────────────────────────────────
 
@@ -558,6 +559,24 @@ export async function main(): Promise<void> {
   const configNotice = takeConfigStoreNotice();
   if (configNotice !== null && launch.kind !== 'chat') process.stderr.write(`${configNotice}\n`);
 
+  // THE SOURCE OF THE PROVIDERS is chosen here, once, before the command is told apart and before any key is loaded (step 3.5b1 O1, O12): `~/.codeep/providers.json` when it exists,
+  // else the built-in set (config/providerReload.ts). Every command that asks the registry which providers exist or where one sends its requests needs it, and the key of a provider is asked
+  // for at the address the file gives it. `hook`, `--version`, `--help`, a command line that is an error and `acp` (which only prints that it was removed) never ask, and read no file.
+  // The saved provider, model and protocol are put right against the new source only for a launch that SENDS a request with them: the TUI, and `review --ai` / `--fix`. `usage`, `keys`,
+  // `account` and `review` without an AI pass read the file and leave the shared configuration alone (review F-2). The notice about the file goes to stderr for a command without a TUI
+  // (stdout stays what the command prints: `usage --json`, `review --json`), once; the TUI shows it itself below.
+  let providerNotice: string | null = null;
+  let providerNoticeShown = false;
+  if (launch.kind === 'chat' || launch.kind === 'review' || launch.kind === 'usage' || launch.kind === 'keys' || launch.kind === 'account') {
+    const usesSelection = launch.kind === 'chat' || (launch.kind === 'review' && (launch.args.includes('--ai') || launch.args.includes('--fix')));
+    try {
+      providerNotice = (await reloadProviders(undefined, { reconcile: usesSelection })).notice;
+    } catch {
+      // reloadProviders reports a file it cannot read as a state, not as an error; if it throws anyway the program carries on with the built-in set rather than not start
+    }
+    if (providerNotice !== null && launch.kind !== 'chat') process.stderr.write(`${providerNotice}\n`);
+  }
+
   // On Omarchy, keep Codeep's record in the bar's Agents panel current
   // (omarchyAgents.ts). Before any mode returns: the TUI and
   // `review --ai` both spend tokens, and each refreshes the record from the
@@ -766,11 +785,17 @@ Commands (in chat):
   const envNotice = envApprovalNotice(activeProvider);
 
   if (!apiKey && providerInfo(config.get('provider'))?.noApiKey !== true) {
-    if (configNotice !== null) console.log(`\n${configNotice}`);
-    if (envNotice !== null) console.log(`\n${envNotice}`);
-    const newKey = await showLoginFlow();
-    if (!newKey) { console.log('\nSetup cancelled.'); process.exit(0); }
-    apiKey = newKey;
+    if (listProviders().length === 0) {
+      // Nothing to log in to: providers.json cannot be read (or lists no provider), so the registry is empty, and a login screen with no provider to pick is a dead end. Carry on to
+      // the TUI, which shows the notice (the path and why) in its welcome block; the file is never changed by Codeep, so the user fixes it and starts again (the wizard is step 3.5d).
+    } else {
+      if (configNotice !== null) console.log(`\n${configNotice}`);
+      if (envNotice !== null) console.log(`\n${envNotice}`);
+      if (providerNotice !== null) { console.log(`\n${providerNotice}`); providerNoticeShown = true; }
+      const newKey = await showLoginFlow();
+      if (!newKey) { console.log('\nSetup cancelled.'); process.exit(0); }
+      apiKey = newKey;
+    }
   }
   // A provider that needs no key (Ollama, a custom endpoint) is not asked for one above; nothing below reads `apiKey`, and no request
   // carries a stand-in for it any more (SCHEMA 21 #12, 3.3e).
@@ -843,6 +868,12 @@ Commands (in chat):
   // user didn't intend. The banner is informed-consent; the files in
   // `.codeep/commands/` hold the full bodies.
   const notices: string[][] = [];
+  // About providers.json (step 3.5b1 O1): unreadable, read only, providers that are not used, errors, or an address that a 3.x setting decides. One notice, not repeated
+  // when the login screen above has shown it already.
+  if (providerNotice !== null && !providerNoticeShown) {
+    const [first, ...more] = providerNotice.split('\n');
+    notices.push([`  ⚠  ${first}`, ...more.map((line) => `     ${line}`)]);
+  }
   if (projectPath) {
     try {
       const { loadCustomCommands } = await import('../utils/customCommands');
@@ -925,8 +956,9 @@ Commands (in chat):
   // "learned: this model does not accept temperature; ..." after a 400 made chat() or an agent turn retry once
   // (src/api/selfCorrection.ts). Shown as a warning: the user is told what the CLI changed on its own.
   // The text (prescribed by SCHEMA 14.1) ends with "add supports.temperature: false to providers.json to make it permanent".
-  // Nothing READS providers.json before step 3.5, so until then that sentence points at a file that has no effect. That is
-  // acceptable only because no release is planned between 3.3a and 3.5/3.6; if one is, reword the sentence first.
+  // Since step 3.5b1 the CLI READS providers.json (reloadProviders, at the top of main), but a user who has none gets the built-in set and
+  // nothing in it to edit: the file is made for them by the migration of step 3.6 (and by `codeep provider add`, 3.5b2). So the sentence
+  // still points at a file that may not exist; that is acceptable only because no release is planned before 3.6; if one is, reword it first.
   // Only this TUI listens: headless review and `codeep acp` retry silently (3.3a review, R-2 and R-3).
   onLearnedNotice((text) => app.notifyWarn(text));
 

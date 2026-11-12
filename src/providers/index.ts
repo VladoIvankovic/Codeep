@@ -2,7 +2,7 @@
  * Public API of the providers.json module (Codeep 4.0, phase 3, step 3.1,
  * brought to SCHEMA.md revision B in step 3.1B).
  *
- * Pure functions that carry SCHEMA.md (schemaVersion 1) in code: the loader and validator, the
+ * Pure functions that carry SCHEMA.md (schemaVersion 1) in code: the loader and validator, the editing operations and the writer of the file (step 3.5b1: store.ts, storeFs.ts), the
  * resolver (canon, matching, merge, resolveModel), reasoning, limits, price,
  * sampling, protocol and header functions, and the self-correction reader.
  * Step 3.3 is done (3.3a to 3.3f): the CLI reads it through src/config/providerRegistry.ts (providers, resolved models, identity, the
@@ -66,6 +66,25 @@ export {
   SUPPORTED_SCHEMA_VERSION,
 } from './loader';
 export type { FileLoad, ParseOptions } from './loader';
+
+// editing the file (step 3.5b1; SCHEMA 1 "Writing"): the pure operations over a parsed root, and the one function that writes the file around them
+export {
+  addProvider,
+  applyOperation,
+  indexOfProvider,
+  jsonProblem,
+  rawProvider,
+  removeProvider,
+  replaceProvider,
+  rootOf,
+  sameJson,
+  serialize,
+  setProtocolBaseUrl,
+  touchedElement,
+} from './store';
+export type { JsonRoot, Operation, OperationFailure, OperationFailureCode, OperationResult, OperationSuccess } from './store';
+export { realFs, updateProvidersFile } from './storeFs';
+export type { FsOps, StoreFailure, StoreFailureCode, StoreOptions, StoreResult, StoreSuccess } from './storeFs';
 
 // validator (SCHEMA 18)
 export { protocolHint, validateDocument } from './validate';

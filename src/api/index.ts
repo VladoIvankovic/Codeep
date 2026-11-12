@@ -5,6 +5,8 @@ import { identityModelFor, identityNameFor } from '../config/identityName';
 import { originOf } from '../config/keyOrigin';
 import { withRetry, isNetworkError } from '../utils/retry';
 import { checkApiRateLimit } from '../utils/ratelimit';
+import { trackRun } from '../config/runTracker';
+import { unavailableProviderSentence } from '../config/providerFile';
 import { ProjectContext } from '../utils/project';
 import { defaultStoredProtocol, outputLimitFor, protocolIdOf, providerFor, providerInfo, providerKind, resolveFor } from '../config/providerRegistry';
 import { keyMissing, requestHeadersFor, withRequestBody } from '../config/providerRequest';
@@ -192,9 +194,25 @@ function refuseUnsendableKey(apiKey: string, auth: AuthMode): void {
   }
 }
 
+/**
+ * One chat request with its retries. A TRACKED run (config/runTracker.ts, step 3.5b1 O5): while it is going the source of the providers is not replaced, because everything
+ * below reads the registry from the identity sentence to the error text.
+ */
 export async function chat(
   message: string,
   history: Message[] = [],
+  onChunk?: (chunk: string) => void,
+  onRetry?: (attempt: number) => void,
+  projectContext?: ProjectContext | null,
+  abortSignal?: AbortSignal
+): Promise<string> {
+  // `async` on purpose: rateLimitWiring.test.ts reads the source text between the declaration of this function and the one of the OpenAI request, which now holds chatRequest too
+  return trackRun(() => chatRequest(message, history, onChunk, onRetry, projectContext, abortSignal));
+}
+
+async function chatRequest(
+  message: string,
+  history: Message[],
   onChunk?: (chunk: string) => void,
   onRetry?: (attempt: number) => void,
   projectContext?: ProjectContext | null,
@@ -228,6 +246,11 @@ export async function chat(
   // `anthropic` is the OpenAI protocol (a stray value in the settings).
   const stored = protocol === 'anthropic' ? 'anthropic' : 'openai';
   const baseUrl = resolveBaseUrl(providerId, stored);
+  // The registry comes from providers.json and does not hold the stored provider: say that (and which file), not "API key not configured" (step 3.5b1 review E-2)
+  if (!baseUrl) {
+    const unavailable = unavailableProviderSentence(providerId);
+    if (unavailable !== null) throw new ApiError(unavailable, 400);
+  }
   const target = snapshotRequestTarget(providerId, stored, baseUrl ?? '');
 
   // A key is needed only where the entry asks for one (Ollama and a custom endpoint send none: SCHEMA 21 #12) and no header of the file stands in for it (N3)

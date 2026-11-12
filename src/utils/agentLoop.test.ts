@@ -115,6 +115,8 @@ import { callSessionTool, callSessionVirtualTool } from './mcpRegistry';
 import { readAuditRuns } from './auditLog';
 import type { VerifyResult } from './verify';
 import { injectProviders, resetProviderSource } from './__fixtures__/kindProviders';
+import { activeRunCount, applyWhenIdle, resetRunTracker } from '../config/runTracker';
+import { ApiError } from '../api/apiError';
 
 const say = (content: string): ChatResponse => ({ content, toolCalls: [], usedNativeTools: true });
 const use = (...toolCalls: Array<[string, Record<string, unknown>]>): ChatResponse => ({
@@ -1689,5 +1691,51 @@ describe('the small-model warning of an Ollama run follows the KIND of the provi
     injectProviders([{ id: 'my-local', from: 'ollama' }]);
     for (const model of ['qwen3:14b', 'qwen2.5-coder:7b', 'mistral', 'x:7b', 'llama3']) expect(await warningsFor('my-local', model), model).toEqual([]);
     expect((await warningsFor('my-local', 'x:6.99b')).length).toBeGreaterThan(0);
+  });
+});
+
+describe('runAgent is a tracked run for its whole length (step 3.5b1 O5)', () => {
+  beforeEach(() => { resetRunTracker(); });
+  afterEach(() => { resetRunTracker(); });
+
+  it('the count is up at every step of the loop (the model is asked more than once), a swap asked for meanwhile waits until the run ends and happens once', async () => {
+    const seen: number[] = [];
+    const swap = vi.fn();
+    let status = '';
+    setScript(() => {
+      seen.push(activeRunCount());
+      if (seen.length === 1) { status = applyWhenIdle({ swap }); return use(['list_files', { path: '.' }]); }
+      expect(swap).not.toHaveBeenCalled();
+      return say('All done.');
+    });
+    await runAgent('look around', ctx(), { autoVerify: false, maxIterations: 5, usePlanning: false });
+    expect(seen.length).toBeGreaterThanOrEqual(2);
+    expect(seen.every((n) => n === 1)).toBe(true);
+    expect(status).toBe('deferred');
+    expect(swap).toHaveBeenCalledTimes(1);
+    expect(activeRunCount()).toBe(0);
+  });
+
+  it('a delegated sub-agent nests (the count is 2 inside it) and the count is back to 0 only when the outer run ends', async () => {
+    const seen: Array<{ sub: boolean; count: number }> = [];
+    const swap = vi.fn();
+    setScript(call => {
+      seen.push({ sub: call.sub, count: activeRunCount() });
+      if (call.sub) return say('Sub-agent done.');
+      if (chatCalls().filter(c => !c.sub).length === 1) { applyWhenIdle({ swap }); return use(['delegate', { task: 'do a thing' }]); }
+      return say('All done.');
+    });
+    await runAgent('delegate it', ctx(), { autoVerify: false, maxIterations: 5, usePlanning: false });
+    expect(seen.filter((c) => !c.sub).every((c) => c.count === 1)).toBe(true);
+    expect(seen.filter((c) => c.sub).length).toBeGreaterThan(0);
+    expect(seen.filter((c) => c.sub).every((c) => c.count === 2)).toBe(true);
+    expect(swap).toHaveBeenCalledTimes(1);
+    expect(activeRunCount()).toBe(0);
+  });
+
+  it('a run that ends in an error leaves no count behind', async () => {
+    setScript(() => { throw new ApiError('the provider said no', 400); }); // a 4xx stops the loop at once (no retry wait)
+    await runAgent('fail', ctx(), { autoVerify: false, maxIterations: 2, usePlanning: false }).catch(() => undefined);
+    expect(activeRunCount()).toBe(0);
   });
 });

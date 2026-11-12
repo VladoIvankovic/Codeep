@@ -59,11 +59,17 @@
  *         finishes its body (`withRequestBody`, config/providerRequest.ts; SCHEMA 4.6; not on the native Ollama transport, whose body is Ollama's own shape); the command a sentence tells the
  *         user to paste prints a placeholder instead of an address that is not plain (`approveCommand`); a model id from a file goes into the prompts on one line.
  *
- * STILL TO COME. Step 3.5b: the file `providers.json` as the source and its writer (the source is replaced only when no run is going), `codeep provider ...`, the key that moves
- * with an address; a provider that has ONLY a Responses entry (the CLI cannot store or select it; 3.5b shows it as disabled with a sentence); the stored (provider, protocol) pair
- * checked again whenever the source is replaced, and by `applyProfile` and the fallback of `getCurrentProvider` (a pair the provider does not offer is refused cleanly now, not repaired);
- * `provider add|import` refuse or warn about the ids `ollama`, `custom` and `openai` until 3.6 moves their address overrides into files. 3.5c: `/provider`, `/model` from
- * `models.endpoint`. 3.5d: the wizard and the question "use the key of <other origin>?" / "move the key to the new address?" (SCHEMA 16.1): until then a key does not move.
+ * THE FILE AS THE SOURCE (step 3.5b1). The one rule promised above is in place: the registry's source is replaced only when no tracked run is going (config/runTracker.ts; `chat`,
+ * `runAgent`, `agentChat`, `agentChatFallback` and `planTasks` are the tracked runs), so nothing a request reads from the registry (`kind`, `quirks`, the limits, the wire) can change
+ * between two of its attempts, and the snapshot still carries none of them. `providers.json` is the source when it exists (config/providerFile.ts, installed by config/providerReload.ts
+ * at the start of the program); the saved (provider, protocol) pair is made coherent after every replacement, and by `applyProfile` and the fallback of `getCurrentProvider`
+ * (config/selection.ts); a provider that has ONLY a Responses entry is `ProviderInfo.unusable`. The file is an untrusted source: nothing that decides what a key may be sent to
+ * reads it (config/adoptionOrigin.ts, config/keyApproval.ts).
+ *
+ * STILL TO COME. Step 3.5b2: `codeep provider list|show|add|import|remove` (the writer, src/providers/storeFs.ts, exists and nothing calls it yet), the import review, the key that moves
+ * with an address; `provider add|import` refuse or warn about the ids `ollama`, `custom` and `openai` until 3.6 moves their address overrides into files. 3.6: the migration that writes
+ * the file from the built-in templates. 3.5c: `/provider`, `/model` from `models.endpoint`. 3.5d: the wizard and the question "use the key of <other origin>?" / "move the key to the new
+ * address?" (SCHEMA 16.1): until then a key does not move.
  */
 
 import { getApiKey, isEnvApproved, keyMissingMessage } from '../config/index';

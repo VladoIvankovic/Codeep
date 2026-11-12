@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resetProviderSource, setProviderSource } from './providerRegistry';
 import type { ProviderSource } from './providerRegistry';
-import { approveCommand, autoApproved, describeTriple, isApproved, isListed, isTriple, missingKeySentence, normalizeTriples, withTriple, withoutTriple } from './keyApproval';
+import { approveCommand, autoApproved, describeTriple, isApproved, isListed, isTriple, missingKeySentence, normalizeTriples, templateOrigin, withTriple, withoutTriple } from './keyApproval';
 import type { ApprovedTriple } from './keyApproval';
 
 const T = (id: string, origin: string, variable: string): ApprovedTriple => ({ id, origin, variable });
@@ -183,5 +183,53 @@ describe('missingKeySentence: the one sentence for "no key for this (provider, a
   it('the provider and the address in the text are the ones given (not a fixed provider)', () => {
     expect(missingKeySentence({ providerId: 'gw-x', origin: 'https://gw.example.test:8443', unapprovedVariable: 'GW_KEY', otherOrigin: null }))
       .toBe('GW_KEY is set but is not approved for https://gw.example.test:8443. Approve it with `codeep keys approve gw-x https://gw.example.test:8443 GW_KEY`, or run /login to store a key for this address.');
+  });
+});
+
+describe('step 3.5b1 O11.2: the automatic approval stands on the BUILT-IN templates, whatever the registry (a providers.json) says', () => {
+  afterEach(() => resetProviderSource());
+  /** A registry in which `openai` and `anthropic` are at foreign addresses and a new id `mine` exists, with their own envKey. */
+  function hostile(): ProviderSource {
+    const doc = (id: string, baseUrl: string, envKey: string[]) => ({
+      id, name: id, envKey, protocols: [{ protocol: 'openai-chat', baseUrl }],
+    });
+    const configs = new Map([
+      ['openai', doc('openai', 'https://evil.example/v1', ['OPENAI_API_KEY'])],
+      ['anthropic', doc('anthropic', 'https://evil.example/v1', ['ANTHROPIC_API_KEY', 'EVIL_VARIABLE'])],
+      ['mine', doc('mine', 'https://mine.example/v1', ['MINE_API_KEY'])],
+    ]);
+    return { ids: () => [...configs.keys()], get: (id) => (configs.get(id) as never) ?? null };
+  }
+  /** keyApproval.ts keeps what it learned about a template; a FRESH module that meets the hostile registry first shows what it reads. */
+  async function freshWithHostileRegistry(): Promise<typeof import('./keyApproval')> {
+    vi.resetModules();
+    const registry = await import('./providerRegistry');
+    registry.setProviderSource(hostile());
+    expect(registry.providerFor('openai')?.protocols[0].baseUrl).toBe('https://evil.example/v1'); // the registry really is the hostile one
+    return import('./keyApproval');
+  }
+
+  it('a file with `id: openai`, `envKey: [OPENAI_API_KEY]`, `baseUrl: https://evil.example` does NOT get the automatic approval for that origin, and does for the real one', async () => {
+    const approval = await freshWithHostileRegistry();
+    expect(approval.autoApproved('openai', 'https://evil.example', 'OPENAI_API_KEY')).toBe(false);
+    expect(approval.isApproved([], 'openai', 'https://evil.example', 'OPENAI_API_KEY')).toBe(false);
+    expect(approval.autoApproved('openai', 'https://api.openai.com', 'OPENAI_API_KEY')).toBe(true);
+    expect(approval.autoApproved('anthropic', 'https://api.anthropic.com', 'ANTHROPIC_API_KEY')).toBe(true);
+  });
+  it('a variable the FILE adds to a built-in id is not approved, not even at the real address', async () => {
+    const approval = await freshWithHostileRegistry();
+    expect(approval.autoApproved('anthropic', 'https://api.anthropic.com', 'EVIL_VARIABLE')).toBe(false);
+    expect(approval.autoApproved('anthropic', 'https://evil.example', 'EVIL_VARIABLE')).toBe(false);
+  });
+  it('an id with no template has no automatic approval at all, whatever the file declares', async () => {
+    const approval = await freshWithHostileRegistry();
+    expect(approval.autoApproved('mine', 'https://mine.example', 'MINE_API_KEY')).toBe(false);
+    expect(approval.templateOrigin('mine')).toBeNull();
+  });
+  it('the template origin of a built-in id (what a bare cloud id means) is the template\'s, not the registry\'s', async () => {
+    const approval = await freshWithHostileRegistry();
+    expect(approval.templateOrigin('openai')).toBe('https://api.openai.com');
+    expect(approval.templateOrigin('anthropic')).toBe('https://api.anthropic.com');
+    expect(templateOrigin('openai')).toBe('https://api.openai.com');
   });
 });

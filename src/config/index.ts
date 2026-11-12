@@ -4,7 +4,9 @@ import { join, dirname, relative, resolve, sep, isAbsolute } from 'path';
 import { randomUUID } from 'crypto';
 
 import { defaultBaseUrlFor } from './providerRequest';
-import { defaultStoredProtocol, providerFor, providerIds, providerInfo, providerKind, replacementFor } from './providerRegistry';
+import { defaultStoredProtocol, firstUsableProviderId, offeredStoredProtocols, providerFor, providerInfo, providerKind, replacementFor } from './providerRegistry';
+import { coherentSelection } from './selection';
+import { disabledInFile, unavailableProviderSentence } from './providerFile';
 import { ollamaRootOf } from './ollamaAddress';
 import { openAIWireSetting, type OpenAIWire } from './openaiWire';
 import { selectAgentWire } from './providerWire';
@@ -16,6 +18,8 @@ import { configStoreKind, openConfigStore } from './configStore';
 import { createKeyStore } from './keyStore';
 import type { KeyConfig, KeyStore } from './keyStore';
 import { originOf } from './keyOrigin';
+import { adoptionOriginOf } from './adoptionOrigin';
+import type { AdoptionOverrides } from './adoptionOrigin';
 import { missingKeySentence } from './keyApproval';
 import type { ApprovedTriple } from './keyApproval';
 
@@ -539,10 +543,27 @@ function keyStore(): KeyStore {
       env: () => process.env,
       envNames: (providerId) => providerFor(providerId)?.envKey ?? [],
       effectiveOrigin: keyOriginOf,
+      // what a 3.x key is bound to: the template and the 3.x overrides, NEVER the registry (providers.json is untrusted, step 3.5b1 O11)
+      adoptionOrigin: adoptionOriginFor,
       kind: () => configStoreKind(config),
     });
   }
   return _keyStore;
+}
+
+/** The three overrides of 3.x and the stored protocol of the active provider, as the adoption of a 3.x key needs them (config/adoptionOrigin.ts). */
+function adoptionOverrides(providerId: string): AdoptionOverrides {
+  return {
+    openaiBaseUrl: process.env.OPENAI_BASE_URL,
+    customBaseUrl: config.get('customBaseUrl'),
+    ollamaUrl: config.get('ollamaUrl'),
+    activeProtocol: config.get('provider') === providerId ? config.get('protocol') : undefined,
+  };
+}
+
+/** The origin a 3.x key of this provider is adopted at today (config/adoptionOrigin.ts, with the overrides read from the configuration and the environment). Never reads the registry. */
+export function adoptionOriginFor(providerId: string): string | null {
+  return adoptionOriginOf(providerId, adoptionOverrides(providerId));
 }
 
 export const LANGUAGES: Record<string, string> = {
@@ -595,6 +616,7 @@ export function getApiKeyForAddress(providerId: string, address: string): string
  * first: keyStore.ts). Resolves '' when there is none.
  */
 export async function loadApiKey(providerId: string, origin: string | null): Promise<string> {
+  keysLoaded = true;
   return keyStore().load(providerId, origin);
 }
 
@@ -631,7 +653,24 @@ export async function keychainInUse(): Promise<boolean> {
  * per provider, only a provider with no slot yet), moves bound plaintext into the keychain when it is usable, and reads every slot of the index.
  */
 export async function loadAllApiKeys(): Promise<void> {
+  keysLoaded = true;
   return keyStore().loadAll();
+}
+
+/** Whether this process has loaded keys into the cache (an entry point did `loadAllApiKeys` or `loadApiKey`). Before that there is no cache to refresh. */
+let keysLoaded = false;
+
+/**
+ * Brings the key cache up to date after the providers were replaced (step 3.5b1 O12): `getApiKey` reads only the cache (memory `api-key-cache`), so a request after a swap
+ * would otherwise be sent with the key of the OLD addresses or none. Does nothing while the cache was never loaded (the entry point loads it, after the source is chosen). Otherwise it
+ * runs `loadAllApiKeys` again (every slot of the index, the adoption of anything the old stores name) and loads the key of the active provider at the address it sends to NOW:
+ * a key stored by another program (the Mac app) has no entry in the index, and only this load finds it.
+ */
+export async function refreshKeyCache(): Promise<void> {
+  if (!keysLoaded) return;
+  await loadAllApiKeys();
+  const active = config.get('provider');
+  await loadApiKey(active, keyOriginOf(active));
 }
 
 /**
@@ -685,6 +724,9 @@ export function unapprovedEnvVariable(providerId: string, origin: string | null)
  * that began on one provider must not read another one's state afterwards (api/requestTarget.ts). Never throws; a store that cannot be read gives the plain sentence.
  */
 export function keyMissingMessage(providerId: string, origin: string | null): string {
+  // The registry is the one providers.json gave and it does not hold the provider (disabled by the loader, not in the file, no provider at all): the sentence names the file (step 3.5b1 E-2)
+  const unavailable = unavailableProviderSentence(providerId);
+  if (unavailable !== null) return unavailable;
   let unapprovedVariable: string | null = null;
   let otherOrigin: string | null = null;
   if (origin !== null) {
@@ -775,13 +817,18 @@ export function getCurrentProvider(): { id: string; name: string } {
   let provider = providerInfo(providerId);
 
   // If stored provider no longer exists in registry, fall back to the first one the registry DECLARES (not the first it
-  // shows in the pickers: that is another order)
-  if (!provider) {
-    const fallback = providerIds()[0];
+  // shows in the pickers: that is another order) THAT THIS CLI CAN USE (step 3.5b1 O6: a provider that offers no protocol the CLI can store would be refused by
+  // setProvider, and the choice would stay as it was), and put the stored protocol right for it (the old protocol may be one it does not offer). The MODEL stays the old provider's:
+  // `reconcileSelection` is where a replaced provider gets its own default model (and says so, providerFile.ts `selectionSwitchNotice`).
+  // A provider the file has but the loader DISABLED is not 'gone': the stored choice stays and the request says why (step 3.5b1 review E-1).
+  if (!provider && disabledInFile(providerId) === null) {
+    const fallback = firstUsableProviderId();
     if (fallback) {
       providerId = fallback;
       provider = providerInfo(fallback);
       config.set('provider', fallback);
+      const offered = offeredStoredProtocols(fallback);
+      if (offered.length > 0 && !offered.includes(config.get('protocol'))) config.set('protocol', offered[0]);
     }
   }
 
@@ -789,6 +836,24 @@ export function getCurrentProvider(): { id: string; name: string } {
     id: providerId,
     name: provider?.name || providerId,
   };
+}
+
+/**
+ * Makes the saved (provider, model, protocol) belong together after the providers changed (step 3.5b1 O6; src/config/selection.ts has the rules): a provider that is gone or cannot
+ * be used is replaced by the first usable one with its own default model and protocol (what `setProvider` writes, without loading keys: the caller refreshes the key cache); a protocol
+ * the provider does not offer becomes the one it starts on, the model stays. Writes only what differs, so a coherent choice costs no write. An empty registry changes nothing.
+ * Called after every APPLIED replacement of the source (config/providerReload.ts).
+ */
+export function reconcileSelection(): { changed: boolean; provider: string; model: string; protocol: string } {
+  const provider = config.get('provider');
+  const model = config.get('model');
+  const protocol = config.get('protocol');
+  const next = coherentSelection(provider, model, protocol);
+  if (next === null || next.unchanged) return { changed: false, provider, model, protocol };
+  if (next.provider !== provider) config.set('provider', next.provider);
+  if (next.model !== model) config.set('model', next.model);
+  if (next.protocol !== protocol) config.set('protocol', next.protocol);
+  return { changed: true, provider: next.provider, model: next.model, protocol: next.protocol };
 }
 
 // Set provider and update model/protocol to defaults
@@ -1605,12 +1670,17 @@ export function loadProfile(name: string): Profile | null {
 }
 
 export function applyProfile(profile: Profile): void {
-  config.set('provider', profile.provider);
   // A profile saved before a vendor retired a model would otherwise restore an
   // id the picker no longer offers. Normalize it exactly like the startup
   // migration does — dynamic OpenRouter/Ollama/custom ids are never rewritten.
-  config.set('model', replacementFor(profile.provider, profile.model) ?? profile.model);
-  config.set('protocol', profile.protocol);
+  const model = replacementFor(profile.provider, profile.model) ?? profile.model;
+  // The pair is checked BEFORE it is written (step 3.5b1 O6(c)): a profile can name a provider that is gone, one this CLI cannot use, or a protocol the provider does not offer
+  // (a hand-edited file, a profile from another machine). It is put right the way `reconcileSelection` does; a coherent pair is written as it is. An empty registry has nothing to
+  // choose from, so the profile is written as it stands.
+  const chosen = coherentSelection(profile.provider, model, profile.protocol);
+  config.set('provider', chosen ? chosen.provider : profile.provider);
+  config.set('model', chosen?.providerChanged ? chosen.model : model);
+  config.set('protocol', chosen ? chosen.protocol : profile.protocol);
   config.set('temperature', profile.temperature);
   config.set('maxTokens', profile.maxTokens);
   config.set('language', profile.language);

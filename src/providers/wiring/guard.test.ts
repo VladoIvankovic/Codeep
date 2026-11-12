@@ -3,7 +3,7 @@
  * src/config/providers.ts and src/utils/tokenTracker.ts. The scanner (guard.ts) is tested on text first, so that a guard that
  * cannot see anything cannot pass for a clean tree.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,6 +15,9 @@ import {
 } from './guard';
 import type { WatchedModule } from './guard';
 import { providerIds } from '../../config/providerRegistry';
+
+// This file reads the whole source tree: about 3 s on a quiet machine against the 5 s default, so a busy one (a simulator, a CI runner) timed it out (step 3.5b1 review).
+vi.setConfig({ testTimeout: 30_000 });
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 

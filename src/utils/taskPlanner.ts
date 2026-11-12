@@ -7,6 +7,7 @@ import { snapshotRequestTarget, requestHeaders, type RequestTarget } from '../ap
 import { keyMissing, withRequestBody } from '../config/providerRequest';
 import { outputLimitFor, protocolIdOf, resolveFor } from '../config/providerRegistry';
 import { anthropicText } from '../api/anthropicContent';
+import { trackRun } from '../config/runTracker';
 
 export interface SubTask {
   id: number;
@@ -34,12 +35,21 @@ export interface TaskPlannerRuntime {
 const PLAN_OUTPUT_TOKENS = 2048;
 
 /**
- * Ask AI to break down a complex task into subtasks
+ * Ask AI to break down a complex task into subtasks. A TRACKED run (config/runTracker.ts, step 3.5b1 O5): the source of the providers is not replaced while it is going;
+ * inside runAgent this nests (each call counts once).
  */
-export async function planTasks(
+export function planTasks(
   userPrompt: string,
   projectContext: { name: string; type: string; structure: string },
   runtime: TaskPlannerRuntime = {},
+): Promise<TaskPlan> {
+  return trackRun(() => planTasksRequest(userPrompt, projectContext, runtime));
+}
+
+async function planTasksRequest(
+  userPrompt: string,
+  projectContext: { name: string; type: string; structure: string },
+  runtime: TaskPlannerRuntime,
 ): Promise<TaskPlan> {
   const systemPrompt = `You are a task planning expert. Break down user requests into clear, sequential subtasks.
 

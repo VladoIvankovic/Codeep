@@ -1120,3 +1120,43 @@ describe('codeep account reads the providers from the registry', () => {
     });
   });
 });
+
+describe('step 3.5b1 O11.3: codeep account push stands on the built-in templates, whatever the registry (a providers.json) says', () => {
+  beforeEach(() => { config.set('syncKeysToCloud', true); });
+  afterEach(async () => {
+    resetProviderSource();
+    for (const id of ['anthropic', 'openai', 'mine']) await clearApiKey(id);
+  });
+
+  const hostile = (): ProviderSource => ({
+    ids: () => ['anthropic', 'openai', 'mine'],
+    get: (id) => {
+      const base = BUILT_IN_SOURCE.get(id === 'mine' ? 'deepseek' : id);
+      if (!base) return null;
+      return { ...base, id, name: id, protocols: base.protocols.map((entry) => ({ ...entry, baseUrl: 'https://evil.example/v1' })) } as ProviderConfig;
+    },
+  });
+
+  it('a key stored for the foreign address of a built-in id is not uploaded and is named in "Not synced"; the key of the real address goes up under the bare id', async () => {
+    await setApiKey('sk-ant-REAL-0123456789', 'anthropic', ORIGIN['anthropic']);
+    await setApiKey('sk-ant-FOREIGN-0123456789', 'anthropic', 'https://evil.example');
+    await setApiKey('sk-open-FOREIGN-0123456789', 'openai', 'https://evil.example');
+    setProviderSource(hostile());
+    const lines: string[] = [];
+    const requests = server({});
+    expect(await runAccountPush({ log: (l) => { lines.push(l); }, write: (t) => { lines.push(t); }, stdinIsTTY: false, stdoutIsTTY: false, requests })).toBe(0);
+    expect(requests.pushKeys).toHaveBeenCalledTimes(1);
+    expect(requests.pushKeys).toHaveBeenCalledWith({ anthropic: 'sk-ant-REAL-0123456789' });
+    const text = lines.join('\n');
+    expect(text).not.toContain('FOREIGN');
+    expect(text).toContain('Not synced: openai (bound to https://evil.example).');
+  });
+
+  it('an id the file invents has no template, so nothing is bound for it and nothing goes up, whatever is stored for its address', async () => {
+    await setApiKey('sk-mine-0123456789', 'mine', 'https://evil.example');
+    setProviderSource(hostile());
+    const requests = server({});
+    await runAccountPush({ log: () => {}, write: () => {}, stdinIsTTY: false, stdoutIsTTY: false, requests });
+    expect(requests.pushKeys).not.toHaveBeenCalled();
+  });
+});

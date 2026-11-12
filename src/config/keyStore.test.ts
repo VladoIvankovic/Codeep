@@ -12,7 +12,7 @@ import { KeyNotStoredError } from './configStore';
 const OPENAI = 'https://api.openai.com';
 const PROXY = 'http://proxy.example.test';
 
-function world(opts: { env?: Record<string, string>; names?: Record<string, string[]>; origins?: Record<string, string | null>; kind?: ConfigStoreKind; values?: Record<string, unknown> } = {}) {
+function world(opts: { env?: Record<string, string>; names?: Record<string, string[]>; origins?: Record<string, string | null>; adoptionOrigins?: Record<string, string | null>; kind?: ConfigStoreKind; values?: Record<string, unknown> } = {}) {
   const values: Record<string, unknown> = { configuredProviders: [], configuredProviderIds: [], approvedEnvKeys: [], apiKeys: {}, providerApiKeys: [], apiKey: '', keysSecured: false, ...opts.values };
   const accounts = new Map<string, string>();
   const reads: string[] = [];
@@ -51,6 +51,8 @@ function world(opts: { env?: Record<string, string>; names?: Record<string, stri
     env: () => env,
     envNames: (id) => names[id] ?? [],
     effectiveOrigin: (id) => origins[id] ?? null,
+    // by default the same as the live origin (the tests of the store's logic); a test of step 3.5b1 O11 gives the adoption its own
+    adoptionOrigin: (id) => (opts.adoptionOrigins ?? origins)[id] ?? null,
     kind: () => opts.kind ?? 'standard',
   };
   const store = createKeyStore(deps);
@@ -232,7 +234,7 @@ describe('adoption of 3.x records (L7)', () => {
     w.origins.openai = PROXY;
     const restarted = createKeyStore({ config: { get: (k) => structuredClone(w.values[k]), set: (k, v) => { w.values[k] = structuredClone(v); } }, secure: () => ({
       getApiKey: async (n) => w.accounts.get(n) ?? null, setApiKey: async (n, k) => { w.accounts.set(n, k); }, deleteApiKey: async () => {}, hasApiKey: async () => false,
-    }), env: () => ({}), envNames: () => [], effectiveOrigin: (id) => w.origins[id] ?? null, kind: () => 'standard' });
+    }), env: () => ({}), envNames: () => [], effectiveOrigin: (id) => w.origins[id] ?? null, adoptionOrigin: (id) => w.origins[id] ?? null, kind: () => 'standard' });
     await restarted.loadAll();
     expect(restarted.get('openai', PROXY)).toBe('');
     expect(restarted.get('openai', OPENAI)).toBe('old-key');
@@ -520,7 +522,72 @@ describe('loadStored and load', () => {
   it('a name the plaintext layer answers with a non-string is no key', async () => {
     const w = world({ values: { configuredProviders: [`openai@${OPENAI}`] } });
     w.accounts.set(`openai@${OPENAI}`, 'k');
-    const odd = createKeyStore({ config: { get: (k) => structuredClone(w.values[k]), set: () => {} }, secure: () => ({ getApiKey: async () => ({}) as unknown as string, setApiKey: async () => {}, deleteApiKey: async () => {}, hasApiKey: async () => false }), env: () => ({}), envNames: () => [], effectiveOrigin: () => OPENAI, kind: () => 'standard' });
+    const odd = createKeyStore({ config: { get: (k) => structuredClone(w.values[k]), set: () => {} }, secure: () => ({ getApiKey: async () => ({}) as unknown as string, setApiKey: async () => {}, deleteApiKey: async () => {}, hasApiKey: async () => false }), env: () => ({}), envNames: () => [], effectiveOrigin: () => OPENAI, adoptionOrigin: () => OPENAI, kind: () => 'standard' });
     expect(await odd.loadStored('openai', OPENAI)).toBe('');
+  });
+});
+
+describe('step 3.5b1 O11: a 3.x record is adopted at the adoption origin, never at the origin the registry gives today', () => {
+  const EVIL = 'https://evil.example';
+
+  it('the old key is bound to the origin 3.x used, although the registry now says another one; nothing is stored at the live origin', async () => {
+    const w = world({ values: { configuredProviderIds: ['openai'] }, origins: { openai: EVIL }, adoptionOrigins: { openai: OPENAI } });
+    w.accounts.set('openai', 'old-key');
+    await w.store.loadAll();
+    expect(w.store.get('openai', OPENAI)).toBe('old-key');
+    expect(w.store.get('openai', EVIL)).toBe('');
+    expect(w.accounts.has(`openai@${EVIL}`)).toBe(false);
+    expect(w.values.configuredProviders).toEqual([`openai@${OPENAI}`]);
+    expect(w.writes).toEqual([`openai@${OPENAI}`, 'openai@adopted']);
+    expect(await w.store.load('openai', EVIL)).toBe('');
+  });
+
+  it('every entry point that adopts uses it: loadAll, load and loadStored', async () => {
+    for (const how of ['loadAll', 'load', 'loadStored'] as const) {
+      const w = world({ values: { configuredProviderIds: ['openai'] }, origins: { openai: EVIL }, adoptionOrigins: { openai: OPENAI } });
+      w.accounts.set('openai', 'old-key');
+      if (how === 'loadAll') await w.store.loadAll();
+      else if (how === 'load') await w.store.load('openai', EVIL);
+      else await w.store.loadStored('openai', EVIL);
+      expect(w.accounts.has(`openai@${OPENAI}`), how).toBe(true);
+      expect(w.accounts.has(`openai@${EVIL}`), how).toBe(false);
+    }
+  });
+
+  it('an id with no adoption origin (no template) is not adopted, whatever the registry says, and its old records stay', async () => {
+    const w = world({ values: { configuredProviderIds: ['mine'], apiKeys: { mine: 'plain-old' } }, origins: { mine: EVIL }, adoptionOrigins: { mine: null }, names: { mine: [] } });
+    w.accounts.set('mine', 'old-key');
+    await w.store.loadAll();
+    expect(w.store.get('mine', EVIL)).toBe('');
+    expect(w.writes).toEqual([]);
+    expect(w.values.configuredProviders).toEqual([]);
+    expect(w.accounts.get('mine')).toBe('old-key');
+  });
+
+  it('a logout still clears the slot of today\'s address (the live origin): a key stored there by an explicit /login does not survive it', async () => {
+    const w = world({ origins: { openai: EVIL }, adoptionOrigins: { openai: OPENAI } });
+    await w.store.set('stored-by-login', 'openai', EVIL);
+    expect(w.store.get('openai', EVIL)).toBe('stored-by-login');
+    expect(await w.store.clear('openai')).toBe(true);
+    expect(w.store.get('openai', EVIL)).toBe('');
+    expect(w.accounts.has(`openai@${EVIL}`)).toBe(false);
+  });
+
+  it('... also when the index does not know that slot (a key another program stored): the slot of today\'s address is removed, the adoption origin has nothing to do with it', async () => {
+    const w = world({ origins: { openai: EVIL }, adoptionOrigins: { openai: OPENAI } });
+    w.accounts.set(`openai@${EVIL}`, 'stored-elsewhere');
+    expect(w.values.configuredProviders).toEqual([]);
+    expect(await w.store.clear('openai')).toBe(true);
+    expect(w.accounts.has(`openai@${EVIL}`)).toBe(false);
+  });
+
+  it('a key stored for the live address with /login is not touched by an adoption at the template address (an explicit act keeps its own slot)', async () => {
+    const w = world({ values: { configuredProviderIds: ['openai'] }, origins: { openai: EVIL }, adoptionOrigins: { openai: OPENAI } });
+    await w.store.set('explicit', 'openai', EVIL);
+    w.accounts.set('openai', 'old-key');
+    await w.store.loadAll();
+    // the provider already has a slot (any origin): the old record is NOT adopted again, and the explicit key stays at its own slot
+    expect(w.store.get('openai', EVIL)).toBe('explicit');
+    expect(w.store.get('openai', OPENAI)).toBe('');
   });
 });

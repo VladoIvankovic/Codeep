@@ -19,8 +19,8 @@ const allowance = (id: string) => ALLOWANCES.filter((a) => a.id === id);
 const classifyWith = (id: string, d: CellDifference, map: ReadonlyMap<string, Cells>) => classify(d, map, allowance(id));
 
 describe('the list', () => {
-  it('has the four entries of step 3.3d and the one of 3.3e, once each', () => {
-    expect(ALLOWANCES.map((a) => a.id)).toEqual(['15-prototype-wire', '15-prototype-run', '12-validate-ollama-no-auth', '15-prototype-stored-protocol', '5-tools-on-chat']);
+  it('has the four entries of step 3.3d, the one of 3.3e and the one of 3.5b1, once each', () => {
+    expect(ALLOWANCES.map((a) => a.id)).toEqual(['15-prototype-wire', '15-prototype-run', '12-validate-ollama-no-auth', '15-prototype-stored-protocol', '5-tools-on-chat', '35b1-fallback-protocol']);
   });
   it('every entry names its reason and at least one provider it must hit', () => {
     for (const a of ALLOWANCES) {
@@ -296,5 +296,40 @@ describe('12-validate-ollama-no-auth: Ollama\'s key check has no Authorization h
     expect(classifyWith('12-validate-ollama-no-auth', other({ ret: { valid: true }, requests: [{ ...request, auth: '', url: 'http://x/v1/chat/completions' }] }), live([]))).toBeNull();
     expect(classifyWith('12-validate-ollama-no-auth', other({ ret: { valid: false }, requests: [{ ...request, auth: '' }] }), live([]))).toBeNull();
     expect(classifyWith('12-validate-ollama-no-auth', other({ ret: { valid: true }, requests: [] }), live([]))).toBeNull();
+  });
+});
+
+describe('35b1-fallback-protocol: the fallback of getCurrentProvider also writes the protocol the fallback provider starts on (O6(d))', () => {
+  const select: unknown[] = [['showSelect', 'Select Protocol', [{ key: 'openai', label: 'OpenAI Compatible' }, { key: 'anthropic', label: 'Anthropic Protocol' }], 'openai']];
+  const oldCells: Cells = { calls: select, ended: 'ok', writes: [['provider', 'z.ai']] };
+  const newCells: Cells = { calls: select, ended: 'ok', writes: [['provider', 'z.ai'], ['protocol', 'openai']] };
+  const s = (provider: string, scenario = 'undefined', cls = 'unknown', kind: Kind = 'protocol'): WSpec => ({ kind, provider, model: '', cls, scenario });
+  const run = (spec_: WSpec, before: Cells = oldCells, after: Cells = newCells, field = 'writes[1][1]') => classifyWith('35b1-fallback-protocol', diff(spec_, field, '<absent>', 'openai', before, after), live([]));
+
+  it('accepts the real shape: a provider that does not exist, no stored protocol, the one extra write', () => {
+    for (const [provider, cls] of [['no-such-provider', 'unknown'], ['', 'unknown'], ['Z.AI', 'unknown'], ['constructor', 'prototype'], ['__proto__', 'prototype']]) {
+      expect(run(s(provider, 'undefined', cls)), provider).toBe('35b1-fallback-protocol');
+      expect(run(s(provider, 'undefined', cls), oldCells, newCells, 'writes[1][0]'), provider).toBe('35b1-fallback-protocol');
+    }
+  });
+  it('is not about a provider that exists (the catalogue ones have no fallback)', () => {
+    expect(run(s('z.ai', 'undefined', 'catalogue'))).toBeNull();
+    expect(run(s('anthropic', 'undefined', 'catalogue'))).toBeNull();
+  });
+  it('is not about a stored protocol that is there (z.ai offers openai and anthropic, so nothing is written for them), nor garbage', () => {
+    for (const scenario of ['openai', 'anthropic', 'garbage', 'constructor', 'responses', 'openai-chat']) expect(run(s('no-such-provider', scenario)), scenario).toBeNull();
+  });
+  it('accepts only this write: another protocol, another fallback provider, a third write or a moved cell are not excused', () => {
+    const other = (writes: unknown[], more: Partial<Cells> = {}): Cells => ({ ...newCells, writes, ...more });
+    expect(run(s('no-such-provider'), oldCells, other([['provider', 'z.ai'], ['protocol', 'anthropic']]))).toBeNull();
+    expect(run(s('no-such-provider'), oldCells, other([['provider', 'kimi'], ['protocol', 'openai']]))).toBeNull();
+    expect(run(s('no-such-provider'), oldCells, other([['provider', 'z.ai'], ['protocol', 'openai'], ['model', 'x']]))).toBeNull();
+    expect(run(s('no-such-provider'), oldCells, other([['protocol', 'openai'], ['provider', 'z.ai']]))).toBeNull();
+    expect(run(s('no-such-provider'), oldCells, other(newCells.writes as unknown[], { ended: 'throw: boom' }))).toBeNull();
+    expect(run(s('no-such-provider'), oldCells, other(newCells.writes as unknown[], { calls: [] }))).toBeNull();
+    expect(run(s('no-such-provider'), { ...oldCells, writes: [['provider', 'z.ai'], ['model', 'm']] })).toBeNull();
+  });
+  it('is limited to /protocol: a set, fn or persona case with the same shape is not excused', () => {
+    for (const kind of ['set', 'fn', 'persona', 'delegate', 'validate'] as Kind[]) expect(run(s('no-such-provider', 'undefined', 'unknown', kind)), kind).toBeNull();
   });
 });

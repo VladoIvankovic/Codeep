@@ -84,6 +84,7 @@ import { planTasks, formatTaskPlan, TaskPlan, SubTask } from './taskPlanner';
 import { getTaskContextPrompt } from './taskContext';
 import { getLastUsage } from './tokenTracker';
 import { contextWindowFor, providerKind } from '../config/providerRegistry';
+import { trackRun } from '../config/runTracker';
 import { looksUnfinished } from './unfinishedReply';
 import { NO_REPLY, isNotAnAnswer, toolTurnPlaceholder, withoutPlaceholderLines, withoutToolTurnPlaceholders } from './toolTurnPlaceholder';
 import { alwaysAllowScope } from './permissionScope';
@@ -557,12 +558,21 @@ function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /**
- * Run the agent loop
+ * Run the agent loop. A TRACKED run for its whole length (config/runTracker.ts, step 3.5b1 O5): every step of the loop asks the registry again (which wire, which limits, which
+ * kind of provider), so the source of the providers is not replaced until the run has ended. A delegated sub-agent calls this again and nests (each call counts once).
  */
-export async function runAgent(
+export function runAgent(
   prompt: string,
   projectContext: ProjectContext,
   options: Partial<AgentOptions> = {}
+): Promise<AgentResult> {
+  return trackRun(() => runAgentLoop(prompt, projectContext, options));
+}
+
+async function runAgentLoop(
+  prompt: string,
+  projectContext: ProjectContext,
+  options: Partial<AgentOptions>,
 ): Promise<AgentResult> {
   // Load limits from config
   const configMaxIterations = config.get('agentMaxIterations');

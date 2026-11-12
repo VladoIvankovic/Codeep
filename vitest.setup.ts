@@ -6,8 +6,8 @@ import { join } from 'path';
 /**
  * The directories this file made, to remove on the way out.
  *
- * Only the ones it made: CODEEP_CONFIG_DIR can be set from outside, and
- * deleting a directory somebody else pointed us at is not ours to do.
+ * Only the ones it made: an exported CODEEP_CONFIG_DIR is ignored (see below),
+ * and deleting a directory somebody else pointed us at is not ours to do.
  */
 const ownTempDirs: string[] = [];
 
@@ -110,7 +110,13 @@ sweepAbandonedTempDirs();
 // mutate config concurrently (e.g. trustWorkspaceHooks → trustedHookProjects)
 // can clobber each other's writes, causing order-dependent flakes. Runs before
 // the config module (a singleton) is imported by any test file.
-if (!process.env.CODEEP_CONFIG_DIR) {
+//
+// ALWAYS the worker's own folder, also when CODEEP_CONFIG_DIR is exported (step 3.5b1
+// review L-1): an exported folder is the developer's, and since 3.5b1 `main()` reads
+// providers.json from it and a test deletes it. A folder somebody else pointed us at
+// is neither read by the suite nor removed by it; the folders made here are the only
+// ones `ownTempDirs` removes.
+{
   const configDir = mkdtempSync(join(tmpdir(), `codeep-test-config-${RUN_PID}-`));
   process.env.CODEEP_CONFIG_DIR = configDir;
   ownTempDirs.push(configDir);

@@ -4,9 +4,10 @@
  * Every caller that builds a request, prints `/thinking`, draws the status bar, sizes the context, prices a session or replaces a
  * retired model id asks THIS module for the provider and the resolved model, and then uses the pure functions of src/providers
  * (limits, sampling, reasoning, price) or one of the small answers at the end of this file. Nothing
- * outside this file knows where the providers come from. Today the source is the built-in set of 24 templates (the
- * 3.14.0 catalogue written as providers.json v1 documents, src/config/legacyTemplates/bundle.ts); steps 3.5 and 3.6
- * replace the source by the user's providers.json with `setProviderSource`, and no caller changes.
+ * outside this file knows where the providers come from. The source is the built-in set of 24 templates (the
+ * 3.14.0 catalogue written as providers.json v1 documents, src/config/legacyTemplates/bundle.ts) until there is a
+ * user's providers.json; since step 3.5b1 `reloadProviders` (config/providerReload.ts) replaces it by the file with
+ * `setProviderSource`, and no caller changes. Step 3.6 makes the file the only source (the migration writes it).
  *
  * The templates are read with the same `parse` as a user's file (client `cli`): there is no second, trusted way in.
  *
@@ -25,13 +26,14 @@
  *   - A provider is parsed once, lazily. Resolutions are cached per (provider, model) in bounded least-recently-used
  *     maps: model ids come from the user and from provider APIs and are not a closed set.
  *   - Everything returned is deeply frozen, so one caller cannot change what another one reads.
- *   - The import graph is src/providers (node:fs and node:path only) and the bundle: no configuration store, no keychain,
+ *   - The import graph is src/providers (node:fs, node:path and node:crypto only) and the bundle: no configuration store, no keychain,
  *     so the compiled package can load this module in a bare directory.
  */
 // '../providers/index' and not '../providers': scripts/fix-imports.js appends `.js` to a directory import (its directory test calls
 // `require` in an ES module and fails silently), so a bare directory import works under vitest and tsx and breaks in the package.
 import { DEFAULT_SUPPORTS, effectiveAuth, implementedProtocols, isHiddenEntry, outputLimit, parse, resolveModel, selectProtocol, skipsRateLimiter } from '../providers/index';
 import type { ProviderConfig, ProviderKind, ProtocolId, ResolvedModel, TierRequest } from '../providers/index';
+import { oneLine } from './identityName';
 import { LEGACY_TEMPLATE_TEXTS } from './legacyTemplates/bundle';
 
 /**
@@ -150,6 +152,11 @@ export function setProviderSource(next: ProviderSource): void {
   clearCaches();
 }
 
+/** The source the registry reads now (step 3.5b1: `reloadProviders` replaces only a source it installed itself, so a test that injected one keeps it). */
+export function currentProviderSource(): ProviderSource {
+  return source;
+}
+
 /** Back to the built-in templates. */
 export function resetProviderSource(): void {
   setProviderSource(BUILT_IN_SOURCE);
@@ -181,8 +188,9 @@ export function providerFor(id: string): ProviderConfig | null {
  * Read from the provider's entry by id, never from a name. An unknown provider, an empty id and a name like `constructor` have no entry: they are
  * `generic` (SCHEMA 21 #15), never `undefined` and never an exception.
  *
- * Not stored in a RequestTarget: nobody but this module knows it better, and the source of the providers does not change while a run is going. Step 3.5b keeps it so by ONE
- * rule (the source is replaced only when no run is going) rather than by a snapshot that carries `kind`, `quirks`, the limits and everything else a request reads here.
+ * Not stored in a RequestTarget: nobody but this module knows it better, and the source of the providers does not change while a run is going. Step 3.5b1 keeps it so by ONE
+ * rule (config/runTracker.ts: the source is replaced only when no tracked run is going) rather than by a snapshot that carries `kind`, `quirks`, the limits and everything else
+ * a request reads here.
  */
 export function providerKind(providerId: string): ProviderKind {
   return providerFor(providerId)?.kind ?? 'generic';
@@ -267,7 +275,11 @@ function storedNameOf(protocol: ProtocolId): StoredProtocol | null {
  */
 export function offeredStoredProtocols(providerId: string): readonly StoredProtocol[] {
   const provider = providerFor(providerId);
-  if (!provider) return [];
+  return provider ? offeredFrom(provider) : [];
+}
+
+/** The stored protocols of a provider's own protocol list (what `offeredStoredProtocols` answers for its id). */
+function offeredFrom(provider: ProviderConfig): StoredProtocol[] {
   const out: StoredProtocol[] = [];
   for (const entry of implementedProtocols(provider.protocols, 'cli')) {
     const name = storedNameOf(entry.protocol);
@@ -362,7 +374,16 @@ export interface ProviderInfo {
   readonly defaultModel: string;
   /** The picker's models: visible entries only, in the order of the list. Hidden, retired and orphan entries are not here. */
   readonly models: readonly ProviderModelInfo[];
+  /**
+   * Why this CLI cannot use the provider, or null when it can (step 3.5b1 O7). A provider that offers NO protocol the CLI can store (`openai` or `anthropic`; the Responses API is an
+   * upgrade on top of the chat entry, not a stored protocol) exists in the file and in the lists, but cannot be selected: `setProvider` refuses it and the fallback never picks it.
+   * The pickers decide what to show for it (3.5c). None of the 24 built-in providers is like that.
+   */
+  readonly unusable: string | null;
 }
+
+/** The sentence for a provider that offers only the Responses protocol (the CLI stores no such protocol). A proposal for the owner's wording. */
+export const UNUSABLE_RESPONSES_ONLY = 'this version of Codeep cannot use a provider that offers only the Responses protocol';
 
 const infos = new WeakMap<ProviderConfig, ProviderInfo>();
 
@@ -371,14 +392,17 @@ function infoOf(config: ProviderConfig): ProviderInfo {
   if (cached) return cached;
   const models = config.models.list
     .filter((entry) => !isHiddenEntry(entry))
-    .map((entry): ProviderModelInfo => ({ id: entry.id, name: entry.name ?? entry.id, description: entry.description ?? '' }));
+    .map((entry): ProviderModelInfo => ({ id: entry.id, name: oneLine(entry.name ?? entry.id, 80), description: oneLine(entry.description ?? '', 200) }));
   // the protocol the CLI starts on decides whether a key is needed (the same reading the golden test proved equal to the 3.14.0 flag)
   const first = selectProtocol(config, { supports: DEFAULT_SUPPORTS }, 'cli', { carriesTools: false });
   const info: ProviderInfo = deepFreeze({
     id: config.id,
-    name: config.name,
-    description: config.description ?? '',
-    ...(config.hint !== undefined ? { hint: config.hint } : {}),
+    // DISPLAY text of a file that anybody can write (O11): the loader keeps it as written and says so (src/providers/util.ts `safeText`), so it is put on one line here, once, for every
+    // consumer (login picker, status line, `usage`, `account push`, the Omarchy label): no escape, bell, bidi override or line separator reaches a terminal (step 3.5b1 review F-1).
+    // The ids (`id`, `defaultModel`, model ids) are identifiers, not display text: the loader's rule for them is a resolver issue (src/providers/validate.ts).
+    name: oneLine(config.name, 80) || config.id,
+    description: oneLine(config.description ?? '', 200),
+    ...(config.hint !== undefined ? { hint: oneLine(config.hint, 200) } : {}),
     ...(config.keyUrl !== undefined ? { keyUrl: config.keyUrl } : {}),
     kind: config.kind,
     noApiKey: first !== null && skipsRateLimiter(effectiveAuth(first, config.kind)),
@@ -386,6 +410,7 @@ function infoOf(config: ProviderConfig): ProviderInfo {
     flatFee: config.flatFee === true,
     defaultModel: config.defaultModel ?? models[0]?.id ?? '',
     models,
+    unusable: offeredFrom(config).length > 0 ? null : UNUSABLE_RESPONSES_ONLY,
   });
   infos.set(config, info);
   return info;
@@ -420,6 +445,17 @@ export function providerIds(): readonly string[] {
     if (providerFor(id) !== null) out.push(id);
   }
   return out;
+}
+
+/**
+ * The first provider of the source (in ITS order) that this CLI can use (`unusable` is null), or undefined when the source has none. The fallback when the stored provider is
+ * gone: a provider that offers no storable protocol would be refused by `setProvider` and the choice would stay as it was (step 3.5b1 O6).
+ */
+export function firstUsableProviderId(): string | undefined {
+  for (const id of providerIds()) {
+    if (providerInfo(id)?.unusable === null) return id;
+  }
+  return undefined;
 }
 
 function infosOf(ids: readonly string[]): ProviderInfo[] {

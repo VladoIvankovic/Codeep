@@ -1,7 +1,8 @@
 /**
- * Reading providers.json (SCHEMA 1, 18, 18.1). Read only: nothing here writes
- * a file (that is step 3.5). `parse` is pure; `loadProvidersFile` is the one
- * function that touches the file system.
+ * Reading providers.json (SCHEMA 1, 18, 18.1). Read only: nothing in THIS file writes
+ * a file; the pure operations that change a parsed root are store.ts and the one
+ * function that writes the file is storeFs.ts (step 3.5b1). `parse` is pure;
+ * `loadProvidersFile` is the one function here that touches the file system.
  *
  * Order of 18.1: root checks by hand; each provider without descending into
  * `protocols`, `models.list` and `families`; then each protocol entry, model

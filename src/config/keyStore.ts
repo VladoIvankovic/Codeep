@@ -28,8 +28,9 @@
  *   - every `load` is an adoption point, also one that an approved environment variable answers (review C-1);
  *   - a key that lived in the KEYCHAIN is never copied into the plaintext file by an adoption (review C-2): when the keychain refuses the
  *     new record, the copy is taken out again and the old records stay for the next start;
- *   - the key is bound to the origin the provider sends to TODAY (`effectiveOrigin`: the override of `ollamaUrl`, `customBaseUrl` or
- *     OPENAI_BASE_URL counts), SCHEMA 19.1: "a key is never bound to an origin it was not used with";
+ *   - the key is bound to the origin 3.x sent it to (`adoptionOrigin`: the address of the BUILT-IN template, moved by the override of `ollamaUrl`, `customBaseUrl` or
+ *     OPENAI_BASE_URL), SCHEMA 19.1: "a key is never bound to an origin it was not used with". Never the origin the registry gives the id today: from step 3.5b1 the registry can
+ *     be a providers.json that puts any address on any id (config/adoptionOrigin.ts);
  *   - a provider with no address (retired, unknown, a prototype name) is not adopted and its old records stay as they are;
  *   - the order of the old records: keychain `api-key-<id>`, the plaintext map entry, the `providerApiKeys` entry, the old `apiKey` field
  *     (z.ai's); the first one that holds a key wins;
@@ -65,8 +66,16 @@ export interface KeyStoreDeps {
   env: () => Readonly<Record<string, string | undefined>>;
   /** The `envKey` names of the provider in the registry (empty for a provider that has none or is unknown). */
   envNames: (providerId: string) => readonly string[];
-  /** The origin the provider sends to today (override included), or null when it has no address. */
+  /**
+   * The origin the provider sends to today (override included), or null when it has no address. Used where the CURRENT address is what is meant: a logout removes the slot of
+   * today's address too. It is NOT what an adoption binds to: see `adoptionOrigin`.
+   */
   effectiveOrigin: (providerId: string) => string | null;
+  /**
+   * The origin a 3.x record is adopted at (step 3.5b1 O11): the address 3.x really used (the BUILT-IN template of the id and the overrides 3.x knew), never what the registry says today,
+   * because the registry can be a user's providers.json that names any address for any id. Null for an id with no 3.x record to adopt (no template).
+   */
+  adoptionOrigin: (providerId: string) => string | null;
   /** Where the configuration lies (configStoreKind): `ephemeral` reads and writes no approval from a file. */
   kind: () => ConfigStoreKind;
 }
@@ -223,8 +232,8 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
       // session would adopt again, possibly at another address: exactly the copy P2 forbids. Nothing is adopted there; a key stored with /login still works (its slot is read directly).
       if (deps.kind() === 'ephemeral') return;
       if (slotsOf(id).length > 0) return; // bound already, for some origin: never again, never for another
-      const slot = slotOf(id, deps.effectiveOrigin(id));
-      if (slot === null) return; // no address: the old records stay as they are
+      const slot = slotOf(id, deps.adoptionOrigin(id));
+      if (slot === null) return; // no address (or no template): the old records stay as they are
       const backend = deps.secure();
       let key: string | null = null;
       let fromKeychain = false;

@@ -2,11 +2,14 @@
  * The two key rules of the guard (keysGuard.ts): who opens the key store, and who names a key variable. Each rule is shown on made-up files both ways, then on the real
  * tree. The real tree's key variable names are the registry's `envKey` names of the 24 built-in providers.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ALLOWED_KEYCHAIN_IMPORTERS, scanKeyVariableReads, scanKeychainImports, scanKeysTree } from './keysGuard';
 import { BUILT_IN_SOURCE, DECLARATION_ORDER } from '../../config/providerRegistry';
+
+// This file reads the whole source tree: about 3 s on a quiet machine against the 5 s default, so a busy one (a simulator, a CI runner) timed it out (step 3.5b1 review).
+vi.setConfig({ testTimeout: 30_000 });
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const NAMES: ReadonlySet<string> = new Set(DECLARATION_ORDER.flatMap((id) => [...(BUILT_IN_SOURCE.get(id)?.envKey ?? [])]));

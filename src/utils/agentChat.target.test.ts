@@ -42,6 +42,7 @@ import { ApiError } from '../api/apiError';
 import { getOllamaContextLength, streamOllamaNativeChat } from '../api/ollamaNative.js';
 import { resetProviderSource, setProviderSource } from '../config/providerRegistry';
 import { sourceFromTexts } from '../providers/wiring/cloneSource';
+import { activeRunCount, applyWhenIdle, resetRunTracker } from '../config/runTracker';
 
 const KEY_A = 'key-for-provider-a-0001';
 const KEY_B = 'key-for-provider-b-0002';
@@ -470,5 +471,85 @@ describe('an agent turn that goes over the Responses API is signed by the Respon
     await agentChat(messages, 'system', undefined, undefined, undefined, undefined, { providerId: 'gw', model: 'm1', protocol: 'openai', target });
     expect(calls[0].headers['x-api-key']).toBe('key-for-gw-0001');
     expect(calls[0].headers).not.toHaveProperty('Authorization');
+  });
+});
+
+describe('agentChat() and agentChatFallback() are tracked runs (step 3.5b1 O5)', () => {
+  beforeEach(() => { resetRunTracker(); });
+  afterEach(() => { resetRunTracker(); });
+
+  /** fetch that answers only when the test says so; `inFlight` is how many requests are waiting. */
+  function slowFetch(protocol: 'openai' | 'anthropic', refuseFirst = false): { answerAll: () => void; waiting: () => number } {
+    const pending: Array<() => void> = [];
+    let n = 0;
+    global.fetch = vi.fn(async (url: unknown, init?: RequestInit) => {
+      calls.push({ url: String(url), headers: { ...(init?.headers as Record<string, string>) } });
+      n++;
+      await new Promise<void>((resolve) => pending.push(resolve));
+      return refuseFirst && n === 1 ? new Response('this model does not support tools', { status: 400 }) : done(protocol);
+    }) as typeof fetch;
+    return { answerAll: () => { while (pending.length) pending.shift()?.(); }, waiting: () => pending.length };
+  }
+
+  it('agentChat holds the count while its native request is in flight; a swap asked for meanwhile waits and happens once', async () => {
+    useConfig(A);
+    const net = slowFetch('openai');
+    const run = agentChat(messages, 'system');
+    expect(activeRunCount()).toBe(1);
+    await vi.waitFor(() => expect(net.waiting()).toBe(1));
+    expect(activeRunCount()).toBe(1);
+    const swap = vi.fn();
+    expect(applyWhenIdle({ swap })).toBe('deferred');
+    net.answerAll();
+    const res = await run;
+    expect(res.usedNativeTools).toBe(true);
+    expect(swap).toHaveBeenCalledTimes(1);
+    expect(activeRunCount()).toBe(0);
+  });
+
+  it('agentChatFallback reached directly holds the count too', async () => {
+    useConfig(A);
+    const net = slowFetch('openai');
+    const run = agentChatFallback(messages, 'system');
+    expect(activeRunCount()).toBe(1);
+    await vi.waitFor(() => expect(net.waiting()).toBe(1));
+    const swap = vi.fn();
+    expect(applyWhenIdle({ swap })).toBe('deferred');
+    net.answerAll();
+    await run;
+    expect(swap).toHaveBeenCalledTimes(1);
+    expect(activeRunCount()).toBe(0);
+  });
+
+  it('the fallback that agentChat falls back to nests: 2 while it is in flight, 0 at the end, one swap', async () => {
+    useConfig(A);
+    const net = slowFetch('openai', true);
+    const run = agentChat(messages, 'system');
+    await vi.waitFor(() => expect(net.waiting()).toBe(1));
+    net.answerAll(); // the 400 comes back; the text-tool request follows
+    await vi.waitFor(() => expect(calls.length).toBe(2));
+    await vi.waitFor(() => expect(net.waiting()).toBe(1));
+    expect(activeRunCount()).toBe(2);
+    const swap = vi.fn();
+    expect(applyWhenIdle({ swap })).toBe('deferred');
+    net.answerAll();
+    const res = await run;
+    expect(res.usedNativeTools).toBe(false);
+    expect(activeRunCount()).toBe(0);
+    expect(swap).toHaveBeenCalledTimes(1);
+  });
+
+  it('a turn refused before any request (no key for the address) leaves no count behind', async () => {
+    useConfig(A);
+    cfg.keys[A] = '';
+    global.fetch = vi.fn() as typeof fetch;
+    const run = agentChat(messages, 'system');
+    expect(activeRunCount()).toBe(1);
+    await expect(run).rejects.toBeInstanceOf(ApiError);
+    expect(activeRunCount()).toBe(0);
+    const direct = agentChatFallback(messages, 'system');
+    expect(activeRunCount()).toBe(1);
+    await expect(direct).rejects.toBeInstanceOf(ApiError);
+    expect(activeRunCount()).toBe(0);
   });
 });

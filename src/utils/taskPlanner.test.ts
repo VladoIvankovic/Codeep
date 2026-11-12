@@ -12,6 +12,7 @@ vi.mock('../config/index', () => ({
   resolveBaseUrl: plannerMocks.resolveBaseUrl,
 }));
 import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from '../config/providerRegistry';
+import { activeRunCount, applyWhenIdle, resetRunTracker } from '../config/runTracker';
 import {
   canStartTask,
   getNextTask,
@@ -465,5 +466,39 @@ describe('planTasks signs its request from the snapshot of the entry (step 3.3e)
     const target = { providerId: 'z.ai', protocol: 'openai' as const, baseUrl: 'https://snap.invalid', origin: 'https://snap.invalid', auth: 'bearer' as const, apiKey: 'snap-key', headers: { Authorization: 'Bearer snap-key' }, omitted: [] };
     await planTasks('Build', project, { providerId: 'z.ai', model: 'glm-5.3', protocol: 'openai', target });
     expect(sent[0]).toEqual({ url: 'https://snap.invalid/chat/completions', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer snap-key' } });
+  });
+});
+
+describe('planTasks is a tracked run (step 3.5b1 O5)', () => {
+  beforeEach(() => { resetRunTracker(); });
+  afterEach(() => { resetRunTracker(); });
+
+  const asking = { providerId: 'z.ai', model: 'glm-5.3', protocol: 'openai' as const };
+  const project = { name: 'Codeep', type: 'typescript', structure: 'src/' };
+
+  it('holds the count from the call to the end of the answer; a swap asked for meanwhile waits and happens once', async () => {
+    plannerMocks.getApiKey.mockReturnValue('planner-key-0001');
+    plannerMocks.resolveBaseUrl.mockReturnValue('https://planner.invalid/v1');
+    let answer!: (r: Response) => void;
+    global.fetch = vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; })) as typeof fetch;
+    const run = planTasks('Build the requested feature', project, asking);
+    expect(activeRunCount()).toBe(1);
+    await vi.waitFor(() => expect(global.fetch).toHaveBeenCalled());
+    const swap = vi.fn();
+    expect(applyWhenIdle({ swap })).toBe('deferred');
+    answer({ ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ tasks: [{ id: 1, description: 'one', dependencies: [] }] }) } }] }) } as Response);
+    await run;
+    expect(swap).toHaveBeenCalledTimes(1);
+    expect(activeRunCount()).toBe(0);
+  });
+
+  it('a planner that fails early (no key) leaves no count behind', async () => {
+    plannerMocks.getApiKey.mockReturnValue('');
+    plannerMocks.resolveBaseUrl.mockReturnValue('https://planner.invalid/v1');
+    global.fetch = vi.fn() as typeof fetch;
+    const run = planTasks('Build the requested feature', project, asking);
+    expect(activeRunCount()).toBe(1);
+    await run.catch(() => undefined);
+    expect(activeRunCount()).toBe(0);
   });
 });
