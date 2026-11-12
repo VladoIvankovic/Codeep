@@ -49,6 +49,17 @@ describe('parseLaunchArgs — the subcommands that were there before', () => {
     expect(parseLaunchArgs(['-p', 'keys'])).toMatchObject({ kind: 'chat', prompt: 'keys' });
   });
 
+  it('hands provider its words, before --help and --version (step 3.5b2), and a prompt that merely contains "provider" stays a prompt', () => {
+    expect(parseLaunchArgs(['provider'])).toEqual({ kind: 'provider', args: [] });
+    expect(parseLaunchArgs(['provider', 'list', '--json'])).toEqual({ kind: 'provider', args: ['list', '--json'] });
+    expect(parseLaunchArgs(['provider', '--help'])).toEqual({ kind: 'provider', args: ['--help'] });
+    expect(parseLaunchArgs(['provider', '-v'])).toEqual({ kind: 'provider', args: ['-v'] });
+    expect(parseLaunchArgs(['provider', 'import', '-', '--yes'])).toEqual({ kind: 'provider', args: ['import', '-', '--yes'] });
+    expect(parseLaunchArgs(['--', 'provider', 'list'])).toMatchObject({ kind: 'chat', prompt: 'provider list' });
+    expect(parseLaunchArgs(['-p', 'provider'])).toMatchObject({ kind: 'chat', prompt: 'provider' });
+    expect(parseLaunchArgs(['--yolo', 'provider'])).toMatchObject({ kind: 'chat' });
+  });
+
   it('hands account its subcommand', () => {
     expect(parseLaunchArgs(['account'])).toEqual({ kind: 'account', args: [] });
     expect(parseLaunchArgs(['account', 'sync'])).toEqual({ kind: 'account', args: ['sync'] });

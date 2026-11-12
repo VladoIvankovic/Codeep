@@ -19,7 +19,7 @@
  * Imports: src/providers, the registry and the run tracker: no configuration store, no key store, so the compiled package can load it in a bare directory.
  */
 import * as os from 'os';
-import { loadProvidersFile, providersFilePath, safeText } from '../providers/index';
+import { loadProvidersFileWithDigest, providersFilePath, safeText } from '../providers/index';
 import type { Diagnostic, FileLoad, LoadedProvider, ParseResult, ProviderConfig } from '../providers/index';
 import { BUILT_IN_SOURCE, currentProviderSource, providerFor, providerInfo, setProviderSource } from './providerRegistry';
 import type { ProviderSource } from './providerRegistry';
@@ -47,6 +47,11 @@ export interface ProviderFileState {
   readonly disabled: readonly DisabledProviderInfo[];
   /** What the file looked like when it was read (a writer compares it before writing); null when there was no file to read. */
   readonly stat: { readonly mtimeMs: number; readonly size: number } | null;
+  /**
+   * The sha256 of the bytes this state was read from (step 3.5b2 O4c), null when no file was loaded. A command that shows the file to the user and then writes it passes the digest of
+   * ITS OWN read as `expect` (src/providers/storeFs.ts); the state installed at the start of the program is not that read and is never used for it.
+   */
+  readonly sha256: string | null;
 }
 
 /** Where the file is: `$CODEEP_CONFIG_DIR/providers.json`, else `~/.codeep/providers.json` (SCHEMA 1). */
@@ -59,8 +64,9 @@ export function defaultProvidersPath(env: { readonly [name: string]: string | un
  * keeps identifiers as written and does not say a word (the open rule of 3.5a, SCHEMA rev D: "defaultModel / model id without whitespace or control characters"), and a default model is
  * WRITTEN into the saved settings when the provider becomes the choice, then shown by the status line and sent in the request. Until the loader refuses them, such a provider is
  * disabled here, with this reason, so that the bytes never reach the settings or a terminal (step 3.5b1 review C-CV7).
+ * Exported for `codeep provider add|import` (step 3.5b2): a provider this module would disable is never written by them either, so both sides use this one rule.
  */
-function unsafeIdentifier(config: ProviderConfig): string | null {
+export function unsafeIdentifier(config: ProviderConfig): string | null {
   const clean = (value: unknown): boolean => typeof value !== 'string' || safeText(value, Number.MAX_SAFE_INTEGER) === value;
   if (!clean(config.defaultModel)) return 'its default model holds control or invisible characters';
   for (const model of config.models.list) {
@@ -118,23 +124,28 @@ export interface Selection {
  * Reads the file (once) and decides what the registry reads. Never throws; changes nothing.
  *
  * @param file where the file is (default: `defaultProvidersPath()`); a test passes its own.
- * @param read how the file is loaded (default: the loader's `loadProvidersFile`, client `cli`).
+ * @param read how the file is loaded (default: `loadProvidersFileWithDigest`, client `cli`: the loader's door, which also gives the sha256 of the bytes it read; step 3.5b2).
+ *             A reader that gives no digest leaves `sha256` null.
  */
-export function selectProviderSource(file: string = defaultProvidersPath(), read: (path: string) => FileLoad = (path) => loadProvidersFile(path, { client: 'cli' })): Selection {
-  let loaded: FileLoad;
+export function selectProviderSource(
+  file: string = defaultProvidersPath(),
+  read: (path: string) => FileLoad & { readonly sha256?: string | null } = (path) => loadProvidersFileWithDigest(path, { client: 'cli' }),
+): Selection {
+  let loaded: FileLoad & { readonly sha256?: string | null };
   try {
     loaded = read(file);
   } catch {
     loaded = { status: 'unreadable', path: file, diagnostics: [{ level: 'error', path: '', message: 'the file cannot be read', code: 'invalid-json' }] };
   }
   if (loaded.status === 'missing') {
-    return { source: BUILT_IN_SOURCE, state: { kind: 'built-in', path: file, diagnostics: [], readOnly: false, disabled: [], stat: null } };
+    return { source: BUILT_IN_SOURCE, state: { kind: 'built-in', path: file, diagnostics: [], readOnly: false, disabled: [], stat: null, sha256: null } };
   }
   if (loaded.status === 'unreadable') {
-    return { source: emptySource(), state: { kind: 'unreadable', path: file, diagnostics: loaded.diagnostics, readOnly: false, disabled: [], stat: null } };
+    return { source: emptySource(), state: { kind: 'unreadable', path: file, diagnostics: loaded.diagnostics, readOnly: false, disabled: [], stat: null, sha256: null } };
   }
+  const sha256 = typeof loaded.sha256 === 'string' ? loaded.sha256 : null;
   if (!loaded.result.fileValid) {
-    return { source: emptySource(), state: { kind: 'unreadable', path: file, diagnostics: loaded.result.diagnostics, readOnly: false, disabled: [], stat: loaded.stat } };
+    return { source: emptySource(), state: { kind: 'unreadable', path: file, diagnostics: loaded.result.diagnostics, readOnly: false, disabled: [], stat: loaded.stat, sha256 } };
   }
   const unsafe = unsafeProviders(loaded.result);
   return {
@@ -148,6 +159,7 @@ export function selectProviderSource(file: string = defaultProvidersPath(), read
         .filter((p) => p.disabled !== null || unsafe.has(p.index))
         .map((p) => (p.disabled !== null ? disabledInfo(p) : { index: p.index, id: p.id, name: p.name, reason: unsafe.get(p.index) as string })),
       stat: loaded.stat,
+      sha256,
     },
   };
 }
@@ -167,7 +179,7 @@ export function registryIsOurs(): boolean {
 
 /** The state of the source the registry reads now (`built-in` until a file has been selected and installed). */
 export function providerFileState(): ProviderFileState {
-  if (current === null) current = { kind: 'built-in', path: defaultProvidersPath(), diagnostics: [], readOnly: false, disabled: [], stat: null };
+  if (current === null) current = { kind: 'built-in', path: defaultProvidersPath(), diagnostics: [], readOnly: false, disabled: [], stat: null, sha256: null };
   return current;
 }
 

@@ -37,6 +37,19 @@ function fileWith(...providers: unknown[]): string {
   return file;
 }
 
+describe('ProviderFileState.sha256 (step 3.5b2 O4c): the digest of the bytes the state was read from', () => {
+  it('is the sha256 of the raw bytes for a file that loads (a byte order mark included), null without a file', async () => {
+    const { createHash } = await import('crypto');
+    const { readFileSync } = await import('fs');
+    const file = fileWith(minimal('a'));
+    expect(selectProviderSource(file).state.sha256).toBe(createHash('sha256').update(readFileSync(file)).digest('hex'));
+    const bom = join(tempDir(), 'providers.json');
+    writeFileSync(bom, `\ufeff${serialize({ schemaVersion: 1, providers: [minimal('b')] })}`);
+    expect(selectProviderSource(bom).state.sha256).toBe(createHash('sha256').update(readFileSync(bom)).digest('hex'));
+    expect(selectProviderSource(join(tempDir(), 'providers.json')).state.sha256).toBeNull();
+  });
+});
+
 describe('selectProviderSource (O1): what the registry reads', () => {
   it('a file that does not exist: the built-in set, state built-in, nothing in the diagnostics', () => {
     const file = join(tempDir(), 'providers.json');

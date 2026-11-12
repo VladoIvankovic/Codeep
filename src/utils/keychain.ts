@@ -58,9 +58,20 @@ export interface SecureStorage {
   setApiKey(name: string, apiKey: string): Promise<void>;
   deleteApiKey(name: string): Promise<void>;
   hasApiKey(name: string): Promise<boolean>;
+  /** Like `hasApiKey`, but a keychain read that FAILS throws instead of reading as "no key" (an access refused, an unanswered prompt). For a caller that must not
+   *  take "cannot tell" for "free" (config/keyStore.ts moveSlot, step 3.5b2 review C-1). Optional — only SmartStorage implements it. */
+  hasApiKeyStrict?(name: string): Promise<boolean>;
   /** Whether the OS keychain is usable (vs the plaintext-config fallback).
    *  Optional — only SmartStorage (what createSecureStorage returns) implements it. */
   isKeychainAvailable?(): Promise<boolean>;
+}
+
+/** Whether an error of the keyring says "there is no such item" (the keyring crate's NoEntry; its message reads "No matching entry found in secure storage"). */
+function isNoEntry(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 'NoEntry') return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /\bNoEntry\b|no matching entry/i.test(message);
 }
 
 class KeychainStorage implements SecureStorage {
@@ -74,7 +85,10 @@ class KeychainStorage implements SecureStorage {
       if (!kr) return null;
       const account = this.getAccountName(name);
       const entry = new kr.AsyncEntry(SERVICE_NAME, account);
-      return await entry.getPassword();
+      // @napi-rs/keyring declares Promise<string | undefined> (a missing item may resolve undefined): one answer for "no item" here, null, so `hasApiKey` and every
+      // caller that compares with null see a missing item as missing (step 3.5b2 final check; readStrict below does the same)
+      const value: unknown = await entry.getPassword();
+      return typeof value === 'string' ? value : null;
     } catch (error) {
       logger.debug(`Failed to get API key from keychain: ${error}`);
       return null;
@@ -108,6 +122,23 @@ class KeychainStorage implements SecureStorage {
   async hasApiKey(name: string): Promise<boolean> {
     const key = await this.getApiKey(name);
     return key !== null && key.length > 0;
+  }
+
+  /**
+   * The read without the swallow: null only for a MISSING item; any other failure (and a keyring that cannot be loaded) throws. @napi-rs/keyring declares
+   * `getPassword(): Promise<string | undefined>` (a Rust `Option<String>`: a missing item resolves `undefined`), while its doc comment still speaks of a NoEntry error: both mean
+   * "no item here" and give null, so a real move to an empty address is not refused for the wrong reason (step 3.5b2, a question of the final check).
+   */
+  async readStrict(name: string): Promise<string | null> {
+    const kr = await loadKeyring();
+    if (!kr) throw new Error('keyring unavailable');
+    try {
+      const value: unknown = await new kr.AsyncEntry(SERVICE_NAME, this.getAccountName(name)).getPassword();
+      return typeof value === 'string' ? value : null;
+    } catch (error) {
+      if (isNoEntry(error)) return null;
+      throw error;
+    }
   }
 }
 
@@ -281,6 +312,16 @@ class SmartStorage implements SecureStorage {
     if (this.useKeychain) {
       const hasKeychain = await this.keychain.hasApiKey(name);
       if (hasKeychain) return true;
+    }
+    return this.fallback.hasApiKey(name);
+  }
+
+  /** `hasApiKey` where a FAILED keychain read throws (it is not "no key"): see SecureStorage.hasApiKeyStrict. */
+  async hasApiKeyStrict(name: string): Promise<boolean> {
+    await this.ensureKeychainTested();
+    if (this.useKeychain) {
+      const key = await this.keychain.readStrict(name);
+      if (typeof key === 'string' && key.length > 0) return true;
     }
     return this.fallback.hasApiKey(name);
   }

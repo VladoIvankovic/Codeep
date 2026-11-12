@@ -93,6 +93,10 @@ describe('oneLine drops the characters that are invisible or reorder text (revie
     expect(oneLine(text)).toBe(expected);
   });
 
+  it('and the ones outside those ranges (review A-4 of 3.5b2): soft hyphen, Arabic letter mark, Mongolian vowel separator, U+2065, U+206A-U+206F, interlinear annotation, tags', () => {
+    for (const c of [0x00ad, 0x061c, 0x180e, 0x2065, 0x206a, 0x206f, 0xfff9, 0xfffb, 0xe0001, 0xe007f]) expect(oneLine(`A${String.fromCodePoint(c)}B`), c.toString(16)).toBe('AB');
+  });
+
   it('the joiners that emoji and some scripts need stay', () => {
     const family = '👨\u200d👩\u200d👧';
     expect(oneLine(family)).toBe(family);

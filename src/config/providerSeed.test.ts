@@ -6,7 +6,7 @@ import { loadProvidersFile, parse } from '../providers/index';
 import { updateProvidersFile } from '../providers/storeFs';
 import { LEGACY_TEMPLATE_TEXTS } from './legacyTemplates/bundle';
 import { BUILT_IN_SOURCE, DECLARATION_ORDER } from './providerRegistry';
-import { seedElements, templateElement } from './providerSeed';
+import { allTemplateElements, seedElements, templateElement } from './providerSeed';
 
 const roots: string[] = [];
 afterAll(() => { for (const dir of roots) rmSync(dir, { recursive: true, force: true }); });
@@ -52,6 +52,35 @@ describe('seedElements (O4): the templates of the keys the user has, plus the ac
     expect(parsed.fileValid).toBe(true);
     expect(parsed.providers.every((p) => p.disabled === null)).toBe(true);
     expect(parsed.diagnostics.filter((d) => d.level === 'error')).toEqual([]);
+  });
+});
+
+describe('allTemplateElements (step 3.5b2 O4e): every built-in template, the seed of a file a command creates', () => {
+  it('is all 24 templates, in DECLARATION_ORDER, each exactly as JSON.parse reads it, fresh objects on every call', () => {
+    const all = allTemplateElements();
+    expect(DECLARATION_ORDER).toHaveLength(24);
+    expect(idsOf(all)).toEqual([...DECLARATION_ORDER]);
+    for (let i = 0; i < all.length; i++) expect(all[i]).toEqual(templateElement(DECLARATION_ORDER[i]));
+    (all[0] as { name: string }).name = 'changed';
+    expect((allTemplateElements()[0] as { name: string }).name).not.toBe('changed');
+    expect(allTemplateElements()[3]).not.toBe(allTemplateElements()[3]);
+  });
+
+  it('a file created from it by the writer gives the registry the same 24 providers as the built-in set, plus the change', () => {
+    const dir = tempDir();
+    const file = join(dir, 'providers.json');
+    const result = updateProvidersFile(file, { kind: 'add', element: { id: 'acme', name: 'Acme', protocols: [{ protocol: 'openai-chat', baseUrl: 'https://acme.example/v1' }] } }, { seed: allTemplateElements() });
+    expect(result).toMatchObject({ ok: true, created: true });
+    const loaded = loadProvidersFile(file, { client: 'cli' });
+    expect(loaded.status).toBe('loaded');
+    if (loaded.status !== 'loaded') return;
+    expect(loaded.result.providers.map((p) => p.id)).toEqual([...DECLARATION_ORDER, 'acme']);
+    expect(loaded.result.providers.every((p) => p.disabled === null)).toBe(true);
+    for (let i = 0; i < DECLARATION_ORDER.length; i++) expect(loaded.result.providers[i].config).toEqual(BUILT_IN_SOURCE.get(DECLARATION_ORDER[i]));
+  });
+
+  it('seedElements is unchanged (3.6 decides how narrow its first file is): the configured ids and the active one only', () => {
+    expect(idsOf(seedElements(['deepseek'], 'z.ai'))).toEqual(['z.ai', 'deepseek']);
   });
 });
 

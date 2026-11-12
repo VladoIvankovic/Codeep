@@ -16,7 +16,7 @@ import { isSafeProjectDir, readProjectFile, writeFileNoFollow, writeProjectFile 
 import { ensurePrivateDir, writePrivateFile } from '../utils/privateFiles';
 import { configStoreKind, openConfigStore } from './configStore';
 import { createKeyStore } from './keyStore';
-import type { KeyConfig, KeyStore } from './keyStore';
+import type { KeyConfig, KeyStore, MoveSlotResult } from './keyStore';
 import { originOf } from './keyOrigin';
 import { adoptionOriginOf } from './adoptionOrigin';
 import type { AdoptionOverrides } from './adoptionOrigin';
@@ -800,6 +800,15 @@ export function keySyncForcedOffByEnv(): boolean {
  */
 export async function clearApiKey(providerId: string): Promise<boolean> {
   return keyStore().clear(providerId);
+}
+
+/**
+ * Moves the ONE stored key of (provider, `from`) to (provider, `to`) after the provider's address changed (step 3.5b2 O8: `codeep provider set-url`, only on the user's explicit
+ * yes): copy, read back, then delete that one record; the cache is updated. Never `clearApiKey` (that is a logout of every origin). Call it after `loadAllApiKeys` (O12): the
+ * move adopts the provider's 3.x record first in any case. What happened is the result (config/keyStore.ts `MoveSlotResult`); the key is never in it.
+ */
+export async function moveApiKeySlot(providerId: string, from: string, to: string): Promise<MoveSlotResult> {
+  return keyStore().moveSlot(providerId, from, to);
 }
 
 export async function isConfiguredAsync(providerId: string, origin: string | null): Promise<boolean> {

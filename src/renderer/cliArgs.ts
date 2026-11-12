@@ -22,6 +22,7 @@
  *   codeep … --help | -h        anywhere before `--`
  *   codeep account [sub]        args[0] only
  *   codeep keys [list|approve|revoke …]   args[0] only — which environment variables may supply a key for which address (step 3.4)
+ *   codeep provider [list|show|add|import|remove|set-url …]   args[0] only — the providers of providers.json (step 3.5b2)
  *   codeep acp                  args[0] only — removed in 4.0; main.ts prints that and exits 2
  *   codeep [--yolo] [-p <text> | --prompt <text> | --prompt=<text>] [-- <words…>]
  *   codeep [--yolo] [--prompt-file <path> | --prompt-file=<path>]
@@ -40,6 +41,7 @@ export type LaunchArgs =
   | { kind: 'hook'; args: string[] }
   | { kind: 'usage'; args: string[] }
   | { kind: 'keys'; args: string[] }
+  | { kind: 'provider'; args: string[] }
   | { kind: 'version' }
   | { kind: 'help' }
   | { kind: 'account'; args: string[] }
@@ -68,6 +70,7 @@ export function parseLaunchArgs(args: string[]): LaunchArgs {
   if (args[0] === 'hook') return { kind: 'hook', args: args.slice(1) };
   if (args[0] === 'usage') return { kind: 'usage', args: args.slice(1) };
   if (args[0] === 'keys') return { kind: 'keys', args: args.slice(1) };
+  if (args[0] === 'provider') return { kind: 'provider', args: args.slice(1) };
 
   let version = false;
   let help = false;

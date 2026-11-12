@@ -94,6 +94,9 @@ import { enumerateRecipes, factsOf, modelsFor } from './cloneSuite';
 import { BUILT_IN_IDS, baseIdOf, cloneId, isCloneId, makeCloneSource } from './cloneSource';
 import { FAKE_KEY } from './corpusMocks';
 
+// The clone run is a few hundred requests: about 0.2 s alone, but 5.5 s against the 5 s default once in a full parallel run of 3.5b2 (an owner item from the writer's report).
+vi.setConfig({ testTimeout: 30_000 });
+
 let teardown: () => void;
 const source = makeCloneSource();
 beforeAll(() => { teardown = setupCloneHarness(); setProviderSource(source); });

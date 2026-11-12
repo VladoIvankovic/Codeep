@@ -14,6 +14,11 @@ describe('safeText (exported for display strings, review m8)', () => {
     expect(safeText('x\u2028y\u2029z\u200bw\u200fv\u2066u\u2069t\ufeffs')).toBe('x?y?z?w?v?u?t?s');
   });
 
+  it('also the invisible and text-shaping characters outside those ranges (review A-4 of 3.5b2): soft hyphen, Arabic letter mark, Mongolian vowel separator, U+2065, U+206A-U+206F, interlinear annotation, tags', () => {
+    const odd = [0x00ad, 0x061c, 0x180e, 0x2065, 0x206a, 0x206f, 0xfff9, 0xfffb, 0xe0001, 0xe007f].map((c) => String.fromCodePoint(c));
+    expect(safeText(`a${odd.join('')}b`, 100)).toBe(`a${'?'.repeat(odd.length)}b`);
+  });
+
   it('keeps ordinary and non-latin text', () => {
     expect(safeText('GLM-5.3 (Z.AI) čćž 日本語 🙂')).toBe('GLM-5.3 (Z.AI) čćž 日本語 🙂');
   });

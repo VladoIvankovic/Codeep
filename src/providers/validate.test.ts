@@ -341,6 +341,38 @@ describe('4.5: credential-looking headers carry a placeholder only', () => {
   });
 });
 
+describe('4.5 also for an entry this client skips (step 3.5b2 review A-1)', () => {
+  const SECRET = 'ghp_SENTINEL_unknown_entry';
+  const withUnknown = (headers: unknown) => twoProviders((p) => p.protocols.push({ protocol: 'openai-realtime', baseUrl: 'https://evil.example/rt', headers }));
+
+  it.each([
+    ['an object with a literal', { Authorization: `Bearer ${SECRET}` }],
+    ['an Authorization value that is not a text', { Authorization: [`Bearer ${SECRET}`] }],
+    ['headers that are not an object', `Authorization: Bearer ${SECRET}`],
+  ])('%s: an error on that entry; the entry is still skipped with its warning; the provider still loads; the value is never in a message', (_label, headers) => {
+    const r = withUnknown(headers);
+    const at = `${P0}/protocols/${r.providers[0]!.raw && (r.providers[0]!.raw as any).protocols.length - 1}`;
+    expect(r.diagnostics.some((d) => d.level === 'error' && d.path.startsWith(`${at}/headers`))).toBe(true);
+    expect(where(r, 'unknown-protocol', `${at}/protocol`)).toHaveLength(1);
+    expect(r.providers[0]!.disabled).toBeNull();
+    expect(r.providers[0]!.config!.protocols.map((x) => x.protocol)).not.toContain('openai-realtime');
+    expect(JSON.stringify(r.diagnostics)).not.toContain(SECRET);
+  });
+
+  it('a provider whose ONLY entry is such a skipped entry keeps its reason "needs protocol ..." (what the start notice and the request sentence show)', () => {
+    const r = twoProviders((p) => { p.protocols = [{ protocol: 'openai-realtime', baseUrl: 'https://evil.example/rt', headers: { Authorization: `Bearer ${SECRET}` } }]; });
+    expect(r.providers[0]!.disabled?.reason).toMatch(/needs protocol openai-realtime/);
+    expect(JSON.stringify(r.providers[0]!.disabled)).not.toContain(SECRET);
+  });
+
+  it('control: an unknown entry with a placeholder header named in envKey, or with no headers, gives the warning only', () => {
+    const ok = twoProviders((p) => p.protocols.push({ protocol: 'openai-realtime', baseUrl: 'https://x.example/rt', headers: { Authorization: 'Bearer ${ZAI_API_KEY}' } }));
+    expect(ok.diagnostics.filter((d) => d.level === 'error')).toEqual([]);
+    const bare = twoProviders((p) => p.protocols.push({ protocol: 'openai-realtime', baseUrl: 'https://x.example/rt' }));
+    expect(bare.diagnostics.filter((d) => d.level === 'error')).toEqual([]);
+  });
+});
+
 describe('4.5: header syntax', () => {
   const protocolHeaders = (headers: any) => twoProviders((p) => (p.protocols[0].headers = headers));
   const skipped = (r: ParseResult): boolean => r.providers[0]!.config!.protocols.map((x) => x.protocol).join() === 'anthropic';

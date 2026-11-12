@@ -25,8 +25,9 @@ export const IDENTITY_MODEL_MAX = 200;
 // eslint-disable-next-line no-control-regex
 const LINE_BREAKERS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 // Invisible or text-reordering characters that are dropped (not turned into a space): zero-width space, left-to-right and right-to-left marks, the embedding and
-// override controls, the word joiner and the invisible operators, the isolates, the byte order mark. U+200C and U+200D are kept.
-const INVISIBLE = /[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+// override controls, the word joiner and the invisible operators, the isolates and the other format characters up to U+206F, the byte order mark, and (step 3.5b2 review A-4)
+// the soft hyphen, the Arabic letter mark, the Mongolian vowel separator, the interlinear annotation characters and the tag characters. U+200C and U+200D are kept.
+const INVISIBLE = /[\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff\u00ad\u061c\u180e\ufff9-\ufffb\u{e0000}-\u{e007f}]/gu;
 
 /** `text` on one line: control characters and line or paragraph separators become a space, invisible and direction characters are dropped, trimmed, at most `max` code points. */
 export function oneLine(text: string, max: number = IDENTITY_NAME_MAX): string {

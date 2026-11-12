@@ -303,6 +303,9 @@ export function sanitizeProtocol(raw: unknown, path: string, sink: Sink, envKeys
       sink, 'warning', path + pointer('protocol'), 'unknown-protocol',
       `unknown protocol ${q(raw.protocol)}; entry skipped${hint ? `; did you mean '${hint}'?` : ''}`,
     );
+    // The header rules of 4.5 hold for an entry this client skips as well, like the key-material properties above: a literal credential in a header of an
+    // entry nobody here can use is still a secret in a file that may be synced or shared, and a client that rewrites the file would carry it on (step 3.5b2 review A-1).
+    if (hasOwn(raw, 'headers')) checkHeaders(raw.headers, path + pointer('headers'), sink, envKeys);
     return { entry: null, unknownName: raw.protocol };
   } else {
     emit(sink, 'error', path + pointer('protocol'), 'invalid-field', `must be one of ${PROTOCOL_IDS.map((p) => `"${p}"`).join(', ')}`);

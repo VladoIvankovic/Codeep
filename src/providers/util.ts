@@ -77,9 +77,12 @@ export function safeText(value: string, max = 60): string {
       break;
     }
     const c = ch.codePointAt(0) as number;
+    // also the invisible or text-shaping characters that are not in the ranges above: the soft hyphen, the Arabic letter mark (a bidi control), the Mongolian vowel
+    // separator, the deprecated format characters up to U+206F, the interlinear annotation characters and the tag characters (step 3.5b2 review A-4)
     const bad =
       c < 0x20 || (c >= 0x7f && c <= 0x9f) || (c >= 0x200b && c <= 0x200f) ||
-      (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x2069) || c === 0xfeff;
+      (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c === 0xfeff ||
+      c === 0x00ad || c === 0x061c || c === 0x180e || (c >= 0xfff9 && c <= 0xfffb) || (c >= 0xe0000 && c <= 0xe007f);
     out += bad ? '?' : ch;
     count++;
   }

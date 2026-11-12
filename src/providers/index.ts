@@ -67,13 +67,17 @@ export {
 } from './loader';
 export type { FileLoad, ParseOptions } from './loader';
 
-// editing the file (step 3.5b1; SCHEMA 1 "Writing"): the pure operations over a parsed root, and the one function that writes the file around them
+// editing the file (step 3.5b1; SCHEMA 1 "Writing"): the pure operations over a parsed root, and the one function that writes the file around them.
+// Step 3.5b2 adds `remove-at`, `batch`, `rawProtocolIndex`, the `expect` option of the writer and the reader that gives the digest of the bytes it read.
 export {
   addProvider,
   applyOperation,
   indexOfProvider,
   jsonProblem,
+  MAX_BATCH,
+  rawProtocolIndex,
   rawProvider,
+  removeAt,
   removeProvider,
   replaceProvider,
   rootOf,
@@ -82,9 +86,9 @@ export {
   setProtocolBaseUrl,
   touchedElement,
 } from './store';
-export type { JsonRoot, Operation, OperationFailure, OperationFailureCode, OperationResult, OperationSuccess } from './store';
-export { realFs, updateProvidersFile } from './storeFs';
-export type { FsOps, StoreFailure, StoreFailureCode, StoreOptions, StoreResult, StoreSuccess } from './storeFs';
+export type { JsonRoot, Operation, OperationFailure, OperationFailureCode, OperationResult, OperationSuccess, SingleOperation } from './store';
+export { loadProvidersFileWithDigest, realFs, updateProvidersFile } from './storeFs';
+export type { DigestedFileLoad, ExpectedFile, FsOps, StoreFailure, StoreFailureCode, StoreOptions, StoreResult, StoreSuccess } from './storeFs';
 
 // validator (SCHEMA 18)
 export { protocolHint, validateDocument } from './validate';

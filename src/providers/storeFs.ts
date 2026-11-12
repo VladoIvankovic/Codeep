@@ -34,6 +34,12 @@
  * last look at the file (step 6) and the `rename` there is one call; a writer that replaces the file in exactly that moment has its change replaced by ours, with `ok` true. The `.bak`
  * holds the bytes this call loaded, so it does NOT hold such a change either. Everything before that moment is detected and handled as O3.6 asks.
  *
+ * A CALLER THAT WAITED FOR A HUMAN (step 3.5b2: `codeep provider ...` shows the file, asks, then writes) passes `expect`: what the user SAW. `{ sha256 }` is the digest of the bytes
+ * the preview was printed from (`loadProvidersFileWithDigest`, the same read); `{ missing: true }` says the user saw that there was no file. Then the change is never applied to
+ * anything else: if the file at the first read is not those bytes (or exists although the user saw none, or is gone although the user saw one), if it changes before the rename
+ * (step 6), or if another writer creates it first (EEXIST at the `link`), nothing is written and the call answers `conflict` ("the file changed while you were deciding"): the
+ * re-application of step 6 is right for a change the user never looked at, not for one the user approved line by line (3.5b1 review C-CV9). Without `expect` nothing changes.
+ *
  * Not done on purpose: no `fsync` of the folder (a crash may lose the rename, never leaves half a file); the mode of the target is that of the temporary file (0600) whatever it was before.
  * Imports: node:fs, node:path, node:crypto and the pure half only.
  */
@@ -41,7 +47,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import { MAX_FILE_BYTES, parse } from './loader';
-import type { Diagnostic, ParseResult } from './types';
+import type { FileLoad, ParseOptions } from './loader';
+import type { Diagnostic, DiagnosticCode, ParseResult } from './types';
 import { applyOperation, sameJson, touchedElement } from './store';
 import type { JsonRoot, Operation, OperationFailureCode } from './store';
 
@@ -79,6 +86,9 @@ export const realFs: FsOps = {
   mkdir: (dir) => { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); },
 };
 
+/** What the user saw before deciding (see the header): the digest of the bytes of the file, or that there was no file. */
+export type ExpectedFile = { readonly sha256: string } | { readonly missing: true };
+
 export interface StoreOptions {
   /** File system calls (default: the real ones). */
   fs?: FsOps;
@@ -86,6 +96,8 @@ export interface StoreOptions {
   pid?: number;
   /** The providers a file that does not exist yet starts from. Without it a missing file is not created. */
   seed?: readonly unknown[];
+  /** The file the change was decided on (step 3.5b2). With it, a file that is not that one is a conflict and the change is never applied to other content. */
+  expect?: ExpectedFile;
 }
 
 export type StoreFailureCode =
@@ -114,6 +126,8 @@ export interface StoreSuccess {
   readonly backupPath: string | null;
   readonly bytes: number;
   readonly touchedId: string;
+  /** Every provider the operation touched (a batch: all of them, in order). */
+  readonly touchedIds: readonly string[];
   readonly warnings: readonly Diagnostic[];
 }
 
@@ -387,12 +401,21 @@ function refused(failure: { code: OperationFailureCode; message: string; diagnos
   return fail('refused', `Nothing was written: ${failure.message}.`, { refusal: failure.code, ...(failure.diagnostics ? { diagnostics: failure.diagnostics } : {}) });
 }
 
+/** The answer when the file is not the one the user decided on (`expect`; step 3.5b2). */
+const changedWhileDeciding = (): StoreFailure =>
+  fail('conflict', 'Nothing was written: the file changed while you were deciding; run the command again.');
+
 /**
  * Applies one operation to the providers file at `file`, creating it from `options.seed` when it does not exist. Never throws. The steps and their guarantees are in the header.
  */
 export function updateProvidersFile(file: string, op: Operation, options: StoreOptions = {}): StoreResult {
   const ops = options.fs ?? realFs;
   const pid = options.pid ?? process.pid;
+  const expected = options.expect;
+  const expectSha = expected !== undefined && typeof (expected as { sha256?: unknown }).sha256 === 'string' ? (expected as { sha256: string }).sha256 : null;
+  const expectMissing = expected !== undefined && (expected as { missing?: unknown }).missing === true;
+  // with `expect` the change is never applied to content the user did not see: no re-application
+  const decided = expectSha !== null || expectMissing;
   try {
     const resolved = resolveTarget(ops, file);
     if (resolved.kind === 'failed') return resolved.failure;
@@ -402,12 +425,17 @@ export function updateProvidersFile(file: string, op: Operation, options: StoreO
     let loaded: Snapshot | null;
     let real = '';
     if (resolved.kind === 'existing') {
+      // the user saw that there was no file: one that is there now is somebody else's
+      if (expectMissing) return changedWhileDeciding();
       real = resolved.real;
       const first = load(ops, real);
       if (first.kind === 'failed') return first.failure;
+      if (expectSha !== null && first.snapshot.sha !== expectSha) return changedWhileDeciding();
       baseline = first.root;
       loaded = first.snapshot;
     } else {
+      // the user saw a file that is gone now
+      if (expectSha !== null) return changedWhileDeciding();
       if (options.seed === undefined) {
         return fail('no-seed', 'The providers file does not exist yet, and nothing was given to start it from; it was not created.');
       }
@@ -430,10 +458,12 @@ export function updateProvidersFile(file: string, op: Operation, options: StoreO
       if (loaded === null) {
         const made = createOnce(ops, file, applied.text, pid);
         if (made.kind === 'created') {
-          return { ok: true, path: made.path, created: true, reapplied, backupPath: null, bytes: made.bytes, touchedId: applied.touchedId, warnings: applied.warnings };
+          return { ok: true, path: made.path, created: true, reapplied, backupPath: null, bytes: made.bytes, touchedId: applied.touchedId, touchedIds: applied.touchedIds, warnings: applied.warnings };
         }
         if (made.kind === 'failed') return made.failure;
-        // EEXIST: another writer was first. Read THEIR file: the next lines treat it like any changed file.
+        // EEXIST: another writer was first. A caller that decided on "no file" does not get its change applied to theirs.
+        if (decided) return changedWhileDeciding();
+        // Read THEIR file: the next lines treat it like any changed file.
         const found = resolveTarget(ops, file);
         if (found.kind !== 'existing') return fail('conflict', 'The providers file appeared while it was being created and cannot be read now; nothing was changed.');
         real = found.real;
@@ -443,9 +473,11 @@ export function updateProvidersFile(file: string, op: Operation, options: StoreO
       } else {
         const wrote = replaceOnce(ops, real, loaded, applied.text, pid);
         if (wrote.kind === 'written') {
-          return { ok: true, path: real, created: false, reapplied, backupPath: wrote.backup, bytes: wrote.bytes, touchedId: applied.touchedId, warnings: applied.warnings };
+          return { ok: true, path: real, created: false, reapplied, backupPath: wrote.backup, bytes: wrote.bytes, touchedId: applied.touchedId, touchedIds: applied.touchedIds, warnings: applied.warnings };
         }
         if (wrote.kind === 'failed') return wrote.failure;
+        // the compare before the rename found other bytes: a caller that decided on what it saw does not get its change applied to them
+        if (decided) return changedWhileDeciding();
         if (wrote.current === null) return fail('conflict', 'The providers file was removed or replaced by something that is not a providers file while the change was being made; nothing was changed.');
         current = wrote.current;
       }
@@ -471,4 +503,57 @@ export function updateProvidersFile(file: string, op: Operation, options: StoreO
   } catch {
     return fail('io', 'The providers file could not be changed; nothing was written.');
   }
+}
+
+// ---------------------------------------------------------------- reading, with the digest of the bytes (step 3.5b2)
+
+/** What `loadProvidersFileWithDigest` gives: the loader's `FileLoad` and the sha256 of the bytes it parsed (null when nothing was loaded). */
+export type DigestedFileLoad = FileLoad & { readonly sha256: string | null };
+
+const unreadableLoad = (file: string, message: string, code: DiagnosticCode = 'invalid-json'): DigestedFileLoad =>
+  ({ status: 'unreadable', path: file, diagnostics: [{ level: 'error', path: '', message, code }], sha256: null });
+
+/**
+ * The loader's door (`loadProvidersFile` of loader.ts: the same gates, the same answers, the same parse) that also gives the sha256 of the very bytes it parsed, so that what a
+ * caller SHOWS and the `expect` it later passes to `updateProvidersFile` come from ONE read (step 3.5b2 O4c; config/providerFile.ts reads the file through it as well, which puts the
+ * digest into `ProviderFileState`). It is here and not in loader.ts because the loader returns no bytes and step 3.5b2 may change only store.ts, storeFs.ts and index.ts of
+ * src/providers. The digest is over the RAW bytes, a byte order mark included, exactly as `readSnapshot` computes it for the comparison of the writer.
+ *   - a path that does not exist: `missing` (sha256 null); a link whose target does not exist is `unreadable`, never `missing` (SCHEMA 1);
+ *   - not a regular file (a folder, a FIFO, a device), larger than 1 MiB, unreadable, not strict UTF-8: `unreadable`;
+ *   - otherwise `loaded`: `parse(text, options)` (which itself refuses invalid JSON, a bad root, more than 100 providers), the stat taken before the read, and the digest.
+ * Never throws.
+ */
+export function loadProvidersFileWithDigest(file: string, options: ParseOptions & { fs?: FsOps } = {}): DigestedFileLoad {
+  const ops = options.fs ?? realFs;
+  const parseOptions: ParseOptions = options.client !== undefined ? { client: options.client } : {};
+  let stat: fs.Stats;
+  try {
+    stat = ops.stat(file);
+  } catch (error) {
+    if (errnoOf(error) === 'ENOENT') {
+      // stat follows links: a link whose target is absent is not "no file" (a dotfile manager, a volume that is not mounted)
+      try {
+        ops.lstat(file);
+        return unreadableLoad(file, 'the link points to a file that does not exist; no providers loaded');
+      } catch {
+        return { status: 'missing', path: file, sha256: null };
+      }
+    }
+    return unreadableLoad(file, 'the file cannot be read');
+  }
+  if (!stat.isFile()) return unreadableLoad(file, 'the path is not a regular file');
+  if (stat.size > MAX_FILE_BYTES) return unreadableLoad(file, 'the file is larger than 1 MiB; no providers loaded', 'file-too-large');
+  let bytes: Buffer;
+  try {
+    bytes = ops.readFile(file);
+  } catch {
+    return unreadableLoad(file, 'the file cannot be read');
+  }
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return unreadableLoad(file, 'the file is not valid UTF-8; no providers loaded');
+  }
+  return { status: 'loaded', path: file, result: parse(text, parseOptions), stat: { mtimeMs: stat.mtimeMs, size: stat.size }, sha256: sha256(bytes) };
 }

@@ -8,7 +8,7 @@
  *      run starts, so the first request after a swap carries its key.
  *
  * ORDER AT AN ENTRY POINT (O12): the source is chosen BEFORE any key is loaded. main.ts calls this first thing after the launch arguments, for every command that asks the registry
- * (the TUI, `review`, `usage`, `keys`, `account`), and `loadAllApiKeys` / `loadApiKey` come after it: the address a key is asked for (`keyOriginOf`) is the file's.
+ * (the TUI, `review`, `usage`, `keys`, `account`, `provider`), and `loadAllApiKeys` / `loadApiKey` come after it: the address a key is asked for (`keyOriginOf`) is the file's.
  *
  * A source somebody else put into the registry with `setProviderSource` (a test; no production code does) is left alone, and when there is no file and the built-in set is already
  * there nothing is installed and nothing is read: no swap, no reconcile, no key read (a command like `codeep usage` must not touch the keychain). A swap that an earlier reload left

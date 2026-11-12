@@ -52,6 +52,8 @@ export interface KeyBackend {
   setApiKey(name: string, apiKey: string): Promise<void>;
   deleteApiKey(name: string): Promise<void>;
   hasApiKey(name: string): Promise<boolean>;
+  /** `hasApiKey` that THROWS when the keychain read fails (utils/keychain.ts SmartStorage); optional: without it `hasApiKey` is used. */
+  hasApiKeyStrict?(name: string): Promise<boolean>;
   isKeychainAvailable?(): Promise<boolean>;
 }
 
@@ -121,7 +123,21 @@ export interface KeyStore {
   revoke(triple: ApprovedTriple): void;
   /** Approves the triple for this process only (a future prompt, step 3.5); allowed in every store. */
   approveForSession(triple: ApprovedTriple): void;
+  /** Moves the ONE stored key of (id, `from`) to (id, `to`): copy, read back, then delete the source (step 3.5b2 O8). See `MoveSlotResult`; never throws, never loses the key. */
+  moveSlot(providerId: string, from: string, to: string): Promise<MoveSlotResult>;
 }
+
+/**
+ * What `moveSlot` did (step 3.5b2 O8). The key itself is in none of them.
+ *   moved               the key is stored for `to` (read back equal), the record for `from` is gone, the index and the cache say so;
+ *   source-kept         the key is stored for `to` (read back equal), but the record for `from` could not be removed, or its removal could not be checked: it may still hold
+ *                       the key (it stays in the index);
+ *   not-written         the key could not be written for `to`, or did not read back equal (that copy was taken out again): the key is where it was, at `from`;
+ *   destination-taken   `to` already holds a key: nothing was touched;
+ *   no-key              nothing is stored for `from` (after the adoption of a 3.x record): nothing was touched;
+ *   invalid             `from` or `to` is not an origin, the id cannot have a slot, or the two are the same slot: nothing was touched.
+ */
+export type MoveSlotResult = { readonly status: 'moved' | 'source-kept' | 'not-written' | 'destination-taken' | 'no-key' | 'invalid' };
 
 export function createKeyStore(deps: KeyStoreDeps): KeyStore {
   const cache = new Map<string, string>();
@@ -404,6 +420,84 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
     return allGone;
   }
 
+  /**
+   * MOVING ONE KEY between two origins of a provider (step 3.5b2 O8, O12; SCHEMA 16.1 "offers to move the old key to the new origin"). Only on the user's explicit yes (the command
+   * asks, or `--move-key`). Copy first, then delete, and only the ONE record of `from`: `clear(id)` would remove every origin and the 3.x records, which is a logout, not a move.
+   *   0. the provider's 3.x record is adopted first (it is a bound record after that, at the address 3.x used; a move that ran before the adoption would not see it, and the next
+   *      start would bind the old key at the template's address again, where the user just moved it away from);
+   *   1. the key of `from` is read; nothing there: `no-key`;
+   *   2. `to` already holds a key: nothing is touched (`destination-taken`; the user's other key is not overwritten); a keychain that cannot TELL (its read fails) is not "free":
+   *      nothing is touched either (`not-written`; the strict probe `hasApiKeyStrict`, review C-1);
+   *   3. the key is written for `to` and READ BACK; not equal (or a failure), or the copy landed in the plaintext map although the key came from the keychain (SmartStorage turns the
+   *      keychain off for the process when it refuses a write): the copy is taken out again and the key stays at `from` (`not-written`; review C-2);
+   *   4. only now: `to` goes into the index and the cache; the record of `from` is deleted (the keychain item and the plaintext copy of that one name: the backend's delete does both)
+   *      and its absence verified; then `from` leaves the index and the cache. A delete that does not take (or cannot be verified) leaves `from` as it is (`source-kept`): never a key lost.
+   * The adoption marker (`<id>@adopted`) that names `from` is pointed at `to` (best effort), so that a lost index heals to where the key is now.
+   * Note (SmartStorage, utils/keychain.ts): a keychain that refuses the write silently stores the copy in the private plaintext configuration instead, and from then on its delete
+   * and its check see the plaintext map only; a move whose source is a keychain record therefore refuses (step 3) rather than report "moved" and leave that record behind. A move whose
+   * source is already in the plaintext map (no keychain at all) moves inside the map.
+   */
+  async function moveSlot(id: string, from: string, to: string): Promise<MoveSlotResult> {
+    const source = slotOf(id, from);
+    const target = slotOf(id, to);
+    if (source === null || target === null || source === target) return { status: 'invalid' };
+    const backend = deps.secure();
+    let key: string;
+    try {
+      await adopt(id);
+      key = await readStored(source);
+    } catch {
+      return { status: 'not-written' }; // nothing was written; the record of `from` (if any) is as it was
+    }
+    if (!key) return { status: 'no-key' };
+    // A keychain read that FAILS must not read as "no key here" (the lenient hasApiKey swallows it into false): the user's other key at `to` would be overwritten (review C-1)
+    const holds = (name: string): Promise<boolean> => (backend.hasApiKeyStrict ? backend.hasApiKeyStrict(name) : backend.hasApiKey(name));
+    let taken: boolean;
+    try {
+      taken = await holds(target);
+    } catch {
+      return { status: 'not-written' }; // cannot tell whether `to` holds a key: touch nothing
+    }
+    if (taken) return { status: 'destination-taken' };
+    // SmartStorage does not throw when the keychain refuses this write: it turns the keychain off for the process and keeps the copy in the plaintext map, and from then on its
+    // delete and its check look at the map only, so a keychain record of `from` could neither be removed nor be seen ("moved", with the old record left behind and unindexed).
+    // Such a copy is taken out again and the key stays where it was (as adopt() does; review C-2).
+    const keychainBefore = backend.isKeychainAvailable ? await backend.isKeychainAvailable().catch(() => false) : false;
+    const fromKeychain = !(hasOwn(oldMap(), source) && oldMap()[source] === key);
+    let back: string | null = null;
+    try {
+      await backend.setApiKey(target, key);
+      back = await backend.getApiKey(target);
+    } catch {
+      back = null;
+    }
+    const keychainAfter = backend.isKeychainAvailable ? await backend.isKeychainAvailable().catch(() => false) : false;
+    if (back !== key || (keychainBefore && !keychainAfter) || (fromKeychain && hasOwn(oldMap(), target))) {
+      // `to` was empty a moment ago: what is there now is this attempt's, and it goes again
+      try { await backend.deleteApiKey(target); } catch { /* the key is still at `from` either way */ }
+      return { status: 'not-written' };
+    }
+    // from here on the key is safely at `to`: a failure can only leave it at both places
+    try {
+      addSlot(target);
+      cache.set(target, key);
+      try { await backend.deleteApiKey(source); } catch { /* verified below */ }
+      let gone = false;
+      // the strict probe here too: a delete that did not take, plus a read that failed, must not pass for "gone" (it would leave an unindexed record behind)
+      try { gone = !(await holds(source)); } catch { gone = false; }
+      if (!gone) return { status: 'source-kept' };
+      removeSlot(source);
+      cache.delete(source);
+    } catch {
+      const still = await backend.hasApiKey(source).catch(() => true);
+      return { status: still ? 'source-kept' : 'moved' };
+    }
+    if ((await adoptedSlot(backend, id)) === source) {
+      try { await backend.setApiKey(markerOf(id), target); } catch { /* the marker only hardens against a lost index */ }
+    }
+    return { status: 'moved' };
+  }
+
   return {
     get,
     envKey,
@@ -432,6 +526,7 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
     approveForSession: (triple) => {
       session.splice(0, session.length, ...withTriple(session, triple));
     },
+    moveSlot,
   };
 }
 

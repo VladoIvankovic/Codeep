@@ -562,12 +562,13 @@ export async function main(): Promise<void> {
   // THE SOURCE OF THE PROVIDERS is chosen here, once, before the command is told apart and before any key is loaded (step 3.5b1 O1, O12): `~/.codeep/providers.json` when it exists,
   // else the built-in set (config/providerReload.ts). Every command that asks the registry which providers exist or where one sends its requests needs it, and the key of a provider is asked
   // for at the address the file gives it. `hook`, `--version`, `--help`, a command line that is an error and `acp` (which only prints that it was removed) never ask, and read no file.
+  // `provider` (step 3.5b2) reads it here like `keys` (the notice once, on stderr) and reads it AGAIN itself before a change: what it shows and writes is its own read.
   // The saved provider, model and protocol are put right against the new source only for a launch that SENDS a request with them: the TUI, and `review --ai` / `--fix`. `usage`, `keys`,
   // `account` and `review` without an AI pass read the file and leave the shared configuration alone (review F-2). The notice about the file goes to stderr for a command without a TUI
   // (stdout stays what the command prints: `usage --json`, `review --json`), once; the TUI shows it itself below.
   let providerNotice: string | null = null;
   let providerNoticeShown = false;
-  if (launch.kind === 'chat' || launch.kind === 'review' || launch.kind === 'usage' || launch.kind === 'keys' || launch.kind === 'account') {
+  if (launch.kind === 'chat' || launch.kind === 'review' || launch.kind === 'usage' || launch.kind === 'keys' || launch.kind === 'account' || launch.kind === 'provider') {
     const usesSelection = launch.kind === 'chat' || (launch.kind === 'review' && (launch.args.includes('--ai') || launch.args.includes('--fix')));
     try {
       providerNotice = (await reloadProviders(undefined, { reconcile: usesSelection })).notice;
@@ -609,6 +610,12 @@ export async function main(): Promise<void> {
     process.exit(await runKeysCommand(launch.args));
   }
 
+  // The providers of providers.json (step 3.5b2): list and show read; add, import, remove and set-url show the change, ask (or take --yes) and write. No TUI, no network, no key printed.
+  if (launch.kind === 'provider') {
+    const { runProviderCommand } = await import('../utils/providerCommand.js');
+    process.exit(await runProviderCommand(launch.args));
+  }
+
   if (launch.kind === 'version') {
     console.log(`Codeep v${getCurrentVersion()}`);
     process.exit(0);
@@ -633,6 +640,7 @@ Usage:
   codeep hook uninstall Remove the Codeep git hook
   codeep usage        What Codeep used: today, 7 days, all time, by model (--json, --days N)
   codeep keys list    Which environment variables may supply a key, for which address (approve | revoke)
+  codeep provider list  The providers of providers.json (show | add | import | remove | set-url; codeep provider --help)
   codeep --version    Show version
   codeep --help       Show this help
 
