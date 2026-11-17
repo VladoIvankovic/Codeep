@@ -23,6 +23,9 @@
  * Step 3.3e. Entries:
  *   12-target-stand-in-key  SCHEMA 21 #12 (3.3e spec E4)  the snapshot of Ollama and of the custom endpoint carries no stand-in key (`ollama`) any more
  *   3-target-no-entry-auth  (3.3e spec E3/H3)             the OpenAI-protocol snapshot of `anthropic`, which has no such entry, carries the auth mode of the entry it starts on
+ * Step 3.6a. Entry:
+ *   36a-custom-address-advice (3.6a O6)                   /model for `custom` that cannot list models no longer tells the user to set "the base URL in /settings" (the item left /settings with
+ *                                                         the setting customBaseUrl: the address is in providers.json) but names `codeep provider set-url custom <address>`; one sentence, one place
  */
 import type { CellDifference, Cells, ISpec, Kind } from './identity';
 import { KEY_SETS } from './identity';
@@ -239,7 +242,26 @@ export const ALLOWANCES: readonly Allowance[] = [
     mustHitProviders: [],
     mustHitKinds: ['login'],
   },
+  {
+    id: '36a-custom-address-advice',
+    schema: '3.6a O6',
+    reason: '/model for the custom endpoint, when the list cannot be fetched, no longer says "Set the base URL in /settings" (step 3.6a took customBaseUrl out of /settings: the address is in providers.json since the migration) but names the command that changes it, codeep provider set-url custom <address>; nothing else of the sentence or the case changes',
+    accepts: (d) => acceptsCustomAdvice(d),
+    mustHitProviders: ['custom'],
+    mustHitKinds: ['modelmenu'],
+  },
 ];
+
+/** The two texts of 36a-custom-address-advice, written out: the old advice and the new one. */
+export const CUSTOM_ADVICE_OLD = 'Set the base URL in /settings, or set the model directly (config key "model").';
+export const CUSTOM_ADVICE_NEW = 'Change the address with: codeep provider set-url custom <address>, or set the model directly (config key "model").';
+
+/** 36a-custom-address-advice: a `modelmenu` case of `custom`, one notice text, whose new value is the old one with exactly the advice replaced. */
+export function acceptsCustomAdvice(d: CellDifference): boolean {
+  if (d.spec.kind !== 'modelmenu' || d.spec.provider !== 'custom') return false;
+  if (typeof d.old !== 'string' || typeof d.new !== 'string' || !d.old.endsWith(CUSTOM_ADVICE_OLD)) return false;
+  return d.new === `${d.old.slice(0, d.old.length - CUSTOM_ADVICE_OLD.length)}${CUSTOM_ADVICE_NEW}`;
+}
 
 /** The id of the one allowance that accepts the difference, or null (none, or more than one). */
 export function classify(d: CellDifference, live: ReadonlyMap<string, Cells>, allowances: readonly Allowance[] = ALLOWANCES): string | null {

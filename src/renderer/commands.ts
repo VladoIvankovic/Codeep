@@ -21,6 +21,7 @@ import {
   getApiKey,
   keyOriginOf,
   ollamaAddressForActive,
+  resolveBaseUrl,
   storedKeyOrigins,
   saveSession,
   startNewSession,
@@ -226,7 +227,7 @@ export async function handleCommand(
       if (identity && hasOwnFlow) {
         // OpenRouter is a KIND (its own catalogue shape, SCHEMA 8.3); ModelScope and custom are both generic providers with a
         // model endpoint and stay on their id below: they print different texts and take their address from different places
-        // (a fixed base here, the `customBaseUrl` setting there), which is the model-list request and moves in 3.5.
+        // (a fixed base here, the entry of `custom` in the providers file there: step 3.6a, no longer the setting `customBaseUrl`), which is the model-list request (3.5c).
         if (identity.kind === 'openrouter') {
           ctx.app.notify('Fetching OpenRouter catalog…');
           const { fetchOpenRouterModels } = await import('../config/index');
@@ -273,13 +274,13 @@ export async function handleCommand(
           break;
         }
         if (providerId === 'custom') {
-          // trimmed like the address the chat itself uses (resolveBaseUrl): a blank around it would leave the address without an origin, and the list without its key (review E-2)
-          const base = (config.get('customBaseUrl') || '').trim() || 'http://localhost:8000/v1';
+          // the address the chat itself uses: the entry of `custom` in the providers file (step 3.6a O6; the migration put the setting `customBaseUrl` there once)
+          const base = resolveBaseUrl('custom', 'openai') || 'http://localhost:8000/v1';
           ctx.app.notify(`Fetching models from ${base}…`);
           const { fetchOpenAiCompatibleModels, getApiKeyForAddress } = await import('../config/index');
           const models = await fetchOpenAiCompatibleModels(base, getApiKeyForAddress('custom', base) || undefined);
           if (!models || models.length === 0) {
-            ctx.app.notify(`Could not list models from ${base}. Set the base URL in /settings, or set the model directly (config key "model").`);
+            ctx.app.notify(`Could not list models from ${base}. Change the address with: codeep provider set-url custom <address>, or set the model directly (config key "model").`);
             break;
           }
           const modelItems = models.map(m => ({ key: m.id, label: m.name, description: '' }));

@@ -33,6 +33,7 @@ import { planTasks } from '../../utils/taskPlanner';
 import { config, resolveBaseUrl } from '../../config/index';
 import { legacyCatalogueForGolden } from '../../config/providers';
 import { fakeFetch, resetState, state as netState } from './corpusMocks';
+import { addressCell, leaveCell, migrateCell } from './migratedRoute';
 import { rateState } from './identityState';
 import { codeepAccounts, keyring, resetKeyring } from './keysMocks';
 import { facade } from './keysFacade';
@@ -154,6 +155,7 @@ export function setupHarness(): () => void {
   const saved: Record<string, string | undefined> = {};
   for (const name of names) { saved[name] = process.env[name]; delete process.env[name]; }
   return () => {
+    leaveCell();
     getSpy.mockRestore();
     setSpy.mockRestore();
     vi.unstubAllGlobals();
@@ -292,6 +294,7 @@ async function boot(spec: KSpec, extra: Record<string, unknown> = {}): Promise<v
   reset({ provider: spec.provider, model: modelOf(spec.provider), protocol: 'openai', ...values, ...extra });
   installState(spec.state, spec.provider);
   setEnv({ ...envFor(spec.env, spec.provider), ...env });
+  migrateCell(); // step 3.6a O11: a cell with a 3.x address override runs as a migrated user runs (migratedRoute.ts)
 }
 
 const baseOf = (provider: string, stored: 'openai' | 'anthropic'): string => attempt(() => resolveBaseUrl(provider, stored)) as string | null ?? 'https://x.example.test/v1';
@@ -373,6 +376,8 @@ export async function runCase(spec: KSpec): Promise<Cells> {
         const [values, env] = OVERS[over];
         Object.assign(store, { ollamaUrl: 'http://localhost:11434', customBaseUrl: '' }, values);
         setEnv({ ...envFor(spec.env, provider), ...env });
+        // step 3.6a: the address moves because the FILE now says it (the user changed it after the migration), not because a setting changed: no record, no approval
+        addressCell();
         return attempt(() => facade.snapshot(provider, 'openai', baseOf(provider, 'openai')));
       };
       const before = at(from);

@@ -234,16 +234,18 @@ describe('a clone makes the request of its original', () => {
 });
 
 describe('the exceptions, each on its own', () => {
-  it('a clone does not receive the three overrides of resolveBaseUrl (ollamaUrl, customBaseUrl, OPENAI_BASE_URL)', () => {
+  // Re-pinned in step 3.6a O6: until then the built-in ids received the three overrides of resolveBaseUrl and a clone did not (the one id-dependence of the address). The overrides
+  // are gone from the path of a request (the migration writes them into the file once), so the original and its clone now get the SAME address: that exception is closed.
+  it('neither the built-in ids nor their clones receive ollamaUrl, customBaseUrl or OPENAI_BASE_URL any more: the same address for both', () => {
     harnessStore.ollamaUrl = 'http://h:1/';
     harnessStore.customBaseUrl = 'http://c:1/v1';
     process.env.OPENAI_BASE_URL = 'http://p/v1';
     try {
-      expect(resolveBaseUrl('ollama', 'openai')).toBe('http://h:1/v1');
+      expect(resolveBaseUrl('ollama', 'openai')).toBe('http://localhost:11434/v1');
       expect(resolveBaseUrl(cloneId('ollama'), 'openai')).toBe('http://localhost:11434/v1');
-      expect(resolveBaseUrl('custom', 'openai')).toBe('http://c:1/v1');
+      expect(resolveBaseUrl('custom', 'openai')).toBe('http://localhost:8000/v1');
       expect(resolveBaseUrl(cloneId('custom'), 'openai')).toBe('http://localhost:8000/v1');
-      expect(resolveBaseUrl('openai', 'openai')).toBe('http://p/v1');
+      expect(resolveBaseUrl('openai', 'openai')).toBe('https://api.openai.com/v1');
       expect(resolveBaseUrl(cloneId('openai'), 'openai')).toBe('https://api.openai.com/v1');
     } finally {
       delete process.env.OPENAI_BASE_URL;
@@ -348,8 +350,7 @@ describe('the harness sees what it is meant to see (negative controls)', () => {
 
 describe('PROBES: what a clone should do where comparing it with its original cannot say', () => {
   // (V1 pinned this as `it.fails`; step 3.5a N5, V5, fixed it.) A provider of kind `ollama` that is not called `ollama` is asked for its models at ITS address; the
-  // setting `ollamaUrl` is the address of the BUILT-IN `ollama` provider only (3.6 moves it into a file). The pair cannot show this: the built-in and the clone would both
-  // read the setting.
+  // setting `ollamaUrl` is read by nobody since step 3.6a (the migration wrote it into the entry of the built-in `ollama` once).
   it('the list of models of an active provider of kind ollama is asked at the address of that provider, not at the setting ollamaUrl', async () => {
     const { fetchOllamaModels } = await import('../../config/index');
     const urls: string[] = [];

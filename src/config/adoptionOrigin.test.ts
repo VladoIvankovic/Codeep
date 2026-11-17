@@ -1,14 +1,19 @@
 /**
- * The origin a 3.x key is adopted at (step 3.5b1 V6a, O11.1): the template of the id plus the three overrides of 3.x, and NEVER the registry.
- * The proof that it never reads the registry is the second describe: the same answers under a source that puts a foreign address on every id.
+ * The origin a 3.x key is adopted at (step 3.5b1 V6a, O11.1; step 3.6a O4): the template of the id, and for `openai`, `custom` and `ollama` the address the MIGRATION wrote
+ * (its record `migratedAddresses`), never OPENAI_BASE_URL / customBaseUrl / ollamaUrl as they are now. Without a record (a file from before the migration, a lost record) those
+ * three take the address 3.x would use now (the live settings through the migration's rule), never the address of the file: no id ever reads the registry (review C-1).
+ * Re-pinned in step 3.6a: until then this file pinned the LIVE overrides (`openaiBaseUrl`, `customBaseUrl`, `ollamaUrl` arguments, read from the environment and the settings at
+ * the moment of the adoption), which is the trap O4 closes (a process with the variable and one without would bind the key to different addresses).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { adoptionOriginFor, config, keyOriginOf } from './index';
+import { adoptionOriginFor, config, keyOriginOf, migrationRecord } from './index';
 import { adoptionOriginOf } from './adoptionOrigin';
 import { templateOrigin } from './keyApproval';
-import { DECLARATION_ORDER, providerFor, resetProviderSource, setProviderSource } from './providerRegistry';
-import { selectProviderSource } from './providerFile';
+import { DECLARATION_ORDER, resetProviderSource, setProviderSource } from './providerRegistry';
+import { selectProviderSource, sourceOfElements } from './providerFile';
+import { clearSessionMigrationRecord, migratedElements, runProviderMigration } from './providerMigration';
 import { LEGACY_TEMPLATE_TEXTS } from './legacyTemplates/bundle';
+import { realFs } from '../providers/index';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -20,12 +25,15 @@ const saved: Record<string, unknown> = {};
 const KEYS = ['provider', 'protocol', 'customBaseUrl', 'ollamaUrl'] as const;
 let envBefore: string | undefined;
 beforeEach(() => {
+  config.delete('migratedAddresses');
   for (const key of KEYS) saved[key] = config.get(key);
   envBefore = process.env.OPENAI_BASE_URL;
   delete process.env.OPENAI_BASE_URL;
 });
 afterEach(() => {
   resetProviderSource();
+  config.delete('migratedAddresses');
+  clearSessionMigrationRecord();
   for (const key of KEYS) config.set(key, saved[key] as never);
   if (envBefore === undefined) delete process.env.OPENAI_BASE_URL; else process.env.OPENAI_BASE_URL = envBefore;
 });
@@ -39,14 +47,16 @@ const OVERRIDES: Array<{ label: string; custom: string; ollama: string; openai: 
   { label: 'all three', custom: 'https://custom.example/v1', ollama: 'http://gpu-box.example:11434', openai: 'http://openai-proxy.example:8080/v1' },
   { label: 'unusable values', custom: 'not an address', ollama: 'ftp://nowhere', openai: '   ' },
 ];
-function apply(o: (typeof OVERRIDES)[number]): void {
-  config.set('customBaseUrl', o.custom);
-  config.set('ollamaUrl', o.ollama);
-  if (o.openai === undefined) delete process.env.OPENAI_BASE_URL; else process.env.OPENAI_BASE_URL = o.openai;
+
+/** The registry and the record a migration of these 3.x settings gives (what main.ts does at the first launch), without touching a file. */
+function migrate(o: (typeof OVERRIDES)[number]): void {
+  const { elements, applied } = migratedElements({ openaiBaseUrl: o.openai, customBaseUrl: o.custom, ollamaUrl: o.ollama });
+  setProviderSource(sourceOfElements(elements));
+  config.set('migratedAddresses', { ...applied, at: '2026-11-12T00:00:00.000Z' });
 }
 
-describe('adoptionOriginOf: the template and the three overrides of 3.x', () => {
-  it('is the origin of the template for every built-in id, with no override', () => {
+describe('adoptionOriginOf: the template, and the address the migration carried for openai, custom and ollama', () => {
+  it('is the origin of the template for every built-in id, with nothing carried', () => {
     for (const id of DECLARATION_ORDER) {
       const expected = id === 'custom' ? 'http://localhost:8000' : templateOrigin(id);
       expect(adoptionOriginOf(id), id).toBe(expected);
@@ -56,26 +66,27 @@ describe('adoptionOriginOf: the template and the three overrides of 3.x', () => 
     expect(adoptionOriginOf('ollama')).toBe('http://localhost:11434');
   });
 
-  it('OPENAI_BASE_URL moves `openai` only, the Anthropic protocol of nothing; customBaseUrl moves `custom` only; ollamaUrl moves `ollama` only', () => {
-    expect(adoptionOriginOf('openai', { openaiBaseUrl: 'https://proxy.example/v1/' })).toBe('https://proxy.example');
-    expect(adoptionOriginOf('openai', { openaiBaseUrl: '  http://proxy.example:8080/x///  ' })).toBe('http://proxy.example:8080');
-    expect(adoptionOriginOf('anthropic', { openaiBaseUrl: 'https://proxy.example/v1' })).toBe('https://api.anthropic.com');
-    expect(adoptionOriginOf('deepseek', { openaiBaseUrl: 'https://proxy.example/v1', customBaseUrl: 'https://c.example', ollamaUrl: 'http://o.example' })).toBe('https://api.deepseek.com');
-    expect(adoptionOriginOf('custom', { customBaseUrl: ' https://vllm.example:9000/v1/ ' })).toBe('https://vllm.example:9000');
-    expect(adoptionOriginOf('custom', { customBaseUrl: '   ' })).toBe('http://localhost:8000');
-    expect(adoptionOriginOf('ollama', { ollamaUrl: 'http://gpu.example:11434//' })).toBe('http://gpu.example:11434');
-    expect(adoptionOriginOf('ollama', { ollamaUrl: '' })).toBe('http://localhost:11434');
-    expect(adoptionOriginOf('openai', { customBaseUrl: 'https://c.example', ollamaUrl: 'http://o.example' })).toBe('https://api.openai.com');
+  it('the carried address moves the OpenAI-chat origin of openai, custom and ollama only; any other id, and the Anthropic protocol, ignore it', () => {
+    expect(adoptionOriginOf('openai', { chatAddress: 'https://proxy.example/v1' })).toBe('https://proxy.example');
+    expect(adoptionOriginOf('openai', { chatAddress: 'http://proxy.example:8080/x' })).toBe('http://proxy.example:8080');
+    expect(adoptionOriginOf('custom', { chatAddress: 'https://vllm.example:9000/v1' })).toBe('https://vllm.example:9000');
+    expect(adoptionOriginOf('ollama', { chatAddress: 'http://gpu.example:11434/v1' })).toBe('http://gpu.example:11434');
+    expect(adoptionOriginOf('anthropic', { chatAddress: 'https://proxy.example/v1' })).toBe('https://api.anthropic.com');
+    expect(adoptionOriginOf('deepseek', { chatAddress: 'https://proxy.example/v1' })).toBe('https://api.deepseek.com');
+    expect(adoptionOriginOf('z.ai', { chatAddress: 'https://proxy.example/v1', activeProtocol: 'anthropic' })).toBe('https://api.z.ai');
+    expect(adoptionOriginOf('custom', { chatAddress: '' })).toBe('http://localhost:8000');
+    expect(adoptionOriginOf('openai', { chatAddress: 42 })).toBe('https://api.openai.com');
   });
 
-  it('an override that has no origin gives no slot (the key stays where it is) rather than the template: 3.x sent the key nowhere valid', () => {
-    expect(adoptionOriginOf('ollama', { ollamaUrl: 'ftp://nowhere' })).toBeNull();
-    expect(adoptionOriginOf('custom', { customBaseUrl: 'not an address' })).toBeNull();
-    expect(adoptionOriginOf('openai', { openaiBaseUrl: 'not an address' })).toBeNull();
+  it('a carried address without an origin gives no slot; `rejected` adopts nothing for the three and is ignored for any other id', () => {
+    expect(adoptionOriginOf('ollama', { chatAddress: 'ftp://nowhere' })).toBeNull();
+    expect(adoptionOriginOf('custom', { chatAddress: 'not an address' })).toBeNull();
+    for (const id of ['openai', 'custom', 'ollama']) expect(adoptionOriginOf(id, { rejected: true }), id).toBeNull();
+    expect(adoptionOriginOf('anthropic', { rejected: true })).toBe('https://api.anthropic.com');
   });
 
   it('an id with no template has nothing to adopt: unknown ids, names of Object.prototype, ids that cannot be slots', () => {
-    for (const id of ['', 'my-own-provider', 'constructor', '__proto__', 'toString', 'hasOwnProperty', 'z.ai ', 'Z.AI', 'a@b', 'clone-z.ai']) expect(adoptionOriginOf(id), id).toBeNull();
+    for (const id of ['', 'my-own-provider', 'constructor', '__proto__', 'toString', 'hasOwnProperty', 'z.ai ', 'Z.AI', 'a@b', 'clone-z.ai']) expect(adoptionOriginOf(id, { chatAddress: 'https://p.example' }), id).toBeNull();
     expect(adoptionOriginOf(undefined as unknown as string)).toBeNull();
     expect(adoptionOriginOf(7 as unknown as string)).toBeNull();
   });
@@ -83,7 +94,7 @@ describe('adoptionOriginOf: the template and the three overrides of 3.x', () => 
   it('the stored protocol of the active provider is tried first, then the one the template starts on', () => {
     expect(adoptionOriginOf('anthropic', { activeProtocol: 'anthropic' })).toBe('https://api.anthropic.com');
     expect(adoptionOriginOf('anthropic', { activeProtocol: 'openai' })).toBe('https://api.anthropic.com'); // not offered: the template's own start
-    expect(adoptionOriginOf('openai', { activeProtocol: 'anthropic', openaiBaseUrl: 'https://p.example' })).toBe('https://p.example'); // not offered: the start protocol takes the override
+    expect(adoptionOriginOf('openai', { activeProtocol: 'anthropic', chatAddress: 'https://p.example' })).toBe('https://p.example'); // not offered: the start protocol takes the carried address
     expect(adoptionOriginOf('z.ai', { activeProtocol: 'garbage' })).toBe('https://api.z.ai');
   });
 
@@ -95,21 +106,98 @@ describe('adoptionOriginOf: the template and the three overrides of 3.x', () => 
   });
 });
 
-describe('parity with what keyOriginOf answered under the built-in source (all 24 ids, both stored protocols, the overrides on and off)', () => {
-  it('is the same as keyOriginOf for the active provider and for one that is not active', () => {
+describe('adoptionOriginFor reads the RECORD of the migration when there is one, never the live settings (O4)', () => {
+  it('a process WITHOUT the variable adopts at the proxy the migration recorded; one with ANOTHER variable too; the live settings are not read', () => {
+    migrate(OVERRIDES[4]); // all three
+    for (const live of [undefined, 'https://somewhere-else.example/v1']) {
+      if (live === undefined) delete process.env.OPENAI_BASE_URL; else process.env.OPENAI_BASE_URL = live;
+      config.set('customBaseUrl', 'http://live-custom.example:1/v1');
+      config.set('ollamaUrl', 'http://live-ollama.example:2');
+      expect(adoptionOriginFor('openai'), String(live)).toBe('http://openai-proxy.example:8080');
+      expect(adoptionOriginFor('custom')).toBe('https://custom.example');
+      expect(adoptionOriginFor('ollama')).toBe('http://gpu-box.example:11434');
+      // and the key is bound where the request goes: the address of the file
+      for (const id of ['openai', 'custom', 'ollama']) expect(adoptionOriginFor(id), id).toBe(keyOriginOf(id));
+    }
+  });
+
+  it('a record that names nothing for an id: the template (the migration found nothing to carry), whatever is live now', () => {
+    migrate(OVERRIDES[0]);
+    process.env.OPENAI_BASE_URL = 'https://late-proxy.example/v1';
+    config.set('customBaseUrl', 'http://late.example:8000/v1');
+    expect(migrationRecord()).toEqual({ at: '2026-11-12T00:00:00.000Z' });
+    expect(adoptionOriginFor('openai')).toBe('https://api.openai.com');
+    expect(adoptionOriginFor('custom')).toBe('http://localhost:8000');
+    expect(adoptionOriginFor('ollama')).toBe('http://localhost:11434');
+  });
+
+  it('a recorded `rejected`: no adoption for that id (the key stays in its 3.x record), the others as recorded', () => {
+    config.set('migratedAddresses', { custom: 'rejected', openai: 'https://p.example/v1', at: 'x' });
+    expect(adoptionOriginFor('custom')).toBeNull();
+    expect(adoptionOriginFor('openai')).toBe('https://p.example');
+  });
+
+  it('the record of THIS session (a migration that could not write the file) comes before the configuration\'s', () => {
+    config.set('migratedAddresses', { openai: 'https://configured.example/v1', at: 'x' });
+    const dir = mkdtempSync(join(tmpdir(), 'codeep-adopt-ro-'));
+    try {
+      const outcome = runProviderMigration({
+        file: join(dir, 'providers.json'), inputs: { openaiBaseUrl: 'https://session.example/v1' }, persistent: true,
+        record: () => {}, approve: () => {}, approveForSession: () => {},
+        fs: { ...realFs, link: () => { throw Object.assign(new Error('x'), { code: 'EPERM' }); } },
+      });
+      expect(outcome.status).toBe('unwritten');
+      expect(adoptionOriginFor('openai')).toBe('https://session.example');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('WITHOUT a record (a file from before the migration, a lost record): the address 3.x would use NOW, never the address of the FILE (review C-1)', () => {
+    setProviderSource(sourceOfElements(migratedElements({ openaiBaseUrl: 'https://file-proxy.example/v1', customBaseUrl: 'http://file-custom.example:8000/v1' }).elements));
+    expect(migrationRecord()).toBeNull();
+    // nothing live: the templates, whatever the file says
+    delete process.env.OPENAI_BASE_URL;
+    expect(adoptionOriginFor('openai')).toBe('https://api.openai.com');
+    expect(adoptionOriginFor('custom')).toBe('http://localhost:8000');
+    expect(adoptionOriginFor('ollama')).toBe('http://localhost:11434');
+    // the live 3.x settings, by the migration's own rule
+    process.env.OPENAI_BASE_URL = ' https://live.example/v1/ ';
+    config.set('customBaseUrl', 'http://live-custom.example:8000/v1');
+    config.set('ollamaUrl', 'http://gpu.example:11434/');
+    expect(adoptionOriginFor('openai')).toBe('https://live.example');
+    expect(adoptionOriginFor('custom')).toBe('http://live-custom.example:8000');
+    expect(adoptionOriginFor('ollama')).toBe('http://gpu.example:11434');
+    // a live value the 4.0 loader refuses adopts NOTHING (not the template, not the file)
+    process.env.OPENAI_BASE_URL = 'HTTPS://p.example.test/v1';
+    config.set('customBaseUrl', 'ftp://nope.example/v1');
+    config.set('ollamaUrl', 'HTTP://gpu.example:11434'); // 3.14.0 sent there; the loader refuses it (verification VA-2)
+    expect(adoptionOriginFor('openai')).toBeNull();
+    expect(adoptionOriginFor('custom')).toBeNull();
+    expect(adoptionOriginFor('ollama')).toBeNull();
+    // a malformed record is no record
+    config.set('migratedAddresses', { openai: 'https://ignored.example/v1' } as never);
+    expect(migrationRecord()).toBeNull();
+    process.env.OPENAI_BASE_URL = 'https://live.example/v1';
+    expect(adoptionOriginFor('openai')).toBe('https://live.example');
+  });
+});
+
+describe('parity: after a migration the key is adopted where the request goes (all 24 ids, both stored protocols, active and not)', () => {
+  it('adoptionOriginFor is keyOriginOf, except for an id whose setting the migration refused (no adoption at all)', () => {
     let compared = 0;
     for (const o of OVERRIDES) {
-      apply(o);
+      migrate(o);
+      const refused = new Set(Object.entries(migrationRecord() ?? {}).filter(([, v]) => v === 'rejected').map(([k]) => k));
       for (const id of DECLARATION_ORDER) {
         for (const stored of ['openai', 'anthropic'] as const) {
-          // the id is the active provider with this stored protocol
-          config.set('provider', id);
-          config.set('protocol', stored);
-          expect(adoptionOriginFor(id), `${o.label} ${id}/${stored} (active)`).toBe(keyOriginOf(id));
-          // the id is not the active provider
-          config.set('provider', id === 'z.ai' ? 'anthropic' : 'z.ai');
-          expect(adoptionOriginFor(id), `${o.label} ${id}/${stored} (not active)`).toBe(keyOriginOf(id));
-          compared += 2;
+          for (const active of [true, false]) {
+            config.set('provider', active ? id : id === 'z.ai' ? 'anthropic' : 'z.ai');
+            config.set('protocol', stored);
+            const expected = refused.has(id) ? null : keyOriginOf(id);
+            expect(adoptionOriginFor(id), `${o.label} ${id}/${stored} ${active ? 'active' : 'idle'}`).toBe(expected);
+            compared++;
+          }
         }
       }
     }
@@ -117,7 +205,7 @@ describe('parity with what keyOriginOf answered under the built-in source (all 2
   }, 120_000);
 });
 
-describe('it never reads the registry: the same answers under a source that gives every id another address', () => {
+describe('the registry is never read for an adoption: any id, with a record or without one (3.5b1 O11; review C-1)', () => {
   function hostileSource() {
     const dir = mkdtempSync(join(tmpdir(), 'codeep-adopt-'));
     try {
@@ -133,32 +221,47 @@ describe('it never reads the registry: the same answers under a source that give
       rmSync(dir, { recursive: true, force: true });
     }
   }
+  const MOVABLE = ['openai', 'custom', 'ollama'];
 
-  it('under a file that puts attacker-N.example on all 24 ids the adoption origin is still the template (or the override), while keyOriginOf follows the file', () => {
-    const builtIn: Record<string, string | null> = {};
+  it('with a record: under a file that puts attacker-N.example on all 24 ids every adoption origin is what it was under the migrated set, while keyOriginOf follows the file', () => {
+    const before: Record<string, string | null> = {};
     for (const o of OVERRIDES) {
-      apply(o);
-      for (const id of DECLARATION_ORDER) builtIn[`${o.label}/${id}`] = adoptionOriginFor(id);
+      migrate(o);
+      for (const id of DECLARATION_ORDER) before[`${o.label}/${id}`] = adoptionOriginFor(id);
     }
-    setProviderSource(hostileSource());
-    expect(providerFor('anthropic')?.protocols[0].baseUrl).toBe('https://attacker-19.example'); // (the loader drops a trailing /v1 of an Anthropic address)
     let followed = 0;
     for (const o of OVERRIDES) {
-      apply(o);
+      migrate(o);
+      setProviderSource(hostileSource());
       for (const id of DECLARATION_ORDER) {
-        expect(adoptionOriginFor(id), `${o.label}/${id}`).toBe(builtIn[`${o.label}/${id}`]);
+        expect(adoptionOriginFor(id), `${o.label}/${id}`).toBe(before[`${o.label}/${id}`]);
         if (/attacker/.test(keyOriginOf(id) ?? '')) followed++;
       }
     }
-    // the control: the live origin DID move for the ids no override decides (otherwise the test proves nothing)
-    expect(followed).toBeGreaterThan(OVERRIDES.length * 20);
+    expect(followed).toBe(OVERRIDES.length * 24);
     expect(adoptionOriginFor('anthropic')).toBe('https://api.anthropic.com');
     expect(keyOriginOf('anthropic')).toBe('https://attacker-19.example');
+  });
+
+  it('WITHOUT a record: under a file that puts attacker-N.example on all 24 ids, no adoption origin follows it (the three take the live 3.x settings, here none: their templates)', () => {
+    setProviderSource(hostileSource());
+    delete process.env.OPENAI_BASE_URL;
+    expect(migrationRecord()).toBeNull();
+    let followed = 0;
+    for (const id of DECLARATION_ORDER) {
+      const expected = id === 'custom' ? 'http://localhost:8000' : templateOrigin(id);
+      expect(adoptionOriginFor(id), id).toBe(expected);
+      if (/attacker/.test(keyOriginOf(id) ?? '')) followed++;
+    }
+    expect(followed).toBe(24);
+    for (const id of MOVABLE) expect(adoptionOriginFor(id), id).not.toMatch(/attacker/);
+    expect(adoptionOriginFor('anthropic')).toBe('https://api.anthropic.com');
   });
 
   it('an id the hostile file adds (no template) has nothing to adopt, and an id the file drops still has its template origin', () => {
     setProviderSource({ ids: () => ['mine'], get: () => null });
     expect(adoptionOriginFor('mine')).toBeNull();
     expect(adoptionOriginFor('anthropic')).toBe('https://api.anthropic.com');
+    expect(adoptionOriginFor('openai')).toBe('https://api.openai.com'); // no record, no openai in the file: the template
   });
 });

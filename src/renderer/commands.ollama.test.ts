@@ -1,8 +1,9 @@
 /**
  * `/model pull`, `/model browse` and `/model rm` start `ollama` ON THIS MACHINE, so they need to know whether the server the user talks to is on this machine
  * (step 3.5a N5). Until 3.5a the answer was a text search in the SETTING `ollamaUrl` (`address.includes('localhost')`); now it is the PARSED host of the address of
- * the active provider's own entry (config/ollamaAddress.ts): a provider of kind `ollama` under any id is asked at ITS address, the built-in `ollama` still at
- * the setting, and `http://evil.example/localhost` is not local.
+ * the active provider's own entry (config/ollamaAddress.ts): a provider of kind `ollama` under any id is asked at ITS address, and `http://evil.example/localhost` is not local.
+ * Re-pinned in step 3.6a O6: the built-in `ollama` too is asked at the address of its entry in the providers file (`migratedFile`: the migration of an ollamaUrl), no longer at
+ * the setting, which is not read any more.
  *
  * `child_process.execFile` is replaced: nothing is ever started.
  */
@@ -20,6 +21,11 @@ import type { AppCommandContext } from './commands';
 import { config } from '../config/index';
 import { resetProviderSource, setProviderSource } from '../config/providerRegistry';
 import { sourceFromTexts } from '../providers/wiring/cloneSource';
+import { sourceOfElements } from '../config/providerFile';
+import { migratedElements } from '../config/providerMigration';
+
+/** The registry of a providers file migrated from this ollamaUrl (step 3.6a). */
+const migratedFile = (ollamaUrl: string): void => setProviderSource(sourceOfElements(migratedElements({ ollamaUrl }).elements));
 
 const saved = { provider: config.get('provider'), ollamaUrl: config.get('ollamaUrl') };
 
@@ -51,10 +57,10 @@ afterEach(() => {
   config.set('ollamaUrl', saved.ollamaUrl);
 });
 
-describe('/model pull: the built-in ollama, whose address is the setting ollamaUrl', () => {
+describe('/model pull: the built-in ollama, whose address is its entry in the file (migrated from ollamaUrl)', () => {
   it.each(['http://localhost:11434', 'http://127.0.0.1:11434', 'http://[::1]:11434', 'http://LOCALHOST:11434/', 'http://localhost:11434/v1'])('%s is this machine: the pull starts', async (url) => {
     config.set('provider', 'ollama');
-    config.set('ollamaUrl', url);
+    migratedFile(url);
     const { ctx, notices } = ctxWith();
     await handleCommand('model', ['pull', 'qwen3:8b'], ctx);
     expect(started.calls).toEqual([['ollama', ['pull', 'qwen3:8b']]]);
@@ -65,17 +71,28 @@ describe('/model pull: the built-in ollama, whose address is the setting ollamaU
     'http://evil.example/localhost',
     'http://localhost.evil.example:11434',
     'http://127.0.0.1.evil.example:11434',
-    'http://localhost@evil.example:11434',
     'http://gpu-box.example.test:11434',
     'http://192.168.1.10:11434',
   ])('%s is NOT this machine: nothing starts, the user is told to run it where the server is', async (url) => {
     config.set('provider', 'ollama');
-    config.set('ollamaUrl', url);
+    migratedFile(url);
+    config.set('ollamaUrl', 'http://localhost:11434'); // the setting is not read
     const { ctx, notices } = ctxWith();
     await handleCommand('model', ['pull', 'qwen3:8b'], ctx);
     expect(started.calls).toEqual([]);
     expect(notices[0]).toContain('Ollama is on a remote server');
     expect(notices[0]).toContain('ollama pull qwen3:8b');
+  });
+});
+
+describe('/model pull: an ollamaUrl the migration refused (a user name in it) leaves the template address, and that is what counts (3.6a, a named difference)', () => {
+  it('http://localhost@evil.example:11434 never reaches the file: ollama keeps http://localhost:11434, which is this machine', async () => {
+    expect(migratedElements({ ollamaUrl: 'http://localhost@evil.example:11434' }).applied).toEqual({ ollama: 'rejected' });
+    config.set('provider', 'ollama');
+    migratedFile('http://localhost@evil.example:11434');
+    const { ctx } = ctxWith();
+    await handleCommand('model', ['pull', 'qwen3:8b'], ctx);
+    expect(started.calls).toEqual([['ollama', ['pull', 'qwen3:8b']]]);
   });
 });
 
@@ -123,13 +140,15 @@ describe('/model pull, browse and rm: a provider the user defines is judged by I
     expect(started.calls[0][1][0]).toBe('pull');
   });
 
-  it('measured and kept: with a provider that is not of kind ollama active, the pull is judged by the built-in ollama (the setting), as before', async () => {
+  it('with a provider that is not of kind ollama active, the pull is judged by the provider `ollama` of the file, never by the setting', async () => {
     config.set('provider', 'z.ai');
-    config.set('ollamaUrl', 'http://gpu-box.example.test:11434');
+    migratedFile('http://gpu-box.example.test:11434');
+    config.set('ollamaUrl', 'http://localhost:11434');
     const { ctx } = ctxWith();
     await handleCommand('model', ['pull', 'm'], ctx);
     expect(started.calls).toEqual([]);
-    config.set('ollamaUrl', 'http://localhost:11434');
+    migratedFile('http://localhost:11434');
+    config.set('ollamaUrl', 'http://gpu-box.example.test:11434');
     await handleCommand('model', ['pull', 'm'], ctx);
     expect(started.calls).toEqual([['ollama', ['pull', 'm']]]);
   });
@@ -149,11 +168,13 @@ describe('/model for an Ollama that does not answer: the message names the addre
     expect(started.calls).toEqual([]);
   });
 
-  it('the built-in ollama is still asked at the setting', async () => {
+  it('the built-in ollama is asked at the address of its entry in the file (migrated from ollamaUrl), not at the setting', async () => {
     config.set('provider', 'ollama');
-    config.set('ollamaUrl', 'http://127.0.0.1:2');
+    migratedFile('http://127.0.0.1:2');
+    config.set('ollamaUrl', 'http://127.0.0.1:3');
     const { ctx, notices } = ctxWith();
     await handleCommand('model', [], ctx);
     expect(notices).toContain('Could not reach Ollama at http://127.0.0.1:2. Is it running?');
+    expect(notices.join('\n')).not.toContain('127.0.0.1:3');
   });
 });

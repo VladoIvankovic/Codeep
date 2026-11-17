@@ -36,7 +36,7 @@ import type { OpenAIWire } from './openaiWire';
 export interface WireInput {
   /** The stored protocol (config `protocol`, a runtime's protocol): `openai` or `anthropic`; anything else selects nothing. */
   storedProtocol?: unknown;
-  /** The resolved address of the OpenAI chain (`OPENAI_BASE_URL`, `customBaseUrl`, `ollamaUrl`, else the official one). Only the OpenAI chain's Responses upgrade looks at it. */
+  /** The resolved address of the OpenAI chain (the provider's openai-chat entry in the file: `resolveBaseUrl`). Only the OpenAI chain's Responses upgrade looks at it. */
   resolvedBaseUrl?: string | null;
   /** The user's switch, already read from the environment and the config (`openAIWireSetting`): `auto`, `chat` or `responses`. */
   setting?: unknown;

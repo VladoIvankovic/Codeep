@@ -2,8 +2,8 @@
 
 How a release works **today**. This is the 3.x pipeline and it is going to be
 replaced in the 4.0 release week (trusted publishing instead of `NPM_TOKEN`,
-draft → publish, the move to the `CodeepDev` organisation). Rewrite this file
-then.
+draft → publish). The repository stays on the personal account
+`VladoIvankovic`. Rewrite this file then.
 
 There are no 3.x releases before 4.0; fixes go into 4.0.
 

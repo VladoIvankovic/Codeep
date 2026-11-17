@@ -38,6 +38,7 @@ import { snapshotRequestTarget } from '../../api/requestTarget';
 import { agentChat, agentChatFallback } from '../../utils/agentChat';
 import { legacyCatalogueForGolden } from '../../config/providers';
 import { fakeFetch, resetState, state as netState } from './corpusMocks';
+import { leaveCell, migrateCell } from './migratedRoute';
 import { keyState, rateState } from './identityState';
 export { keyState, rateState };
 
@@ -187,6 +188,7 @@ export function setupHarness(): () => void {
   const savedEnv: Record<string, string | undefined> = {};
   for (const name of envNames) { savedEnv[name] = process.env[name]; delete process.env[name]; }
   return () => {
+    leaveCell();
     getSpy.mockRestore();
     setSpy.mockRestore();
     vi.unstubAllGlobals();
@@ -208,6 +210,8 @@ function reset(values: Record<string, unknown> = {}, keys: Record<string, string
   netMode = mode;
   resetState();
   for (const name of envNames) delete process.env[name];
+  migrateCell(); // step 3.6a O11: a cell with a 3.x address override runs as a migrated user runs (migratedRoute.ts); what the migration wrote is not a write of the case
+  writes.length = 0;
 }
 
 // ---------------------------------------------------------------- running a case

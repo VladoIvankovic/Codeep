@@ -36,10 +36,10 @@
  * replaced only when no run is going (step 3.5b), so nothing a request reads from the registry can change between two of its attempts.
  *
  * KEYS (step 3.4, SCHEMA 16). The snapshot carries the ORIGIN of its address (`originOf(baseUrl)`, config/keyOrigin.ts) and the key of (provider id, THAT origin) and of no
- * other origin: a stored key is sent only to the origin it was stored for (P2), so a provider whose address was overridden (OPENAI_BASE_URL for `openai`, `customBaseUrl` of
- * the custom endpoint, `ollamaUrl`) does not carry the key it had for its own address to the new one; a different origin needs the key asked for again. An address with
+ * other origin: a stored key is sent only to the origin it was stored for (P2), so a provider whose address changed (in the providers file; until step 3.6a also by OPENAI_BASE_URL,
+ * `customBaseUrl` or `ollamaUrl`) does not carry the key it had for its own address to the new one; a different origin needs the key asked for again. An address with
  * no origin (not http or https) has no key. An environment variable (an `envKey`, a `${NAME}` placeholder) is read for an APPROVED triple only (SCHEMA 16.3): `requestHeadersFor`
- * is given the origin, `process.env` and an approver (`isEnvApproved`), which closed E9 of 3.3e.
+ * is given the origin, `process.env` and an approver (`isEnvReadable`: approved, and not withheld by the shell's own OPENAI_BASE_URL, review B-1 of 3.6a), which closed E9 of 3.3e.
  *
  * ANY VALID FILE (step 3.5a). The path of a request is the same for a provider a user wrote as for the 24 built-in ones (the clone proof, providers/wiring/clone.ts: 5,250 pairs
  * of a provider and its copy under another id make the same requests). What 3.5a added to this file:
@@ -72,7 +72,7 @@
  * address?" (SCHEMA 16.1): until then a key does not move.
  */
 
-import { getApiKey, isEnvApproved, keyMissingMessage } from '../config/index';
+import { getApiKey, isEnvReadable, keyMissingMessage, withheldEnvReason } from '../config/index';
 import { originOf } from '../config/keyOrigin';
 import { approveCommand, shownName } from '../config/keyApproval';
 import { ollamaRootOf } from '../config/ollamaAddress';
@@ -120,8 +120,8 @@ export interface RequestTarget {
 /**
  * Take the snapshot for `providerId` on `protocol` at `baseUrl`.
  *
- * The base URL is passed in because the callers work it out themselves (the user's overrides for Ollama, a custom endpoint and
- * OPENAI_BASE_URL are applied by `resolveBaseUrl`); the key is the one of (this provider, the origin of `baseUrl`), not for whichever provider is active
+ * The base URL is passed in because the callers work it out themselves (`resolveBaseUrl`: the provider's entry in the providers file; since step 3.6a
+ * no setting moves it); the key is the one of (this provider, the origin of `baseUrl`), not for whichever provider is active
  * and not for another origin of this one (step 3.4); the auth mode and the headers are the registry's entry for (provider, protocol). Never
  * throws for an unknown provider or one of Object.prototype's names: it has no entry, so no headers (the caller refuses it for its address).
  */
@@ -135,7 +135,7 @@ export function snapshotRequestTarget(
   const context = {
     origin,
     env: process.env,
-    approve: (variable: string) => isEnvApproved(providerId, origin, variable),
+    approve: (variable: string) => isEnvReadable(providerId, origin, variable),
   };
   const signed = requestHeadersFor(providerId, protocol, apiKey, context);
   // N1: the Responses entry signs its own requests. Only the OpenAI protocol can be upgraded to it (providerWire.ts chooseEntry).
@@ -211,6 +211,11 @@ export function assertAuthHeaderSent(signed: Pick<RequestTarget, 'auth' | 'omitt
   const provider = who?.providerId ?? 'this provider';
   switch (left.reason) {
     case 'not-approved': {
+      // approved but WITHHELD in this shell (review B-1 of 3.6a; verification VB-3): an approval would change nothing, so say why instead of advising one
+      const withheld = who !== undefined ? withheldEnvReason(left.variable, who.origin) : null;
+      if (withheld !== null) {
+        throw new ApiError(`The ${header} header of ${provider} is read from ${variable}, which is not used for ${who?.origin ?? 'this address'}: ${withheld}. Unset it, change the address in providers.json, or run /login to store a key for this address.`, 401);
+      }
       const how = who !== undefined && who.origin !== null
         ? `Approve it with \`${approveCommand(who.providerId, who.origin, left.variable)}\`.`
         : 'This provider has no http or https address to approve it for.';
@@ -260,7 +265,9 @@ export function warnOmittedOnce(providerId: string, origin: string | null, auth:
     if (warned.has(key)) continue;
     warned.add(key);
     const variable = left.variable === '' ? '' : shownName(left.variable);
-    const hint = left.reason === 'not-approved' && origin !== null ? ` (approve it with \`${approveCommand(providerId, origin, left.variable)}\`)` : '';
+    // a variable withheld in this shell gets the reason, never the approve hint (an approval would change nothing: verification VB-4)
+    const withheld = left.reason === 'not-approved' && left.variable !== '' ? withheldEnvReason(left.variable, origin) : null;
+    const hint = withheld !== null ? ` (not used here: ${withheld})` : left.reason === 'not-approved' && origin !== null ? ` (approve it with \`${approveCommand(providerId, origin, left.variable)}\`)` : '';
     logger.warn(`The ${header} header of ${providerId} was left out of the request: ${REASONS[left.reason](variable, origin ? ` ${origin}` : '')}${hint}.`);
   }
 }

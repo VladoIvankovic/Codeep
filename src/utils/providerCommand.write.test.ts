@@ -16,8 +16,9 @@ vi.mock('../config/configStore', async (importOriginal) => ({
 import { clearApiKey, config, getApiKey, isEnvApproved, listApprovedEnvKeys, loadAllApiKeys, setApiKey, storedKeyOrigins } from '../config/index';
 import { defaultProvidersPath } from '../config/providerFile';
 import { reloadProviders } from '../config/providerReload';
-import { DECLARATION_ORDER, resetProviderSource } from '../config/providerRegistry';
-import { allTemplateElements, templateElement } from '../config/providerSeed';
+import { DISPLAY_ORDER, resetProviderSource } from '../config/providerRegistry';
+import { templateElement } from '../config/providerSeed';
+import { migratedElements } from '../config/providerMigration';
 import { parse } from '../providers/index';
 import { runProviderCommand } from './providerCommand';
 import type { ProviderIO } from './providerCommand';
@@ -72,11 +73,15 @@ beforeEach(() => {
   store.kind = 'standard';
   for (const key of SAVED) saved[key] = config.get(key as never);
   config.set('approvedEnvKeys', []);
+  config.delete('migratedAddresses');
   rmSync(file(), { force: true });
   rmSync(`${file()}.bak`, { force: true });
   resetProviderSource();
 });
 afterEach(async () => {
+  config.delete('migratedAddresses');
+  config.set('customBaseUrl', '');
+  config.set('ollamaUrl', 'http://localhost:11434');
   for (const id of ['acme', 'beta', 'deepseek', 'gamma', 'kimi']) await clearApiKey(id);
   for (const key of SAVED) config.set(key as never, saved[key] as never);
   rmSync(file(), { force: true });
@@ -88,7 +93,7 @@ describe('add from flags (O6)', () => {
   it('no file yet: created with the 24 built-in providers and the new one; the preview on stderr, the confirmations on stdout; exactly the typed triple is approved', async () => {
     const r = await run(['add', 'acme', '--name', 'Acme Corp', '--url', 'https://api.acme.example/v1', '--model', 'acme-large', '--env-key', 'ACME_API_KEY', '--yes'], { env: { ACME_API_KEY: ENV_VALUE } });
     expect(r.code).toBe(0);
-    expect(ids()).toEqual([...DECLARATION_ORDER, 'acme']);
+    expect(ids()).toEqual([...DISPLAY_ORDER, 'acme']);
     expect(JSON.parse(text()).providers[24]).toEqual({ id: 'acme', name: 'Acme Corp', kind: 'generic', envKey: ['ACME_API_KEY'], protocols: [{ protocol: 'openai-chat', baseUrl: 'https://api.acme.example/v1' }], defaultModel: 'acme-large' });
     expect(r.err).toContain(`Add to ${file()} (it does not exist yet):`);
     expect(r.err).toContain('  address (openai-chat): https://api.acme.example/v1');
@@ -171,6 +176,23 @@ describe('add from flags (O6)', () => {
     expect(text()).toBe(theirs);
   });
 
+  // Re-pinned in step 3.6a: the three cases `add openai|ollama|custom` (refused until the migration: "still decided by a setting of Codeep 3") left this list; they are ordinary ids
+  // now (the next test).
+  it('openai, ollama and custom are added like any other id since the migration (3.6a); the rules of trust hold: only what was typed is approved', async () => {
+    await withFile(provider('beta'));
+    const r = await run(['add', 'openai', '--name', 'My OpenAI', '--url', 'https://my-proxy.example/v1', '--env-key', 'OPENAI_API_KEY', '--yes'], { env: { OPENAI_API_KEY: ENV_VALUE } });
+    expect(r.code).toBe(0);
+    expect(ids()).toEqual(['beta', 'openai']);
+    expect(listApprovedEnvKeys()).toEqual([{ id: 'openai', origin: 'https://my-proxy.example', variable: 'OPENAI_API_KEY' }]);
+    expect(r.all).not.toContain(ENV_VALUE);
+    expect(r.all).not.toMatch(/setting of Codeep 3/);
+    const plain = await run(['add', 'ollama', '--name', 'Box', '--url', 'http://gpu.example:11434/v1', '--kind', 'ollama', '--yes']);
+    expect(plain.code).toBe(0);
+    expect(listApprovedEnvKeys()).toHaveLength(1); // nothing typed, nothing approved
+    expect((await run(['add', 'custom', '--name', 'C', '--url', 'http://localhost:1', '--yes'])).code).toBe(0);
+    expect(ids()).toEqual(['beta', 'openai', 'ollama', 'custom']);
+  });
+
   it('refusals, before anything is written, that never repeat what was typed', async () => {
     const before = await withFile(provider('beta'), { id: 'dead', name: 'D', protocols: [] });
     const cases: Array<[string[], number, RegExp]> = [
@@ -178,9 +200,6 @@ describe('add from flags (O6)', () => {
       [['add', 'Bad_Id', '--name', 'x', '--url', 'https://x.example'], 1, /not a provider id/],
       [['add', 'beta', '--name', 'x', '--url', 'https://x.example'], 1, /beta is already in/],
       [['add', 'dead', '--name', 'x', '--url', 'https://x.example'], 1, /dead is already in/],
-      [['add', 'openai', '--name', 'x', '--url', 'https://x.example'], 1, /openai: the address of this provider is still decided by a setting of Codeep 3 \(OPENAI_BASE_URL\)/],
-      [['add', 'ollama', '--name', 'x', '--url', 'http://localhost:1'], 1, /ollamaUrl/],
-      [['add', 'custom', '--name', 'x', '--url', 'http://localhost:1'], 1, /customBaseUrl/],
       [['add', 'acme', '--name', 'x', '--url', `https://user:${ENV_VALUE}@acme.example`], 1, /user name or a password/],
       [['add', 'acme', '--name', 'x', '--url', `https://acme.example/v1?key=${ENV_VALUE}`], 1, /query/],
       [['add', 'acme', '--name', 'x', '--url', `https://acme.example/v1#${ENV_VALUE}`], 1, /fragment/],
@@ -226,6 +245,19 @@ describe('add from flags (O6)', () => {
     expect(ids()).toEqual(['beta', 'acme']);
   });
 
+  it('a session that cannot save settings and NO file yet: add, set-url and remove are refused, nothing is created (the file would freeze default addresses: verification VC-1)', async () => {
+    store.kind = 'ephemeral';
+    for (const args of [['add', 'acme', '--name', 'Acme', '--url', 'https://acme.example', '--yes'], ['set-url', 'custom', 'http://gpu.example:8000/v1', '--yes'], ['remove', 'deepseek', '--yes']]) {
+      const r = await run(args);
+      expect(r.code, args.join(' ')).toBe(1);
+      expect(r.all, args.join(' ')).toContain('does not exist yet, and this session cannot read your settings');
+      expect(existsSync(file()), args.join(' ')).toBe(false);
+    }
+    store.kind = 'standard';
+    expect((await run(['add', 'acme', '--name', 'Acme', '--url', 'https://acme.example', '--yes'])).code).toBe(0);
+    expect(existsSync(file())).toBe(true);
+  });
+
   it('an http:// address that is not on this computer: a warning in the preview; a loopback one: none', async () => {
     await withFile(provider('beta'));
     const plain = await run(['add', 'acme', '--name', 'Acme', '--url', 'http://acme.example/v1', '--yes']);
@@ -258,14 +290,17 @@ describe('add --template (O6, SCHEMA 16.3)', () => {
     expect(isEnvApproved('deepseek', 'https://api.deepseek.com', 'DEEPSEEK_API_KEY')).toBe(true);
   });
 
-  it('refused: a template that is no built-in, openai/ollama/custom under their own id, an id already there, flags mixed in', async () => {
+  // Re-pinned in step 3.6a: `add --template openai` under its own id was refused (OPENAI_BASE_URL still decided its address); it is the way back for a removed openai now.
+  it('refused: a template that is no built-in, an id already there, flags mixed in; openai under its own id is the way back since the migration', async () => {
     const before = await withFile(provider('beta'));
     expect((await run(['add', '--template', 'acme', '--yes'])).code).toBe(1);
-    expect((await run(['add', '--template', 'openai', '--yes'])).all).toMatch(/OPENAI_BASE_URL/);
     expect((await run(['add', '--template', 'deepseek', 'beta', '--yes'])).all).toMatch(/beta is already in/);
     expect((await run(['add', '--template', 'deepseek', '--name', 'x', '--yes'])).code).toBe(2);
     expect(text()).toBe(before);
-    // openai under a NEW id is allowed (no setting of Codeep 3 moves "my-openai")
+    const own = await run(['add', '--template', 'openai', '--yes']);
+    expect(own.code).toBe(0);
+    expect(JSON.parse(text()).providers[1]).toEqual(templateElement('openai'));
+    expect(listApprovedEnvKeys()).toEqual([]);
     expect((await run(['add', '--template', 'openai', 'my-openai', '--yes'])).code).toBe(0);
   });
 });
@@ -326,7 +361,7 @@ describe('remove (O9)', () => {
     config.set('provider', 'z.ai');
     const r = await run(['remove', 'deepseek', '--yes']);
     expect(r.code).toBe(0);
-    expect(ids()).toEqual(DECLARATION_ORDER.filter((id) => id !== 'deepseek'));
+    expect(ids()).toEqual(DISPLAY_ORDER.filter((id) => id !== 'deepseek'));
     expect(r.out[0]).toBe(`Created ${file()} with the 24 built-in providers and your change.`);
   });
 
@@ -448,11 +483,25 @@ describe('set-url (O8, O12)', () => {
     expect(getApiKey('kimi', 'https://api.kimi.com')).toBe('');
   });
 
-  it('refused: openai/ollama/custom, a disabled provider, the same address, a bad address (not repeated), an id that is not there', async () => {
+  // Re-pinned in step 3.6a: `set-url custom|openai` were refused here (a setting of Codeep 3 decided the address); they are allowed now (the next test).
+  it('set-url on custom and openai works since the migration; the key and the approvals do NOT follow the address (3.5b2 O8 still holds)', async () => {
+    await withFile(provider('acme'), templateElement('custom'), templateElement('openai'));
+    const r = await run(['set-url', 'custom', 'http://gpu.example:9000/v1', '--yes']);
+    expect(r.code).toBe(0);
+    expect(r.all).not.toMatch(/setting of Codeep 3/);
+    const o = await run(['set-url', 'openai', '--protocol', 'openai-chat', 'https://proxy.example/v1', '--yes'], { env: { OPENAI_API_KEY: ENV_VALUE } });
+    expect(o.code).toBe(0);
+    expect(listApprovedEnvKeys()).toEqual([]);
+    expect(o.all).toContain('codeep keys approve openai https://proxy.example OPENAI_API_KEY');
+    expect(o.all).not.toContain(ENV_VALUE);
+    const raw = JSON.parse(text()).providers as Array<{ id: string; protocols: Array<{ protocol: string; baseUrl: string }> }>;
+    expect(raw.find((p) => p.id === 'custom')!.protocols[0].baseUrl).toBe('http://gpu.example:9000/v1');
+    expect(raw.find((p) => p.id === 'openai')!.protocols.map((e) => e.baseUrl)).toEqual(['https://proxy.example/v1', 'https://api.openai.com/v1']);
+  });
+
+  it('refused: a disabled provider, the same address, a bad address (not repeated), an id that is not there', async () => {
     const before = await withFile(provider('acme'), { id: 'dead', name: 'D', protocols: [entry('quantum', 'https://q.example')] }, templateElement('custom'));
     const cases: Array<[string[], RegExp]> = [
-      [['set-url', 'custom', 'http://localhost:1/v1'], /customBaseUrl/],
-      [['set-url', 'openai', 'https://x.example'], /OPENAI_BASE_URL/],
       [['set-url', 'dead', 'https://x.example'], /dead is disabled in .*needs protocol quantum/],
       [['set-url', 'acme', 'https://acme.example/v1/'], /already has that address/],
       [['set-url', 'acme', `https://acme.example/?k=${ENV_VALUE}`], /query/],
@@ -505,11 +554,14 @@ describe('review of 3.5b2: the writing commands', () => {
     expect(r.all).not.toContain(LITERAL);
   });
 
-  it('C-CV2: removing openai, ollama or custom says it cannot be added back by the command before the migration', async () => {
+  // Re-pinned in step 3.6a: C-CV2 of 3.5b2 said that a removed openai/ollama/custom could not be added back before the migration; after it, it can, and nothing says otherwise.
+  it('C-CV2 after the migration: removing ollama says no such note, and the template adds it back', async () => {
     await withFile(provider('beta'), provider('ollama'));
     const r = await run(['remove', 'ollama', '--yes']);
     expect(r.code).toBe(0);
-    expect(r.err.join('\n')).toContain('  note: ollama cannot be added back with codeep provider before the migration of a later version (its address is still decided by a setting of Codeep 3, ollamaUrl)');
+    expect(r.all).not.toMatch(/cannot be added back|setting of Codeep 3/);
+    expect((await run(['add', '--template', 'ollama', '--yes'])).code).toBe(0);
+    expect(ids()).toEqual(['beta', 'ollama']);
   });
 
   it('C-CV4: set-url on a provider this client disables for an identifier names THAT reason, not the typed address', async () => {
@@ -560,10 +612,47 @@ describe('review of 3.5b2: the writing commands', () => {
   });
 });
 
-describe('the seed of a created file is every built-in template (O4e)', () => {
-  it('is the same 24 the registry had, in DECLARATION_ORDER, each equal to its template', async () => {
+// Re-pinned in step 3.6a: the seed was allTemplateElements() in DECLARATION_ORDER (3.5b2 O4e). It is now the migration's own output (O2: one function makes a new file), in the order of
+// the 3.x menus (O3), with the addresses of the 3.x settings, and a command that creates the file records and approves exactly as the migration does.
+describe('the seed of a file the command creates is the migration (step 3.6a O2)', () => {
+  it('without a 3.x setting: the 24 templates, in DISPLAY_ORDER, each equal to its template', async () => {
     await run(['add', 'acme', '--name', 'Acme', '--url', 'https://acme.example', '--yes']);
     const providers = JSON.parse(text()).providers as unknown[];
-    expect(providers.slice(0, 24)).toEqual(allTemplateElements());
+    expect(providers.slice(0, 24)).toEqual(migratedElements({}).elements);
+    expect(providers.slice(0, 24).map((p) => (p as { id: string }).id)).toEqual([...DISPLAY_ORDER]);
+    expect(providers.slice(0, 24).every((p) => JSON.stringify(p) === JSON.stringify(templateElement((p as { id: string }).id)))).toBe(true);
+  });
+
+  it('with OPENAI_BASE_URL, customBaseUrl and ollamaUrl: the created file carries them, the record is written and the proxy is approved; the sentence names the settings', async () => {
+    config.set('customBaseUrl', 'http://gpu.example:8000/v1');
+    config.set('ollamaUrl', 'http://o.example:11434');
+    const env = { OPENAI_BASE_URL: 'https://proxy.example:8443/v1' };
+    const r = await run(['add', 'acme', '--name', 'Acme', '--url', 'https://acme.example', '--yes'], { env });
+    expect(r.code).toBe(0);
+    const providers = JSON.parse(text()).providers as unknown[];
+    expect(providers.slice(0, 24)).toEqual(migratedElements({ openaiBaseUrl: env.OPENAI_BASE_URL, customBaseUrl: 'http://gpu.example:8000/v1', ollamaUrl: 'http://o.example:11434' }).elements);
+    const chat = (id: string): string => ((providers.find((p) => (p as { id: string }).id === id) as { protocols: Array<{ protocol: string; baseUrl: string }> }).protocols.find((e) => e.protocol === 'openai-chat')!.baseUrl);
+    expect([chat('openai'), chat('custom'), chat('ollama')]).toEqual(['https://proxy.example:8443/v1', 'http://gpu.example:8000/v1', 'http://o.example:11434/v1']);
+    expect(config.get('migratedAddresses')).toMatchObject({ openai: 'https://proxy.example:8443/v1', custom: 'http://gpu.example:8000/v1', ollama: 'http://o.example:11434/v1' });
+    expect(isEnvApproved('openai', 'https://proxy.example:8443', 'OPENAI_API_KEY')).toBe(true);
+    expect(r.out[0]).toBe(`Created ${file()} with the 24 built-in providers (from your Codeep 3 settings: OPENAI_BASE_URL \u2192 openai (https://proxy.example:8443), customBaseUrl \u2192 custom (http://gpu.example:8000), ollamaUrl \u2192 ollama (http://o.example:11434)) and your change.`);
+  });
+
+  it('a refused setting is said after the create, except for the id the command itself just set (verification VC-2)', async () => {
+    config.set('customBaseUrl', 'gpu-box:8000');
+    const env = { OPENAI_BASE_URL: 'https://proxy.example:8443/v1?api-version=1' };
+    const setOpenai = await run(['set-url', 'openai', '--protocol', 'openai-chat', 'https://proxy2.example/v1', '--yes'], { env });
+    expect(setOpenai.code).toBe(0);
+    expect(setOpenai.err.join('\n')).not.toContain('OPENAI_BASE_URL is not an address Codeep 4 accepts');
+    expect(setOpenai.err.join('\n')).toContain('customBaseUrl is not an address Codeep 4 accepts: custom keeps http://localhost:8000/v1;');
+  });
+
+  it('a command that writes nothing (a refused add) records and approves nothing', async () => {
+    const env = { OPENAI_BASE_URL: 'https://proxy.example:8443/v1' };
+    const r = await run(['add', 'z.ai', '--name', 'Dup', '--url', 'https://dup.example', '--yes'], { env });
+    expect(r.code).toBe(1);
+    expect(existsSync(file())).toBe(false);
+    expect(config.get('migratedAddresses')).toBeUndefined();
+    expect(isEnvApproved('openai', 'https://proxy.example:8443', 'OPENAI_API_KEY')).toBe(false);
   });
 });

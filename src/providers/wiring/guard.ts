@@ -597,11 +597,9 @@ export interface IdLiteralUse {
  * measures (idLiteralMismatches): EXACTLY equal, so a count can neither grow, nor appear in a file that is not listed, nor stay excused after the use is gone.
  * The seven other files that had them at 8c56370 (api/index.ts 7, main.ts 2, agent.ts 1, agentChat.ts 4, agentStream.ts 1) are at 0 and have no row.
  */
+// (step 3.6a) The row of src/config/index.ts went: the three address overrides of resolveBaseUrl (`ollama` <- ollamaUrl, `custom` <- customBaseUrl, `openai` <- OPENAI_BASE_URL)
+// left the path of a request; the migration (config/providerMigration.ts) writes them into the providers file once.
 export const RESIDUAL_ID_LITERALS: Readonly<Record<string, IdLiteralUse>> = {
-  'src/config/index.ts': {
-    uses: 3,
-    reason: 'the three address overrides in resolveBaseUrl: `ollama` (ollamaUrl), `custom` (customBaseUrl), `openai` (OPENAI_BASE_URL); settings of the client tied to an id (migration: step 3.6). The `z.ai` of the key variables (envApiKey) went in step 3.4: the names are the registry\'s `envKey`',
-  },
   'src/renderer/commands.ts': {
     uses: 4,
     reason: 'the model-list flows of `modelscope` and `custom` in /provider and /model: `hasOwnFlow` (2 comparisons), the modelscope flow, the custom flow (step 3.5: `models.endpoint` of the provider file)',

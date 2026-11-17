@@ -12,7 +12,7 @@ import { KeyNotStoredError } from './configStore';
 const OPENAI = 'https://api.openai.com';
 const PROXY = 'http://proxy.example.test';
 
-function world(opts: { env?: Record<string, string>; names?: Record<string, string[]>; origins?: Record<string, string | null>; adoptionOrigins?: Record<string, string | null>; kind?: ConfigStoreKind; values?: Record<string, unknown> } = {}) {
+function world(opts: { env?: Record<string, string>; names?: Record<string, string[]>; origins?: Record<string, string | null>; adoptionOrigins?: Record<string, string | null>; kind?: ConfigStoreKind; values?: Record<string, unknown>; withheld?: (id: string, origin: string | null, name: string) => boolean } = {}) {
   const values: Record<string, unknown> = { configuredProviders: [], configuredProviderIds: [], approvedEnvKeys: [], apiKeys: {}, providerApiKeys: [], apiKey: '', keysSecured: false, ...opts.values };
   const accounts = new Map<string, string>();
   const reads: string[] = [];
@@ -54,6 +54,7 @@ function world(opts: { env?: Record<string, string>; names?: Record<string, stri
     // by default the same as the live origin (the tests of the store's logic); a test of step 3.5b1 O11 gives the adoption its own
     adoptionOrigin: (id) => (opts.adoptionOrigins ?? origins)[id] ?? null,
     kind: () => opts.kind ?? 'standard',
+    ...(opts.withheld ? { envWithheld: opts.withheld } : {}),
   };
   const store = createKeyStore(deps);
   void approvedCalls;
@@ -101,6 +102,38 @@ describe('the order of the sources (L4)', () => {
     expect(w.store.get('', OPENAI)).toBe('');
     expect(w.store.get('x', 'not an origin')).toBe('');
     expect(w.store.unapprovedVariable('x', null)).toBeNull();
+  });
+});
+
+describe('a variable the shell pairs with another address is withheld for the origins it was not sent to (review B-1, A-1 of 3.6a; verification VB-1)', () => {
+  const PROXY_ORIGIN = 'https://p1.example.test';
+  // the shape of config/index.ts isEnvWithheld for a shell whose OPENAI_BASE_URL names the proxy: OPENAI_API_KEY is read only for the proxy's origin, by any provider
+  const proxyShell = (_id: string, origin: string | null, name: string): boolean => name === 'OPENAI_API_KEY' && origin !== PROXY_ORIGIN;
+  it('read for the origin the shell names, never for another whatever is approved (the template approval, a listed triple, another provider); the stored key answers', async () => {
+    const w = world({ env: { OPENAI_API_KEY: 'shell-token' }, withheld: proxyShell, names: { openai: ['OPENAI_API_KEY'], mine: ['OPENAI_API_KEY'] }, origins: { openai: PROXY_ORIGIN, mine: OPENAI } });
+    w.values.approvedEnvKeys = [{ id: 'openai', origin: PROXY_ORIGIN, variable: 'OPENAI_API_KEY' }, { id: 'mine', origin: OPENAI, variable: 'OPENAI_API_KEY' }];
+    expect(w.store.get('openai', PROXY_ORIGIN)).toBe('shell-token');
+    expect(w.store.get('openai', OPENAI)).toBe(''); // the template's own approval is withheld
+    expect(w.store.approved('mine', OPENAI, 'OPENAI_API_KEY')).toBe(true);
+    expect(w.store.get('mine', OPENAI)).toBe(''); // a listed triple of another provider too
+    w.accounts.set(`openai@${OPENAI}`, 'stored-key');
+    w.values.configuredProviders = [`openai@${OPENAI}`];
+    await w.store.loadAll();
+    expect(w.store.get('openai', OPENAI)).toBe('stored-key');
+  });
+
+  it('never offered for approval where it is withheld (an approval would change nothing), while another provider\'s unapproved variable still is', () => {
+    const w = world({ env: { OPENAI_API_KEY: 'shell-token', DEEPSEEK_API_KEY: 'd' }, withheld: proxyShell, origins: { openai: 'https://elsewhere.example', deepseek: 'https://elsewhere.example' } });
+    expect(w.store.unapprovedVariable('openai', 'https://elsewhere.example')).toBeNull();
+    expect(w.store.unapprovedVariable('openai', PROXY_ORIGIN)).toBe('OPENAI_API_KEY'); // the origin the shell names: an approval WOULD help there
+    expect(w.store.unapprovedVariable('deepseek', 'https://elsewhere.example')).toBe('DEEPSEEK_API_KEY');
+  });
+
+  it('only the withheld name: the next name of the same provider is read as before, and without the hook nothing is withheld (the control)', () => {
+    const w = world({ env: { ZAI_API_KEY: 'first', ZHIPUAI_API_KEY: 'second' }, withheld: (id, _origin, name) => id === 'z.ai' && name === 'ZAI_API_KEY' });
+    expect(w.store.get('z.ai', 'https://api.z.ai')).toBe('second');
+    const control = world({ env: { OPENAI_API_KEY: 'shell-token' } });
+    expect(control.store.get('openai', OPENAI)).toBe('shell-token');
   });
 });
 

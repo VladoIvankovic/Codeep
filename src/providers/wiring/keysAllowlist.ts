@@ -9,7 +9,9 @@
  *
  * Step 3.4. Entries (SCHEMA 21 #10, SCHEMA 16.1 P2, and what L1, L6 and L7 of the 3.4 spec imply):
  *   10-env-not-approved   SCHEMA 21 #10 / 16.3 (L5)  an environment variable is read only for an approved triple (provider id, origin, variable): at an address the
- *                         provider does not own by template (OPENAI_BASE_URL for `openai`) the variable of the provider is NOT read any more
+ *                         provider does not own by template the variable of the provider is NOT read any more. Step 3.6a: a cell with OPENAI_BASE_URL is MIGRATED
+ *                         (wiring/migratedRoute.ts) and the migration approves the proxy (O5), so that cell reads the variable as 3.x did; what is left are the
+ *                         `switch` cells, whose address changes after the migration (the approval does not follow it).
  *   10-env-first          SCHEMA 21 #10 / 16.1 (L4)  one order, environment first: ZHIPUAI_API_KEY above a stored key for z.ai in loadAllApiKeys (3.x ranked it
  *                         below there and above in loadApiKey); and an approved variable is visible without a load, where 3.x showed the cache only
  *   16-bound-to-origin    SCHEMA 16.1 P2 (L3, L7)   a stored key is sent only to the origin it is bound to: a key loaded under one address is not found under another
@@ -27,7 +29,7 @@ import type { CellDifference } from './keys';
 import { canonicalJson, flatten } from './keys';
 import { hasEntry } from './addressAllowlist';
 import {
-  CATALOGUE, adoptable, envKey, envOf, namedByOldStores, oldRecords, originFor, otherOf, partsOf, storedKey, unapprovedName,
+  CATALOGUE, MIGRATION_APPROVALS, adoptable, envKey, envOf, namedByOldStores, oldRecords, originFor, otherOf, partsOf, storedKey, unapprovedName,
 } from './keysModel';
 import { ALL_IDS } from './keys';
 
@@ -62,10 +64,11 @@ export interface Left {
 let keychainDown = false;
 export function setKeychain(mode: 'up' | 'down'): void { keychainDown = mode === 'down'; }
 
-/** The stores right after the case installed its state (before anything ran). */
-export function initialLeft(subject: string, state: string): Left {
+/** The stores right after the case installed its state (before anything ran): with the approval the migration of the cell's label made (step 3.6a O5; keysModel.ts). */
+export function initialLeft(subject: string, state: string, migrated = 'none'): Left {
   const parts = partsOf(state);
-  const left: Left = { approvals: [], array: [], index: [], indexBound: [], kc: [], kcBound: [], map: [], mapBound: [], secured: false, single: false };
+  const approvals = (MIGRATION_APPROVALS[migrated] ?? []).map((t) => JSON.stringify(t));
+  const left: Left = { approvals, array: [], index: [], indexBound: [], kc: [], kcBound: [], map: [], mapBound: [], secured: false, single: false };
   if (parts.includes('kc')) { left.kc.push(subject); left.index.push(subject); }
   if (parts.includes('kc-noindex')) left.kc.push(subject);
   if (parts.includes('map')) left.map.push(subject);
@@ -105,8 +108,8 @@ function normalize(left: Left): Left {
 }
 
 /** Which providers `loadAllApiKeys` adopts: the ones the old stores name (and the ones with a slot already are skipped by `adoptInto`). */
-function loadAllLeft(subject: string, state: string, over: string): Left {
-  const left = initialLeft(subject, state);
+function loadAllLeft(subject: string, state: string, over: string, migrated: string = over): Left {
+  const left = initialLeft(subject, state, migrated);
   for (const id of ALL_IDS) if (namedByOldStoresNow(id, subject, state)) adoptInto(left, id, subject, state, over);
   settle(left);
   return left;
@@ -120,12 +123,16 @@ function namedByOldStoresNow(id: string, subject: string, state: string): boolea
 
 // ---------------------------------------------------------------- the key views
 
-interface Ctx { subject: string; state: string; env: string; over: string; extra: string }
-const ctxOf = (d: Pick<CellDifference, 'spec'>): Ctx => ({ subject: d.spec.provider, state: d.spec.state, env: d.spec.env, over: d.spec.over, extra: d.spec.extra });
+/** `migrated`: the override label the cell was MIGRATED under (step 3.6a: its own, or the first label of a `switch`; a later change of the file approves nothing). */
+interface Ctx { subject: string; state: string; env: string; over: string; extra: string; migrated: string }
+const ctxOf = (d: Pick<CellDifference, 'spec'>): Ctx => ({
+  subject: d.spec.provider, state: d.spec.state, env: d.spec.env, over: d.spec.over, extra: d.spec.extra,
+  migrated: d.spec.kind === 'switch' ? d.spec.extra.split('>')[0] : d.spec.over,
+});
 
 /** `loadAllApiKeys` then the key of `id` at its own address. Under a down keychain a key behind the keychain is invisible. */
 function loadedNow(id: string, c: Ctx, at?: string | null, boundTo?: string | null): string {
-  const env = envKey(id, at === undefined ? originFor(id, c.over) : at, envOf(c.env, c.subject));
+  const env = envKey(id, at === undefined ? originFor(id, c.over) : at, envOf(c.env, c.subject), c.migrated);
   if (env) return env;
   const bound = boundTo === undefined ? originFor(id, c.over) : boundTo;
   const origin = at === undefined ? originFor(id, c.over) : at;
@@ -134,7 +141,7 @@ function loadedNow(id: string, c: Ctx, at?: string | null, boundTo?: string | nu
 }
 function oneNow(id: string, c: Ctx): string {
   const origin = originFor(id, c.over);
-  const env = envKey(id, origin, envOf(c.env, c.subject));
+  const env = envKey(id, origin, envOf(c.env, c.subject), c.migrated);
   if (env) return env;
   return origin === null ? '' : adoptableNow(id, c.subject, c.state);
 }
@@ -148,8 +155,8 @@ const NO_KEY_TEXT = 'throw: API key not configured';
  *   only "API key not configured": review D-1); otherwise the plain sentence. The sentence for "a key is stored for ANOTHER origin" cannot occur in a `req` case (a load
  *   binds a 3.x key to the origin the provider sends to at that moment, so a slot for another origin does not exist); if it ever did, no allowance would accept it.
  */
-export function noKeyText(id: string, origin: string | null, env: Record<string, string>): string {
-  const name = unapprovedName(id, origin, env);
+export function noKeyText(id: string, origin: string | null, env: Record<string, string>, migrated = 'none'): string {
+  const name = unapprovedName(id, origin, env, migrated);
   if (name === '' || origin === null) return NO_KEY_TEXT;
   return `throw: ${`${name} is set but is not approved for ${origin}. Approve it with \`codeep keys approve ${id} ${origin} ${name}\`, or run /login to store a key for this address.`.slice(0, 160)}`;
 }
@@ -202,7 +209,7 @@ export function expectedCells(d: Pick<CellDifference, 'spec' | 'oldCells' | 'new
       return { ended: 'ok', cache, left: normalize(loadAllLeft(c.subject, c.state, c.over)) };
     }
     case 'one': {
-      const left = initialLeft(c.subject, c.state);
+      const left = initialLeft(c.subject, c.state, c.migrated);
       const key = oneNow(c.subject, c);
       // every load is an adoption point, also one that an approved environment variable answers (review C-1)
       adoptInto(left, c.subject, c.subject, c.state, c.over); settle(left);
@@ -210,15 +217,15 @@ export function expectedCells(d: Pick<CellDifference, 'spec' | 'oldCells' | 'new
       const others: Record<string, string> = {};
       for (const id of ids) {
         if (id === c.subject) continue;
-        const k = envKey(id, originFor(id, c.over), envOf(c.env, c.subject));
+        const k = envKey(id, originFor(id, c.over), envOf(c.env, c.subject), c.migrated);
         if (k) others[id] = k;
       }
       return { ret: key, get: key, others, left: normalize(left) };
     }
     case 'stored': {
-      const left = initialLeft(c.subject, c.state);
+      const left = initialLeft(c.subject, c.state, c.migrated);
       adoptInto(left, c.subject, c.subject, c.state, c.over); settle(left);
-      return { stored: originFor(c.subject, c.over) === null ? '' : (keychainDown ? adoptableNow(c.subject, c.subject, c.state) : storedKey(c.subject, c.subject, c.state, c.over)), env: envKey(c.subject, originFor(c.subject, c.over), envOf(c.env, c.subject)), left: normalize(left) };
+      return { stored: originFor(c.subject, c.over) === null ? '' : (keychainDown ? adoptableNow(c.subject, c.subject, c.state) : storedKey(c.subject, c.subject, c.state, c.over)), env: envKey(c.subject, originFor(c.subject, c.over), envOf(c.env, c.subject), c.migrated), left: normalize(left) };
     }
     case 'list': {
       const left = loadAllLeft(c.subject, c.state, c.over);
@@ -269,13 +276,13 @@ export function expectedCells(d: Pick<CellDifference, 'spec' | 'oldCells' | 'new
       }
       if (!first) {
         // 3.14.0 refused for the address (chat: "does not support"); the new key check answers first: no address, no key
-        if (key === '' && required && path === 'chat' && at === null && typeof old.ended === 'string' && old.ended.includes('does not support')) { next.ended = noKeyText(c.subject, at, envOf(c.env, c.subject)); return next; }
+        if (key === '' && required && path === 'chat' && at === null && typeof old.ended === 'string' && old.ended.includes('does not support')) { next.ended = noKeyText(c.subject, at, envOf(c.env, c.subject), c.migrated); return next; }
         return null;
       }
       if (key === '' && required) {
         next.requests = [];
         // the planner swallows the refusal (it falls back to a single task), so its call still ends `ok`, without a request
-        if (path !== 'planner') next.ended = noKeyText(c.subject, at, envOf(c.env, c.subject));
+        if (path !== 'planner') next.ended = noKeyText(c.subject, at, envOf(c.env, c.subject), c.migrated);
         return next;
       }
       const liveRequests = Array.isArray(d.newCells.requests) ? (d.newCells.requests as Record<string, unknown>[]) : [];
@@ -315,12 +322,12 @@ export function expectedCells(d: Pick<CellDifference, 'spec' | 'oldCells' | 'new
       const sameProcess = view('sameProcess', old.sameProcess, keyAt(to));
       const restarted = view('restarted', old.restarted, keyAt(to));
       if (before === null || sameProcess === null || restarted === null) return null;
-      return { before, sameProcess, restarted, left: normalize(loadAllLeft(c.subject, c.state, from)) };
+      return { before, sameProcess, restarted, left: normalize(loadAllLeft(c.subject, c.state, from, from)) };
     }
     case 'set': {
       const origin = originFor(c.subject, c.over);
-      const left = initialLeft(c.subject, c.state);
-      const restartedLeft = initialLeft(c.subject, c.state);
+      const left = initialLeft(c.subject, c.state, c.migrated);
+      const restartedLeft = initialLeft(c.subject, c.state, c.migrated);
       if (origin !== null) {
         const slot = `${c.subject}@${origin}`;
         (keychainDown ? left.mapBound : left.kcBound).push(slot);
@@ -424,8 +431,8 @@ const PROVIDERS_ENV = ['openai', 'z.ai'];
 export const ALLOWANCES: readonly Allowance[] = [
   {
     id: '10-env-not-approved', schema: '21 #10', accepts: accepts('10-env-not-approved'),
-    reason: 'An environment variable is read only for an approved triple (provider id, origin, variable), SCHEMA 16.3: with OPENAI_BASE_URL set, the variable of `openai` is NOT read for the proxy address (3.x sent it there)',
-    mustHitProviders: ['openai'], mustHitPairs: ['openai|load'], pathOf: pathOfCase,
+    reason: 'An environment variable is read only for an approved triple (provider id, origin, variable), SCHEMA 16.3: at an address of `openai` the migration did not approve (step 3.6a O5 approves the proxy of the OPENAI_BASE_URL it carried, so a migrated case reads it as 3.x did), the variable is NOT read: the address of the file changed after the migration (a switch), and the approval does not follow it',
+    mustHitProviders: ['openai'], mustHitPairs: ['openai|switch'], pathOf: pathOfCase,
   },
   {
     id: '10-env-first', schema: '21 #10', accepts: accepts('10-env-first'),

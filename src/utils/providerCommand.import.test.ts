@@ -13,7 +13,7 @@ import { PassThrough } from 'stream';
 import { clearApiKey, config, getApiKey, isEnvApproved, listApprovedEnvKeys, loadAllApiKeys, storedKeyOrigins } from '../config/index';
 import { defaultProvidersPath } from '../config/providerFile';
 import { reloadProviders } from '../config/providerReload';
-import { DECLARATION_ORDER, resetProviderSource } from '../config/providerRegistry';
+import { DECLARATION_ORDER, DISPLAY_ORDER, resetProviderSource } from '../config/providerRegistry';
 import { allTemplateElements } from '../config/providerSeed';
 import { MAX_FILE_BYTES, parse, sameJson } from '../providers/index';
 import { createProviderIO, readLimited, runProviderCommand } from './providerCommand';
@@ -134,7 +134,9 @@ describe('the preview: every provider gets a verdict before any question', () =>
     // every verdict comes before the first question: the questions are asked after the whole preview (the test IO records them separately)
   });
 
-  it('rejected, never offered: disabled by the loader, key material anywhere in the element, an error, an unsafe identifier, openai/ollama/custom, an id the target has, a duplicate inside the file', async () => {
+  // Re-pinned in step 3.6a: openai, ollama and custom were rejected here ("the address ... is still decided by a setting of Codeep 3"); since the migration they are ordinary ids, so
+  // they are candidates when the target lacks them, and the rules of trust still hold (nothing is approved, see the end of this test).
+  it('rejected, never offered: disabled by the loader, key material anywhere in the element, an error, an unsafe identifier, an id the target has, a duplicate inside the file; openai/ollama/custom are candidates', async () => {
     await withTarget(provider('beta'), { id: 'dead', name: 'D', protocols: [] });
     const src = importFile(
       provider('ok1'),
@@ -158,7 +160,7 @@ describe('the preview: every provider gets a verdict before any question', () =>
     );
     const r = await run(['import', src, '--yes']);
     expect(r.code).toBe(0);
-    expect(targetIds()).toEqual(['beta', 'dead', 'ok1']);
+    expect(targetIds()).toEqual(['beta', 'dead', 'ok1', 'openai', 'ollama', 'custom']);
     const file = readFileSync(target(), 'utf8');
     expect(file).not.toMatch(/sk-test-import/);
     expect(r.all).not.toMatch(/sk-test-import/);
@@ -169,9 +171,8 @@ describe('the preview: every provider gets a verdict before any question', () =>
     for (const id of ['k2', 'k7']) expect(verdict(id), id).toMatch(/rejected: (it holds key material|it has an error)/);
     expect(verdict('err1')).toMatch(/rejected: it has an error/);
     expect(verdict('unsafe1')).toContain('rejected: its default model holds control or invisible characters');
-    expect(verdict('openai')).toContain('rejected: the address of openai is still decided by a setting of Codeep 3 (OPENAI_BASE_URL)');
-    expect(verdict('ollama')).toContain('ollamaUrl');
-    expect(verdict('custom')).toContain('customBaseUrl');
+    for (const id of ['openai', 'ollama', 'custom']) expect(verdict(id), id).toContain('candidate');
+    expect(r.all).not.toMatch(/setting of Codeep 3/);
     expect(verdict('beta')).toContain('rejected: it is already in the file (an import never replaces a provider; remove it first)');
     expect(verdict('dead')).toContain('rejected: it is already in the file');
     expect(lines.find((l) => l.startsWith('#15 '))).toBe('#15 ok1  rejected: its id is already used earlier in the imported file');
@@ -193,7 +194,8 @@ describe('the preview: every provider gets a verdict before any question', () =>
     const r = await run(['import', importFile(provider('acme'), allTemplateElements()[7]), '--yes']);
     expect(r.code).toBe(0);
     expect(r.err.join('\n')).toContain('#1 deepseek  rejected: a built-in provider has this id');
-    expect(targetIds()).toEqual([...DECLARATION_ORDER, 'acme']);
+    // re-pinned in step 3.6a: a file the command creates is the migration's, in the order of the 3.x menus (O2, O3)
+    expect(targetIds()).toEqual([...DISPLAY_ORDER, 'acme']);
     expect(r.out[0]).toBe(`Created ${target()} with the 24 built-in providers and your change.`);
   });
 
@@ -412,7 +414,8 @@ function genElement(rnd: () => number, seed: number, n: number, used: string[]):
     case 4: return { element: provider(id, { protocols: [entry('openai-chat', `https://${id}.example/v1`, { headers: { 'X-Api-Key': SECRET(seed, n) } }), entry('anthropic', `https://${id}.example`)] }), mustReject: true };
     case 5: return { element: { id: `Bad${n}`, name: 'B', protocols: [entry('openai-chat', 'https://b.example')] }, mustReject: true };
     case 6: return { element: provider('__proto__'), mustReject: true };
-    case 7: return { element: provider(['openai', 'ollama', 'custom'][n % 3]), mustReject: true };
+    // re-pinned in step 3.6a: openai, ollama and custom are ids like any other (refused until then); only a later duplicate of one of them inside the file is rejected
+    case 7: { const name = ['openai', 'ollama', 'custom'][n % 3]; return { element: provider(name), mustReject: used.includes(name) }; }
     case 8: return { element: provider('beta'), mustReject: true }; // in the target
     case 9: return used.length > 0 ? { element: provider(used[Math.floor(rnd() * used.length)]), mustReject: true } : { element: provider(id), mustReject: false };
     case 10: return { element: provider(id, { defaultModel: `m\u2028x`, models: { list: [{ id: `m\u2028x` }] } }), mustReject: true };

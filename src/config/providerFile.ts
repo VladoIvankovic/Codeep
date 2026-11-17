@@ -3,7 +3,9 @@
  *
  * Until now the registry (providerRegistry.ts) read the 24 built-in templates and nothing else. From this step it reads the user's file when there is one:
  *
- *   the file does not exist     -> `built-in`: the 24 templates, as before. A temporary rule: step 3.6 replaces it by the migration that WRITES the file from them;
+ *   the file does not exist     -> `built-in`: the 24 templates. Since step 3.6a a launch that asks the registry MIGRATES first (config/providerMigration.ts), so this is what a
+ *                                  library caller (a test) sees, or a launch whose migration could not write: then the migrated providers are the source of that session
+ *                                  (`installUnwrittenMigration`; a `file` state with `unwritten` set);
  *   the file loads              -> `file`: the providers of the file that are usable, in the order of the file; `ids()` lists them, `get(id)` answers for them. A provider the
  *                                  loader disabled stays in the STATE (for the list and the notice), not in `ids()`. There is no `displayOrder`: the pickers show the order of the file;
  *   the file cannot be read     -> `unreadable`: an EMPTY source (SCHEMA 1: "no providers load; the client keeps running and shows the path and the parse error"). Invalid JSON, a
@@ -19,7 +21,7 @@
  * Imports: src/providers, the registry and the run tracker: no configuration store, no key store, so the compiled package can load it in a bare directory.
  */
 import * as os from 'os';
-import { loadProvidersFileWithDigest, providersFilePath, safeText } from '../providers/index';
+import { loadProvidersFileWithDigest, parse, providersFilePath, safeText, serialize } from '../providers/index';
 import type { Diagnostic, FileLoad, LoadedProvider, ParseResult, ProviderConfig } from '../providers/index';
 import { BUILT_IN_SOURCE, currentProviderSource, providerFor, providerInfo, setProviderSource } from './providerRegistry';
 import type { ProviderSource } from './providerRegistry';
@@ -52,6 +54,11 @@ export interface ProviderFileState {
    * ITS OWN read as `expect` (src/providers/storeFs.ts); the state installed at the start of the program is not that read and is never used for it.
    */
   readonly sha256: string | null;
+  /**
+   * Step 3.6a O7: the file does NOT exist because the migration could not write it (a read-only folder, a file system without hard links), and these providers are the ones it
+   * would hold, used for this session only. The reason, in a few words (no value from a file). Absent otherwise.
+   */
+  readonly unwritten?: string;
 }
 
 /** Where the file is: `$CODEEP_CONFIG_DIR/providers.json`, else `~/.codeep/providers.json` (SCHEMA 1). */
@@ -102,6 +109,32 @@ function sourceOfFile(result: ParseResult, unsafe: ReadonlyMap<number, string>):
   };
 }
 
+/**
+ * The source that a providers.json holding these raw elements would give (the same parse, the same rules as a file on disk: `unsafeIdentifier` included). For the migration that could
+ * not be written (step 3.6a O7) and for a test harness that wants the registry a migrated file gives.
+ */
+export function sourceOfElements(elements: readonly unknown[]): EnumerableProviderSource {
+  const result = parse(serialize({ schemaVersion: 1, providers: elements }), { client: 'cli' });
+  return sourceOfFile(result, unsafeProviders(result));
+}
+
+// ---------------------------------------------------------------- the migration that could not be written (step 3.6a O7)
+
+let unwrittenMigration: { readonly path: string; readonly elements: readonly unknown[]; readonly reason: string } | null = null;
+
+/**
+ * The providers a migration would have written to `path` and could not (config/providerMigration.ts): while `path` stays missing, `selectProviderSource(path)` gives THEM (state
+ * `file`, `unwritten` = the reason), not the built-in set. For this process only; the next launch migrates again.
+ */
+export function installUnwrittenMigration(path: string, elements: readonly unknown[], reason: string): void {
+  unwrittenMigration = { path, elements: JSON.parse(JSON.stringify(elements)) as unknown[], reason };
+}
+
+/** Forgets it (tests). */
+export function clearUnwrittenMigration(): void {
+  unwrittenMigration = null;
+}
+
 /** The source of a file nobody can read: it holds no provider. `ids` is there so that it is still an EnumerableProviderSource. */
 function emptySource(): EnumerableProviderSource {
   const none: readonly string[] = Object.freeze([]);
@@ -138,6 +171,26 @@ export function selectProviderSource(
     loaded = { status: 'unreadable', path: file, diagnostics: [{ level: 'error', path: '', message: 'the file cannot be read', code: 'invalid-json' }] };
   }
   if (loaded.status === 'missing') {
+    const pending = unwrittenMigration;
+    if (pending !== null && pending.path === file) {
+      const result = parse(serialize({ schemaVersion: 1, providers: pending.elements }), { client: 'cli' });
+      const unsafe = unsafeProviders(result);
+      return {
+        source: sourceOfFile(result, unsafe),
+        state: {
+          kind: 'file',
+          path: file,
+          diagnostics: result.diagnostics,
+          readOnly: false,
+          disabled: result.providers
+            .filter((p) => p.disabled !== null || unsafe.has(p.index))
+            .map((p) => (p.disabled !== null ? disabledInfo(p) : { index: p.index, id: p.id, name: p.name, reason: unsafe.get(p.index) as string })),
+          stat: null,
+          sha256: null,
+          unwritten: pending.reason,
+        },
+      };
+    }
     return { source: BUILT_IN_SOURCE, state: { kind: 'built-in', path: file, diagnostics: [], readOnly: false, disabled: [], stat: null, sha256: null } };
   }
   if (loaded.status === 'unreadable') {
@@ -281,14 +334,12 @@ const MAX_LISTED = 5;
 const shown = (text: string | null): string => (text === null ? '(no id)' : safeText(text, 60));
 
 /**
- * The one notice the start of a session shows about the file (O1), or null when there is nothing to say: the file is unreadable, read only, has providers that are not used or
- * errors, or a provider of the file whose address a 3.x setting overrides. Plain text, lines separated by "\n". Names, positions and the loader's reason; every piece that comes from the
- * file goes through safeText (terminal-safe), and no key, header or address is ever quoted.
- *
- * @param overridden the ids of providers of the file whose address is NOT the one in the file because a 3.x setting wins (`OPENAI_BASE_URL`, `ollamaUrl`, `customBaseUrl`);
- *                   config/providerReload.ts works them out from the registry once the source is installed.
+ * The one notice the start of a session shows about the file (O1), or null when there is nothing to say: the file is unreadable, read only, or has providers that are not used or
+ * errors. Plain text, lines separated by "\n". Names, positions and the loader's reason; every piece that comes from the file goes through safeText (terminal-safe), and no key,
+ * header or address is ever quoted. (Until step 3.6a it also named the providers whose address a 3.x setting still decided; no setting decides an address any more: the sentence
+ * about a different OPENAI_BASE_URL is config/providerReload.ts `openaiBaseUrlNotice`.)
  */
-export function providerFileNotice(state: ProviderFileState, overridden: readonly string[] = []): string | null {
+export function providerFileNotice(state: ProviderFileState): string | null {
   if (state.kind === 'built-in') return null;
   const lines: string[] = [];
   const where = safeText(state.path, 300);
@@ -308,9 +359,5 @@ export function providerFileNotice(state: ProviderFileState, overridden: readonl
   }
   const errors = state.diagnostics.filter((d) => d.level === 'error').length;
   if (errors > 0 && state.disabled.length === 0) lines.push(`${errors === 1 ? '1 error' : `${errors} errors`} in ${where}: ${safeText(state.diagnostics.find((d) => d.level === 'error')?.message ?? '', 200)}.`);
-  if (overridden.length > 0) {
-    const names = overridden.map((id) => `"${shown(id)}"`).join(', ');
-    lines.push(`The address of ${names} in ${where} is not used: a setting from Codeep 3 (OPENAI_BASE_URL, ollamaUrl or customBaseUrl) still decides it.`);
-  }
   return lines.length === 0 ? null : lines.join('\n');
 }

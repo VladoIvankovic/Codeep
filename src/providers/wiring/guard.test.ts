@@ -615,12 +615,13 @@ describe('3.3f: the allowed lists, the id-literal table and the single-argument 
     expect(real.violations).toEqual([]);
   });
 
-  it('the id literals that are left are exactly the table: config/index.ts 3 (the z.ai of the key variables went in 3.4) and renderer/commands.ts 4, and nothing in api, agentChat, agentStream, agent, main', () => {
-    expect(real.idLiterals).toEqual({ 'src/config/index.ts': 3, 'src/renderer/commands.ts': 4 });
+  // Re-pinned in step 3.6a: config/index.ts had 3 (the overrides of resolveBaseUrl), which the step removed; only renderer/commands.ts is left.
+  it('the id literals that are left are exactly the table: renderer/commands.ts 4 (config/index.ts lost its 3 in step 3.6a), and nothing in api, agentChat, agentStream, agent, main', () => {
+    expect(real.idLiterals).toEqual({ 'src/renderer/commands.ts': 4 });
     expect(idLiteralMismatches(real.idLiterals)).toEqual([]);
-    expect(Object.fromEntries(Object.entries(RESIDUAL_ID_LITERALS).map(([file, entry]) => [file, entry.uses]))).toEqual({ 'src/config/index.ts': 3, 'src/renderer/commands.ts': 4 });
+    expect(Object.fromEntries(Object.entries(RESIDUAL_ID_LITERALS).map(([file, entry]) => [file, entry.uses]))).toEqual({ 'src/renderer/commands.ts': 4 });
     // the hits behind the numbers: the ids the SPEC names
-    expect(real.idHits.filter((h) => h.file === 'src/config/index.ts').map((h) => h.id).sort()).toEqual(['custom', 'ollama', 'openai']);
+    expect(real.idHits.filter((h) => h.file === 'src/config/index.ts')).toEqual([]);
     expect(real.idHits.filter((h) => h.file === 'src/renderer/commands.ts').map((h) => h.id).sort()).toEqual(['custom', 'modelscope', 'modelscope', 'custom'].sort());
     for (const file of ['src/api/index.ts', 'src/utils/agentChat.ts', 'src/utils/agentStream.ts', 'src/utils/agent.ts', 'src/renderer/main.ts']) expect(real.idLiterals, file).not.toHaveProperty([file]);
   });
@@ -782,9 +783,10 @@ describe('3.3f: attempts to get round the guard, on COPIES of the source (a scra
     try {
       const scan = scanTree(dir, WATCHED, new Set(['ollama', 'z.ai', 'custom', 'openai', 'google']));
       expect(scan.idLiterals).toEqual({ 'src/api/a.ts': 1, 'src/config/index.ts': 5 });
+      // re-pinned in step 3.6a: config/index.ts has no entry in the table any more (its 3 comparisons went), so 5 there is 5 with no entry
       expect(idLiteralMismatches(scan.idLiterals)).toEqual([
         'src/api/a.ts: 1 comparison(s) of a provider id with a built-in id and no entry in the table',
-        'src/config/index.ts: 5 comparison(s), the table excuses 3',
+        'src/config/index.ts: 5 comparison(s) of a provider id with a built-in id and no entry in the table',
         'src/renderer/commands.ts: no comparison left, the table still excuses 4 (remove the entry)',
       ]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -802,11 +804,13 @@ describe('3.3f: attempts to get round the guard, on COPIES of the source (a scra
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  // re-pinned in step 3.6a: the table holds renderer/commands.ts only (4); the same four kinds of mismatch, said about it
   it('the table still excuses a use that went away: an entry with no measured comparison is reported (a stale excuse)', () => {
-    expect(idLiteralMismatches({ 'src/config/index.ts': 3 })).toEqual(['src/renderer/commands.ts: no comparison left, the table still excuses 4 (remove the entry)']);
-    expect(idLiteralMismatches({ 'src/config/index.ts': 2, 'src/renderer/commands.ts': 4 })).toEqual(['src/config/index.ts: 2 comparison(s), the table still excuses 3 (update the table)']);
-    expect(idLiteralMismatches({ 'src/config/index.ts': 4, 'src/renderer/commands.ts': 4 })).toEqual(['src/config/index.ts: 4 comparison(s), the table excuses 3']);
-    expect(idLiteralMismatches({ 'src/config/index.ts': 3, 'src/renderer/commands.ts': 4 })).toEqual([]);
+    expect(idLiteralMismatches({})).toEqual(['src/renderer/commands.ts: no comparison left, the table still excuses 4 (remove the entry)']);
+    expect(idLiteralMismatches({ 'src/renderer/commands.ts': 3 })).toEqual(['src/renderer/commands.ts: 3 comparison(s), the table still excuses 4 (update the table)']);
+    expect(idLiteralMismatches({ 'src/renderer/commands.ts': 5 })).toEqual(['src/renderer/commands.ts: 5 comparison(s), the table excuses 4']);
+    expect(idLiteralMismatches({ 'src/renderer/commands.ts': 4 })).toEqual([]);
+    expect(idLiteralMismatches({ 'src/config/index.ts': 3, 'src/renderer/commands.ts': 4 })).toEqual(['src/config/index.ts: 3 comparison(s) of a provider id with a built-in id and no entry in the table']);
     expect(idLiteralMismatches({ a: 1 }, { a: { uses: 1, reason: ' ' } })).toEqual(['a: an entry needs at least one comparison and a reason']);
   });
 

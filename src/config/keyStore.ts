@@ -28,9 +28,10 @@
  *   - every `load` is an adoption point, also one that an approved environment variable answers (review C-1);
  *   - a key that lived in the KEYCHAIN is never copied into the plaintext file by an adoption (review C-2): when the keychain refuses the
  *     new record, the copy is taken out again and the old records stay for the next start;
- *   - the key is bound to the origin 3.x sent it to (`adoptionOrigin`: the address of the BUILT-IN template, moved by the override of `ollamaUrl`, `customBaseUrl` or
- *     OPENAI_BASE_URL), SCHEMA 19.1: "a key is never bound to an origin it was not used with". Never the origin the registry gives the id today: from step 3.5b1 the registry can
- *     be a providers.json that puts any address on any id (config/adoptionOrigin.ts);
+ *   - the key is bound to the origin 3.x sent it to (`adoptionOrigin`: the address of the BUILT-IN template, moved for `openai`, `custom` and `ollama` by what the migration of
+ *     step 3.6a RECORDED it wrote into the file for `OPENAI_BASE_URL`, `customBaseUrl` and `ollamaUrl`, or, without a record, by their live values through the migration's rule
+ *     (`wouldApply`), never by the file), SCHEMA 19.1: "a key is never bound to an origin it was not used with". Never the origin the registry gives another id today: from step 3.5b1 the registry can be a providers.json that puts any address on any id
+ *     (config/adoptionOrigin.ts, config/index.ts `adoptionOverrides`);
  *   - a provider with no address (retired, unknown, a prototype name) is not adopted and its old records stay as they are;
  *   - the order of the old records: keychain `api-key-<id>`, the plaintext map entry, the `providerApiKeys` entry, the old `apiKey` field
  *     (z.ai's); the first one that holds a key wins;
@@ -80,6 +81,11 @@ export interface KeyStoreDeps {
   adoptionOrigin: (providerId: string) => string | null;
   /** Where the configuration lies (configStoreKind): `ephemeral` reads and writes no approval from a file. */
   kind: () => ConfigStoreKind;
+  /**
+   * A variable this shell pairs with ANOTHER address than the request's origin (OPENAI_API_KEY while OPENAI_BASE_URL names another origin, or no address 4.0 accepts: review
+   * B-1, A-1 of 3.6a, for every provider): never read, whatever is approved, and never offered for approval (an approval would change nothing). Absent: nothing is withheld.
+   */
+  envWithheld?: (providerId: string, origin: string | null, variable: string) => boolean;
 }
 
 /**
@@ -161,6 +167,7 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
     const env = deps.env();
     for (const name of deps.envNames(id)) {
       if (!hasOwn(env, name)) continue;
+      if (deps.envWithheld?.(id, origin, name) === true) continue;
       const value = env[name];
       if (nonEmpty(value) && approved(id, origin, name)) return value;
     }
@@ -171,7 +178,7 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
     if (slotOf(id, origin) === null) return null;
     const env = deps.env();
     for (const name of deps.envNames(id)) {
-      if (hasOwn(env, name) && nonEmpty(env[name]) && !approved(id, origin, name)) return name;
+      if (hasOwn(env, name) && nonEmpty(env[name]) && deps.envWithheld?.(id, origin, name) !== true && !approved(id, origin, name)) return name;
     }
     return null;
   }

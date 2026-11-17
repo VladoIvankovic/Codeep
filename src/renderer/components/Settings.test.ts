@@ -124,30 +124,32 @@ describe('handleSettingsKey — number editing', () => {
 // event with isPaste set. Fields took one character at a time, so it was
 // dropped — and "value" + Enter in one read then saved the old value.
 describe('handleSettingsKey — text that arrives in one read', () => {
+  // The sample text field was `customBaseUrl` until step 3.6a, which took that setting out of /settings (the migration wrote it into providers.json); `ollamaKeepAlive` is another
+  // free text field, and what is tested is how text arrives, not what the field means.
   beforeEach(() => {
-    config.set('customBaseUrl', '');
+    config.set('ollamaKeepAlive', '');
     config.set('temperature', 1);
   });
 
   it('goes into a text field whole, and Enter saves it', () => {
-    const idx = indexOf('customBaseUrl');
+    const idx = indexOf('ollamaKeepAlive');
     let state = handleSettingsKey('enter', false, initialState({ selectedIndex: idx })).newState;
     expect(state.editValue).toBe('');
     state = handleSettingsKey('http://localhost:8080/v1', false, state, true).newState;
     expect(state.editValue).toBe('http://localhost:8080/v1');
     state = handleSettingsKey('enter', false, state).newState;
     expect(state.editing).toBe(false);
-    expect(config.get('customBaseUrl')).toBe('http://localhost:8080/v1');
+    expect(config.get('ollamaKeepAlive')).toBe('http://localhost:8080/v1');
   });
 
   it('is added to what was typed before it', () => {
-    const idx = indexOf('customBaseUrl');
+    const idx = indexOf('ollamaKeepAlive');
     const state = initialState({ selectedIndex: idx, editing: true, editValue: 'http://' });
     expect(handleSettingsKey('host:1234', false, state, true).newState.editValue).toBe('http://host:1234');
   });
 
   it('is text even when it spells a key name', () => {
-    const idx = indexOf('customBaseUrl');
+    const idx = indexOf('ollamaKeepAlive');
     const state = initialState({ selectedIndex: idx, editing: true, editValue: 'x' });
     for (const word of ['enter', 'escape', 'backspace']) {
       const r = handleSettingsKey(word, false, state, true);
@@ -155,11 +157,11 @@ describe('handleSettingsKey — text that arrives in one read', () => {
       expect(r.newState.editValue).toBe('x' + word);
       expect(r.close).toBe(false);
     }
-    expect(config.get('customBaseUrl')).toBe('');
+    expect(config.get('ollamaKeepAlive')).toBe('');
   });
 
   it('keeps a field on one line', () => {
-    const idx = indexOf('customBaseUrl');
+    const idx = indexOf('ollamaKeepAlive');
     const state = initialState({ selectedIndex: idx, editing: true, editValue: '' });
     expect(handleSettingsKey('http://a\n:1\tb', false, state, true).newState.editValue).toBe('http://a:1b');
   });
@@ -443,4 +445,12 @@ describe('select options match the values they read back', () => {
       expect(types.has(typeof setting.getValue())).toBe(true);
     },
   );
+});
+
+describe('the settings of Codeep 3 addresses (step 3.6a O6)', () => {
+  it('ollamaUrl and customBaseUrl are not offered any more: the migration wrote them into providers.json once', () => {
+    expect(SETTINGS.map((s) => s.key)).not.toContain('ollamaUrl');
+    expect(SETTINGS.map((s) => s.key)).not.toContain('customBaseUrl');
+    expect(SETTINGS.map((s) => s.key)).toContain('ollamaNativeApi');
+  });
 });

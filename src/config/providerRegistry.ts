@@ -448,11 +448,21 @@ export function providerIds(): readonly string[] {
 }
 
 /**
- * The first provider of the source (in ITS order) that this CLI can use (`unusable` is null), or undefined when the source has none. The fallback when the stored provider is
- * gone: a provider that offers no storable protocol would be refused by `setProvider` and the choice would stay as it was (step 3.5b1 O6).
+ * The provider a fresh install starts on (config/index.ts `DEFAULT_PROVIDER` is this value) and the one the fallback prefers (step 3.6a O3). Here, and not in config/index.ts,
+ * because this module must not import the configuration.
+ */
+export const DEFAULT_PROVIDER_ID = 'z.ai';
+
+/**
+ * The provider the saved choice falls back to when the stored one is gone: `DEFAULT_PROVIDER_ID` when the source has it and this CLI can use it (step 3.6a O3: a migrated file is in
+ * the order of the 3.x menus, which starts with anthropic, and the fallback stays z.ai as it was), else the first provider of the source (in ITS order) that this CLI can use
+ * (`unusable` is null), or undefined when the source has none. A provider that offers no storable protocol would be refused by `setProvider` and the choice would stay as it was
+ * (step 3.5b1 O6).
  */
 export function firstUsableProviderId(): string | undefined {
-  for (const id of providerIds()) {
+  const ids = providerIds();
+  if (ids.includes(DEFAULT_PROVIDER_ID) && providerInfo(DEFAULT_PROVIDER_ID)?.unusable === null) return DEFAULT_PROVIDER_ID;
+  for (const id of ids) {
     if (providerInfo(id)?.unusable === null) return id;
   }
   return undefined;

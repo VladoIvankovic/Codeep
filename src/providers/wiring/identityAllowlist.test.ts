@@ -4,7 +4,7 @@
  * matching widening mutant (evidence/mutate33c.py). Written together with the entries, not after them.
  */
 import { describe, expect, it } from 'vitest';
-import { ALLOWANCES, classify, isQueryStripped, PROTOTYPE_NAMES, sameAsUnknownProvider, unknownProviderKey } from './identityAllowlist';
+import { acceptsCustomAdvice, ALLOWANCES, classify, CUSTOM_ADVICE_NEW, CUSTOM_ADVICE_OLD, isQueryStripped, PROTOTYPE_NAMES, sameAsUnknownProvider, unknownProviderKey } from './identityAllowlist';
 import type { Allowance } from './identityAllowlist';
 import { differences, keyOf, specOf } from './identity';
 import type { CellDifference, Cells, ISpec, Kind } from './identity';
@@ -332,5 +332,25 @@ describe('34-pull-bound-records: the writes of a key sync lose the 3.x index, a 
     expect(a.accepts(diff(pick('z.ai', 'no-such-scenario'), 'writes[1][0]', 'a', 'b', OLD, NEW), live())).toBe(false);
     expect(a.accepts(diff(spec('pick', 'constructor', 'anthropic+openai', '', 'prototype'), 'writes[1][0]', 'a', 'b', OLD, NEW), live())).toBe(false);
     expect(a.accepts(diff(pick(), 'writes[1][0]', 'a', 'b', { code: 0 }, NEW), live())).toBe(false);
+  });
+});
+
+describe('36a-custom-address-advice (step 3.6a): the advice of /model for custom, and nothing else', () => {
+  const s: ISpec = { kind: 'modelmenu', provider: 'custom', model: '', cls: 'catalogue', scenario: 'offline' };
+  const head = 'Could not list models from http://custom.example.test/v1. ';
+  const d = (spec: ISpec, old: unknown, now: unknown): CellDifference => ({ key: keyOf(spec), spec, field: 'calls[1][1]', old, new: now, oldCells: {}, newCells: {} });
+
+  it('accepts the real example (before -> after)', () => {
+    expect(acceptsCustomAdvice(d(s, head + CUSTOM_ADVICE_OLD, head + CUSTOM_ADVICE_NEW))).toBe(true);
+    expect(classify(d(s, head + CUSTOM_ADVICE_OLD, head + CUSTOM_ADVICE_NEW), new Map())).toBe('36a-custom-address-advice');
+  });
+
+  it('refuses another provider, another kind, another address in the sentence, an extra word, the advice gone', () => {
+    expect(acceptsCustomAdvice(d({ ...s, provider: 'ollama' }, head + CUSTOM_ADVICE_OLD, head + CUSTOM_ADVICE_NEW))).toBe(false);
+    expect(acceptsCustomAdvice(d({ ...s, kind: 'login' as Kind }, head + CUSTOM_ADVICE_OLD, head + CUSTOM_ADVICE_NEW))).toBe(false);
+    expect(acceptsCustomAdvice(d(s, head + CUSTOM_ADVICE_OLD, head.replace('custom.example.test', 'evil.example') + CUSTOM_ADVICE_NEW))).toBe(false);
+    expect(acceptsCustomAdvice(d(s, head + CUSTOM_ADVICE_OLD, head + CUSTOM_ADVICE_NEW + ' x'))).toBe(false);
+    expect(acceptsCustomAdvice(d(s, head + CUSTOM_ADVICE_OLD, head))).toBe(false);
+    expect(acceptsCustomAdvice(d(s, 'something else', head + CUSTOM_ADVICE_NEW))).toBe(false);
   });
 });

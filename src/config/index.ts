@@ -4,7 +4,7 @@ import { join, dirname, relative, resolve, sep, isAbsolute } from 'path';
 import { randomUUID } from 'crypto';
 
 import { defaultBaseUrlFor } from './providerRequest';
-import { defaultStoredProtocol, firstUsableProviderId, offeredStoredProtocols, providerFor, providerInfo, providerKind, replacementFor } from './providerRegistry';
+import { DEFAULT_PROVIDER_ID, defaultStoredProtocol, firstUsableProviderId, offeredStoredProtocols, providerFor, providerInfo, providerKind, replacementFor } from './providerRegistry';
 import { coherentSelection } from './selection';
 import { disabledInFile, unavailableProviderSentence } from './providerFile';
 import { ollamaRootOf } from './ollamaAddress';
@@ -21,7 +21,10 @@ import { originOf } from './keyOrigin';
 import { adoptionOriginOf } from './adoptionOrigin';
 import type { AdoptionOverrides } from './adoptionOrigin';
 import { missingKeySentence } from './keyApproval';
+import { envAddressPairing, isMigratedAddresses, MIGRATED_IDS, recordedAddress, REJECTED, sessionMigrationRecord, wouldApply } from './providerMigration';
+import type { MigratedAddresses, MigratedId, MigrationInputs } from './providerMigration';
 import type { ApprovedTriple } from './keyApproval';
+import { safeText } from '../providers/index';
 
 interface Session {
   name: string;
@@ -220,6 +223,12 @@ export interface ConfigSchema {
   /** Step 3.4 (SCHEMA 16.3): the (provider id, origin, variable) triples the user approved for reading an environment variable. Read and written only
    *  when the configuration is a real one (not the throw-away `ephemeral` store); a configuration inside a project is never used. */
   approvedEnvKeys: ApprovedTriple[];
+  /**
+   * Step 3.6a O4: what the migration of a 3.x setup applied when it created providers.json (config/providerMigration.ts): the address written for `openai`, `custom` and `ollama`,
+   * or 'rejected', and when. The adoption of a 3.x key reads THIS (`adoptionOriginFor`) when it is there; without it, the live 3.x settings (never the file). Deliberately OPTIONAL and absent from the
+   * defaults below: Conf persists defaults, and an empty record would read as "a migration happened and applied nothing".
+   */
+  migratedAddresses?: MigratedAddresses;
   /** True once legacy plaintext keys (providerApiKeys / apiKey) have been
    *  migrated into secure storage and wiped from the config file. */
   keysSecured: boolean;
@@ -373,7 +382,7 @@ export function isManuallyInitializedProject(path: string): boolean {
  * `glm-5.3`, so new users started a flagship behind what the website promised,
  * and nothing failed because 5.2 still works.
  */
-export const DEFAULT_PROVIDER = 'z.ai';
+export const DEFAULT_PROVIDER = DEFAULT_PROVIDER_ID;
 export const DEFAULT_MODEL = 'glm-5.3';
 
 function createConfig(): Conf<ConfigSchema> {
@@ -490,25 +499,10 @@ if (currentMigrationVersion < 1) {
   }
 }
 
-// Retired model ids: on EVERY load, not once. This sat inside
-// `currentMigrationVersion < 4` until 2026-09-23, and MIGRATION_VERSION had
-// been 4 since 2026-08-15 — so every RETIRED_MODEL_REPLACEMENTS entry added
-// after that (the GPT-5.5/5.4, Grok, DeepSeek and Gemini ones) reached only
-// fresh configs and profile loads, never an existing user's active model. The
-// lookup is exact and idempotent, it touches only ids a vendor retired or
-// rerouted (never OpenRouter/Ollama/custom ids, which the map does not key),
-// and it is what applyProfile and the macOS app already do on every load. The
-// one-shot rule above protects settings a user chooses; the ids in that map are
-// ones the vendor retired or reroutes, so rewriting them again cannot undo a
-// working choice. The flip side: an id Codeep offers must never be in the map,
-// or picking it would be undone at the next launch — why GPT-6 Astra's entry
-// went when the Responses API made it work again (2026-09-26).
-{
-  const provider = config.get('provider');
-  const model = config.get('model');
-  const replacement = replacementFor(provider, model);
-  if (replacement) config.set('model', replacement);
-}
+// Retired model ids: on EVERY launch, not once (the one-shot gate above protects settings a user chooses; the ids of RETIRED_MODEL_REPLACEMENTS are ones a vendor retired or
+// reroutes, so rewriting them again cannot undo a working choice). Step 3.6a O9: it no longer runs here, at the import of this module, but AFTER the source of the providers is
+// chosen (`applyRetiredModelReplacement`, called by config/providerReload.ts `reloadProviders`), so that the `replacedBy` of the user's providers.json is what decides, not the
+// built-in set's; for the built-in set the outcome is the same as before.
 
 if (currentMigrationVersion < MIGRATION_VERSION) {
   config.set('migrationVersion', MIGRATION_VERSION);
@@ -546,24 +540,154 @@ function keyStore(): KeyStore {
       // what a 3.x key is bound to: the template and the 3.x overrides, NEVER the registry (providers.json is untrusted, step 3.5b1 O11)
       adoptionOrigin: adoptionOriginFor,
       kind: () => configStoreKind(config),
+      envWithheld: (_providerId, origin, variable) => isEnvWithheld(variable, origin),
     });
   }
   return _keyStore;
 }
 
-/** The three overrides of 3.x and the stored protocol of the active provider, as the adoption of a 3.x key needs them (config/adoptionOrigin.ts). */
-function adoptionOverrides(providerId: string): AdoptionOverrides {
-  return {
-    openaiBaseUrl: process.env.OPENAI_BASE_URL,
-    customBaseUrl: config.get('customBaseUrl'),
-    ollamaUrl: config.get('ollamaUrl'),
-    activeProtocol: config.get('provider') === providerId ? config.get('protocol') : undefined,
-  };
+/**
+ * The record of the migration that made providers.json (step 3.6a O4): this session's (a migration that could not write the file keeps it in memory), else the configuration's
+ * `migratedAddresses`, else null (no migration recorded: the file came from before it, a development build, a lost or restored configuration, or another process created it and
+ * has not recorded yet; the adoption then reads the live 3.x settings, never the file: `adoptionOverrides`).
+ */
+export function migrationRecord(): MigratedAddresses | null {
+  const session = sessionMigrationRecord();
+  if (session !== null) return session;
+  const stored = config.get('migratedAddresses');
+  return isMigratedAddresses(stored) ? stored : null;
 }
 
-/** The origin a 3.x key of this provider is adopted at today (config/adoptionOrigin.ts, with the overrides read from the configuration and the environment). Never reads the registry. */
+/**
+ * What 3.x read for the three addresses: OPENAI_BASE_URL of `env`, the settings `customBaseUrl` and `ollamaUrl`. The ONE reader of those two settings left (the migration and the
+ * adoption without a record both read them here; config/providerReload.ts re-exports it).
+ */
+export function migrationInputs(env: Readonly<Record<string, string | undefined>> = process.env): MigrationInputs {
+  return { openaiBaseUrl: env.OPENAI_BASE_URL, customBaseUrl: config.get('customBaseUrl'), ollamaUrl: config.get('ollamaUrl') };
+}
+
+/**
+ * What moves the address a 3.x key is adopted at (config/adoptionOrigin.ts), and the stored protocol of the active provider. Step 3.6a O4: the address of `openai`, `custom` and
+ * `ollama` comes from the RECORD of the migration (the values written into the file, once), never from OPENAI_BASE_URL, `customBaseUrl` or `ollamaUrl` as they are now: a process
+ * that migrated with the variable set and one that adopts without it (or the other way round) must bind the key where the file sends the requests. `'rejected'`: nothing is adopted.
+ * Without a record (a file from before the migration, a lost or restored configuration, a race loser): the FILE never decides where a 3.x key goes (3.5b1 O11, SCHEMA 19.1). The
+ * address is the one 3.x would use now, by the migration's own rule (`wouldApply` over the live settings; a refused setting adopts nothing): as in 3.5b1, a request to
+ * another address finds no key. For every other id the template, as before.
+ */
+function adoptionOverrides(providerId: string): AdoptionOverrides {
+  const activeProtocol = config.get('provider') === providerId ? config.get('protocol') : undefined;
+  if (!(MIGRATED_IDS as readonly string[]).includes(providerId)) return { activeProtocol };
+  const record = migrationRecord();
+  if (record !== null) {
+    const recorded = recordedAddress(record, providerId as MigratedId);
+    if (recorded === REJECTED) return { rejected: true, activeProtocol };
+    return { chatAddress: recorded, activeProtocol };
+  }
+  const now = wouldApply(providerId as MigratedId, migrationInputs());
+  if (now === REJECTED) return { rejected: true, activeProtocol };
+  return { chatAddress: now, activeProtocol };
+}
+
+/** The origin a 3.x key of this provider is adopted at (config/adoptionOrigin.ts, with `adoptionOverrides`). Never reads the registry (providers.json is untrusted). */
 export function adoptionOriginFor(providerId: string): string | null {
   return adoptionOriginOf(providerId, adoptionOverrides(providerId));
+}
+
+/** What a shell's OPENAI_BASE_URL says against the address the provider `openai` sends to (`envAddressDivergence`: the start notice). */
+export interface EnvAddressDivergence {
+  /** The variable (OPENAI_BASE_URL). */
+  readonly setting: string;
+  /** Its value, trimmed and without a trailing `/`. Never printed: only its origin is. */
+  readonly value: string;
+  /** The origin of the value, or null when it has none 4.0 accepts. */
+  readonly envOrigin: string | null;
+  /** The address of the provider's openai-chat entry in providers.json, and its origin. */
+  readonly fileAddress: string;
+  readonly fileOrigin: string | null;
+  /** The key variables 3.x sent with it (OPENAI_API_KEY): not read for the file's address while this holds (`isEnvWithheld`). */
+  readonly variables: readonly string[];
+}
+
+/**
+ * The START NOTICE's predicate (providerReload.ts `openaiBaseUrlNotice`, step 3.6a O6): this shell's OPENAI_BASE_URL is set, not blank after the 3.x trim, and its origin is null or
+ * not the origin of the file's openai-chat entry of `openai`. Null for every id 3.x had no such variable for, and when the file has no such entry. For the file's openai-chat
+ * address it agrees with `isEnvWithheld` (the read), which is the general rule.
+ */
+export function envAddressDivergence(providerId: string, env: Readonly<Record<string, string | undefined>> = process.env): EnvAddressDivergence | null {
+  const pairing = envAddressPairing(providerId);
+  if (pairing === null) return null;
+  const shell = shellAddressOf(pairing.setting, env);
+  if (shell === null) return null;
+  const fileAddress = defaultBaseUrlFor(providerId, 'openai');
+  if (fileAddress === null) return null;
+  const fileOrigin = originOf(fileAddress);
+  if (shell.envOrigin !== null && shell.envOrigin === fileOrigin) return null;
+  return { setting: pairing.setting, value: shell.value, envOrigin: shell.envOrigin, fileAddress, fileOrigin, variables: pairing.variables };
+}
+
+/** The value of a 3.x address variable of the environment (3.x trim; null when not set or blank) and its origin. */
+function shellAddressOf(setting: string, env: Readonly<Record<string, string | undefined>>): { value: string; envOrigin: string | null } | null {
+  const raw = env[setting];
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim().replace(/\/+$/, '');
+  return value === '' ? null : { value, envOrigin: originOf(value) };
+}
+
+/** The 3.x address variable of the environment that `variable` was sent with (OPENAI_BASE_URL for OPENAI_API_KEY), set in this shell, or null. Walks the pairs: no id literal. */
+function shellAddressFor(variable: string, env: Readonly<Record<string, string | undefined>> = process.env): { setting: string; envOrigin: string | null } | null {
+  for (const id of MIGRATED_IDS) {
+    const pairing = envAddressPairing(id);
+    if (pairing === null || !pairing.variables.includes(variable)) continue;
+    const shell = shellAddressOf(pairing.setting, env);
+    if (shell !== null) return { setting: pairing.setting, envOrigin: shell.envOrigin };
+  }
+  return null;
+}
+
+/**
+ * Whether this shell WITHHOLDS `variable` for a request to `origin` (review B-1, A-1 of 3.6a; verification VB-1, VB-2). 3.x sent OPENAI_API_KEY to the address OPENAI_BASE_URL of
+ * the SAME shell named, and only there. So while OPENAI_BASE_URL is set (not blank), OPENAI_API_KEY is read only for a request to the origin it names, by any provider (openai, a
+ * copy the user added, an entry of another protocol at api.openai.com), and for none when it names no address 4.0 accepts: whatever is approved (the template's own approval, the
+ * migration's approval of a proxy from another shell, one the user typed). Without OPENAI_BASE_URL nothing is withheld (3.x sent the variable to api.openai.com).
+ */
+export function isEnvWithheld(variable: string, origin: string | null, env: Readonly<Record<string, string | undefined>> = process.env): boolean {
+  const shell = shellAddressFor(variable, env);
+  return shell !== null && (shell.envOrigin === null || shell.envOrigin !== origin);
+}
+
+/** Why `variable` is not read for `origin` in this shell (a clause for a sentence), or null when it is not withheld. The setting and its origin through safeText; never a value. */
+export function withheldEnvReason(variable: string, origin: string | null, env: Readonly<Record<string, string | undefined>> = process.env): string | null {
+  if (!isEnvWithheld(variable, origin, env)) return null;
+  const shell = shellAddressFor(variable, env);
+  if (shell === null) return null;
+  return `${shell.setting} in this shell names ${shell.envOrigin === null ? 'no address Codeep 4 accepts' : safeText(shell.envOrigin, 200)}`;
+}
+
+/** A provider id that can be printed inside a command a user pastes (the loader's id shape). */
+const PASTABLE_ID = /^[a-z0-9][a-z0-9._-]{0,47}$/;
+
+/**
+ * The sentence of a request that has no key because a variable of the provider that IS set is withheld for this origin, or null. It names the variable, the setting, its origin
+ * and the request's origin through safeText (never a value or a user name), and never advises `keys approve` (an approval would change nothing).
+ */
+function withheldEnvSentence(providerId: string, origin: string | null): string | null {
+  const provider = providerFor(providerId);
+  for (const name of provider?.envKey ?? []) {
+    const value = process.env[name];
+    if (typeof value !== 'string' || value === '') continue;
+    const reason = withheldEnvReason(name, origin);
+    if (reason === null) continue;
+    const shell = shellAddressFor(name);
+    const setting = shell?.setting ?? 'its address variable';
+    const target = origin === null ? 'an address with no origin' : safeText(origin, 200);
+    // the command names the entry at this origin when the provider has more than one (set-url refuses to guess); a provider whose id cannot be pasted gets no command
+    const entries = provider?.protocols ?? [];
+    const here = entries.find((entry) => originOf(entry.baseUrl) === origin);
+    const which = entries.length > 1 && here !== undefined ? ` --protocol ${here.protocol}` : '';
+    const command = PASTABLE_ID.test(providerId) && (entries.length === 1 || which !== '') ? `Change the address with \`codeep provider set-url ${providerId}${which} "<address>"\`, ` : 'Change the address in providers.json, ';
+    return `${name} is not used: ${reason}, and Codeep 4 sends ${safeText(providerId, 64)} to ${target} (providers.json). ${command}unset ${setting}, or run /login to store a key for this address.`;
+  }
+  return null;
 }
 
 export const LANGUAGES: Record<string, string> = {
@@ -588,7 +712,7 @@ export const PROTOCOLS: Record<string, string> = {
 
 /**
  * The origin the provider sends its requests to today: the address of its entry for the stored protocol (for the active provider; else the
- * protocol the provider starts on), the user's override included (`ollamaUrl`, `customBaseUrl`, OPENAI_BASE_URL: resolveBaseUrl). The one answer to
+ * protocol the provider starts on), as the providers file gives it (resolveBaseUrl; since step 3.6a no setting moves it). The one answer to
  * "which origin is the key of this provider for" wherever a caller means "the key the provider uses now" (the login, `/logout`, the key check at
  * start, the headless review, the hosted tools). Null when the provider has no address (retired, unknown, a name like `constructor`) or the address is
  * not an http(s) origin: there is then no slot, no key, nothing to send.
@@ -714,6 +838,13 @@ export function storedKeyOrigins(providerId: string): string[] {
 export function isEnvApproved(providerId: string, origin: string | null, variable: string): boolean {
   return keyStore().approved(providerId, origin, variable);
 }
+/**
+ * Whether a REQUEST may read the variable: approved (`isEnvApproved`) and not withheld by this shell's own address variable (`isEnvWithheld`). Every request path
+ * asks this; the commands that only SHOW an approval ask `isEnvApproved`.
+ */
+export function isEnvReadable(providerId: string, origin: string | null, variable: string): boolean {
+  return !isEnvWithheld(variable, origin) && isEnvApproved(providerId, origin, variable);
+}
 /** The first variable of the provider's `envKey` that is set but not approved for this origin (its name, never the value), or null. */
 export function unapprovedEnvVariable(providerId: string, origin: string | null): string | null {
   return keyStore().unapprovedVariable(providerId, origin);
@@ -727,6 +858,9 @@ export function keyMissingMessage(providerId: string, origin: string | null): st
   // The registry is the one providers.json gave and it does not hold the provider (disabled by the loader, not in the file, no provider at all): the sentence names the file (step 3.5b1 E-2)
   const unavailable = unavailableProviderSentence(providerId);
   if (unavailable !== null) return unavailable;
+  // the shell's key variable belongs to another address (review B-1, A-1 of 3.6a): say so, never "approve it" (an approval would change nothing)
+  const withheld = withheldEnvSentence(providerId, origin);
+  if (withheld !== null) return withheld;
   let unapprovedVariable: string | null = null;
   let otherOrigin: string | null = null;
   if (origin !== null) {
@@ -737,6 +871,8 @@ export function keyMissingMessage(providerId: string, origin: string | null): st
 }
 export const listApprovedEnvKeys = (): ApprovedTriple[] => keyStore().approvals();
 export const approveEnvKey = (triple: ApprovedTriple): void => keyStore().approve(triple);
+/** Approves the triple for THIS process only (step 3.6a: the migration in a throw-away configuration, or one that could not write the file). */
+export const approveEnvKeyForSession = (triple: ApprovedTriple): void => keyStore().approveForSession(triple);
 export const revokeEnvKey = (triple: ApprovedTriple): void => keyStore().revoke(triple);
 
 /**
@@ -825,7 +961,7 @@ export function getCurrentProvider(): { id: string; name: string } {
   let providerId = config.get('provider');
   let provider = providerInfo(providerId);
 
-  // If stored provider no longer exists in registry, fall back to the first one the registry DECLARES (not the first it
+  // If stored provider no longer exists in registry, fall back to z.ai when the registry has it (step 3.6a O3), else the first one the registry DECLARES (not the first it
   // shows in the pickers: that is another order) THAT THIS CLI CAN USE (step 3.5b1 O6: a provider that offers no protocol the CLI can store would be refused by
   // setProvider, and the choice would stay as it was), and put the stored protocol right for it (the old protocol may be one it does not offer). The MODEL stays the old provider's:
   // `reconcileSelection` is where a replaced provider gets its own default model (and says so, providerFile.ts `selectionSwitchNotice`).
@@ -863,6 +999,19 @@ export function reconcileSelection(): { changed: boolean; provider: string; mode
   if (next.model !== model) config.set('model', next.model);
   if (next.protocol !== protocol) config.set('protocol', next.protocol);
   return { changed: true, provider: next.provider, model: next.model, protocol: next.protocol };
+}
+
+/**
+ * Replaces a RETIRED model id of the saved choice by its replacement (`replacedBy` of the provider's entry for it): exact and idempotent, it touches only ids the source marks
+ * retired (never an OpenRouter, Ollama or custom id the file does not list). This sat at the import of this module until step 3.6a; it runs now after the source is chosen
+ * (config/providerReload.ts, O9), against THAT source. History of the rule (it once sat inside `currentMigrationVersion < 4`, so later entries reached new installs only; an id
+ * Codeep offers must never be retired, or picking it would be undone at the next launch: why GPT-6 Astra's entry went when the Responses API made it work again, 2026-09-26).
+ */
+export function applyRetiredModelReplacement(): void {
+  const provider = config.get('provider');
+  const model = config.get('model');
+  const replacement = replacementFor(provider, model);
+  if (replacement) config.set('model', replacement);
 }
 
 // Set provider and update model/protocol to defaults
@@ -959,9 +1108,9 @@ export async function fetchOpenRouterModels(apiKey?: string): Promise<{ id: stri
 }
 
 /**
- * The address of Ollama's own API (no `/v1`) for a provider of kind `ollama` (step 3.5a N5): the address of ITS entry, through `resolveBaseUrl`, so the built-in `ollama`
- * still answers with the setting `ollamaUrl` (that override is applied there; 3.6 moves it into a file) and a provider the user defined answers with the address in its
- * file. Null for a provider that has no OpenAI-compatible or Anthropic entry (unknown, retired, a name like `constructor`).
+ * The address of Ollama's own API (no `/v1`) for a provider of kind `ollama` (step 3.5a N5): the address of ITS entry in the providers file (`resolveBaseUrl`; since step 3.6a the
+ * built-in `ollama` too: the migration wrote the setting `ollamaUrl` into its entry once, and the setting is not read any more). Null for a provider that has no OpenAI-compatible
+ * or Anthropic entry (unknown, retired, a name like `constructor`, an id the file does not hold).
  */
 export function ollamaAddressFor(providerId: string): string | null {
   for (const protocol of ['openai', 'anthropic'] as const) {
@@ -971,17 +1120,27 @@ export function ollamaAddressFor(providerId: string): string | null {
   return null;
 }
 
+/** The address of a local Ollama daemon when nothing else names one (the 3.x default of `ollamaUrl`; a constant, not the setting). */
+export const DEFAULT_OLLAMA_ADDRESS = 'http://localhost:11434';
+
 /**
  * The address Ollama is asked at when no caller names one: the ACTIVE provider's own when it is of kind `ollama` (the health check, `/model`, `/model pull|browse|rm`),
- * else the built-in `ollama` provider's (what the start-up detection of a local Ollama has always asked while another provider is active: measured and kept in step
- * 3.5a), else the setting. In practice the chain ends at the second step: `resolveBaseUrl` answers for the id `ollama` (it applies the setting `ollamaUrl` there)
- * whether or not the registry has such a provider, so the setting is only a defensive last word. Consequence (review C-CV6): a registry without a provider called
- * `ollama` still gets the start-up offer "Ollama detected ... run /provider"; 3.5c should ask for a provider of kind `ollama` in the registry first.
+ * else the address of the `ollama` provider of the providers file, else the default local daemon. Step 3.6a O6: the setting `ollamaUrl` is NOT read (the migration put it into the
+ * entry of `ollama` once).
  */
 export function ollamaAddressForActive(): string {
   const active = config.get('provider');
   const own = providerKind(active) === 'ollama' ? ollamaAddressFor(active) : null;
-  return own ?? ollamaAddressFor('ollama') ?? (config.get('ollamaUrl') || 'http://localhost:11434').replace(/\/+$/, '');
+  return own ?? ollamaAddressFor('ollama') ?? DEFAULT_OLLAMA_ADDRESS;
+}
+
+/**
+ * Where the start-up detection of a running Ollama looks while the active provider is NOT of kind `ollama` (main.ts: "Ollama detected ... Run /provider"): the address of the
+ * provider `ollama` of the providers file, or null when the file has no provider called `ollama`, and then there is no offer: switching to a provider that does not exist cannot
+ * be offered (step 3.5a review C-CV6, closed in 3.6a). Never the setting `ollamaUrl`.
+ */
+export function ollamaOfferAddress(): string | null {
+  return ollamaAddressFor('ollama');
 }
 
 export async function fetchOllamaModels(baseUrl?: string): Promise<{ id: string; name: string; description: string }[] | null> {
@@ -1023,33 +1182,15 @@ export async function fetchOpenAiCompatibleModels(baseUrl: string, apiKey?: stri
 }
 
 /**
- * Resolve the effective OpenAI-protocol base URL for a provider, honoring
- * user overrides the static provider table can't express:
- *   - ollama  → configured `ollamaUrl` + /v1
- *   - custom  → configured `customBaseUrl` (full base, e.g. http://host:8000/v1)
- *   - openai  → the OPENAI_BASE_URL env var, if set (OpenAI-SDK convention)
- * Falls back to the address of the provider's entry for the stored protocol
- * (the registry, src/config/providerRequest.ts; null for a provider it does not
- * know, a protocol the provider does not offer, and a name like `constructor`).
- * Only the `openai` protocol takes overrides; the anthropic protocol takes the
- * entry's address as it is.
+ * The base URL a request of this provider over a stored protocol goes to: the address of the provider's entry for that protocol in the providers file (the registry,
+ * src/config/providerRequest.ts; null for a provider it does not know, a protocol the provider does not offer, and a name like `constructor`).
+ *
+ * Step 3.6a O6: the same for EVERY id. Until then three ids were moved here by a setting of Codeep 3 (`ollama` by `ollamaUrl` + /v1, `custom` by `customBaseUrl`, `openai` by
+ * OPENAI_BASE_URL); the migration (config/providerMigration.ts) wrote those values into the file once, and the file is now the only place an address comes from. A later
+ * OPENAI_BASE_URL that differs from the file is SAID at the start (providerReload.ts `openaiBaseUrlNotice`), never followed.
  */
 export function resolveBaseUrl(providerId: string, protocol: 'openai' | 'anthropic'): string | null {
-  const fallback = defaultBaseUrlFor(providerId, protocol);
-  if (protocol !== 'openai') return fallback;
-  if (providerId === 'ollama') {
-    const u = (config.get('ollamaUrl') || 'http://localhost:11434').replace(/\/+$/, '');
-    return `${u}/v1`;
-  }
-  if (providerId === 'custom') {
-    const u = (config.get('customBaseUrl') || '').trim().replace(/\/+$/, '');
-    return u || fallback;
-  }
-  if (providerId === 'openai') {
-    const env = (process.env.OPENAI_BASE_URL || '').trim().replace(/\/+$/, '');
-    if (env) return env;
-  }
-  return fallback;
+  return defaultBaseUrlFor(providerId, protocol);
 }
 
 /**

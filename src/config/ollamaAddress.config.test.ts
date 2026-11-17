@@ -1,9 +1,11 @@
 /**
- * Which address Ollama is asked at (step 3.5a N5): the address of the provider's OWN entry, through resolveBaseUrl; the built-in `ollama` still answers with the
- * setting `ollamaUrl` because resolveBaseUrl applies it there.
+ * Which address Ollama is asked at (step 3.5a N5): the address of the provider's OWN entry, through resolveBaseUrl. Re-pinned in step 3.6a O6: the built-in `ollama` too
+ * (until then resolveBaseUrl applied the setting `ollamaUrl` to it); the setting is not read any more, the migration wrote it into the entry of `ollama` once.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { config, fetchOllamaModels, ollamaAddressFor, ollamaAddressForActive } from './index';
+import { config, fetchOllamaModels, ollamaAddressFor, ollamaAddressForActive, ollamaOfferAddress } from './index';
+import { sourceOfElements } from './providerFile';
+import { migratedElements } from './providerMigration';
 import { resetProviderSource, setProviderSource } from './providerRegistry';
 import { sourceFromTexts } from '../providers/wiring/cloneSource';
 
@@ -35,14 +37,21 @@ const own = (): void => {
   setProviderSource(source);
 };
 
+const migratedOllama = (ollamaUrl: string): void => setProviderSource(sourceOfElements(migratedElements({ ollamaUrl }).elements));
+
 describe('ollamaAddressFor', () => {
-  it('the built-in ollama is the setting ollamaUrl (resolveBaseUrl applies it), without the /v1 and the trailing slash', () => {
+  it('the built-in ollama is the address of its entry, without the /v1; the setting ollamaUrl is not read', () => {
     expect(ollamaAddressFor('ollama')).toBe('http://localhost:11434');
     config.set('ollamaUrl', 'http://h:1/');
+    expect(ollamaAddressFor('ollama')).toBe('http://localhost:11434');
+  });
+
+  it('after a migration the entry holds what the setting said (3.x: + /v1, trailing slashes removed), and that is the address', () => {
+    migratedOllama('http://h:1/');
     expect(ollamaAddressFor('ollama')).toBe('http://h:1');
-    config.set('ollamaUrl', 'http://h:1/v1');
+    migratedOllama('http://h:1/v1');
     expect(ollamaAddressFor('ollama')).toBe('http://h:1/v1');
-    config.set('ollamaUrl', '');
+    migratedOllama('');
     expect(ollamaAddressFor('ollama')).toBe('http://localhost:11434');
   });
 
@@ -67,22 +76,34 @@ describe('ollamaAddressForActive', () => {
     expect(ollamaAddressForActive()).toBe('http://gpu-box.example.test:11500');
   });
 
-  it('measured and kept: with any other provider active the detection asks the BUILT-IN ollama (the setting), as it always did; kind, not the name, decides', () => {
-    own();
+  it('with any other provider active it asks the provider `ollama` of the file (kind, not the name, decides the active one); never the setting', () => {
+    migratedOllama('http://migrated.example.test:11434');
     config.set('ollamaUrl', 'http://setting.example.test:11434');
-    for (const active of ['not-ollama', 'my-ollama-typo', 'z.ai']) {
+    for (const active of ['z.ai', 'custom', 'my-ollama-typo']) {
       config.set('provider', active);
-      expect(ollamaAddressForActive(), active).toBe('http://setting.example.test:11434');
+      expect(ollamaAddressForActive(), active).toBe('http://migrated.example.test:11434');
     }
   });
 
-  it('a registry with no provider called ollama falls back to the setting', () => {
+  it('a registry with no provider called ollama falls back to the default local daemon, never to the setting', () => {
     setProviderSource(sourceFromTexts({ x: text('x', 'generic', [{ protocol: 'openai-chat', baseUrl: 'http://x.example.test/v1' }]) }));
     config.set('provider', 'x');
     config.set('ollamaUrl', 'http://setting.example.test:11434/');
-    expect(ollamaAddressForActive()).toBe('http://setting.example.test:11434');
-    config.set('ollamaUrl', '');
     expect(ollamaAddressForActive()).toBe('http://localhost:11434');
+  });
+});
+
+describe('ollamaOfferAddress (the start-up detection "Ollama detected ... Run /provider")', () => {
+  it('the address of the provider `ollama` of the file; null when the file has no provider called ollama (3.5a review C-CV6); never the setting', () => {
+    expect(ollamaOfferAddress()).toBe('http://localhost:11434');
+    migratedOllama('http://migrated.example.test:11434');
+    expect(ollamaOfferAddress()).toBe('http://migrated.example.test:11434');
+    own();
+    expect(ollamaOfferAddress()).toBeNull();
+    config.set('ollamaUrl', 'http://setting.example.test:11434');
+    expect(ollamaOfferAddress()).toBeNull();
+    setProviderSource(sourceFromTexts({ ollama: text('ollama', 'generic', [{ protocol: 'openai-chat', baseUrl: 'http://named-only.example.test/v1' }]) }));
+    expect(ollamaOfferAddress()).toBe('http://named-only.example.test');
   });
 });
 
@@ -102,11 +123,11 @@ describe('fetchOllamaModels', () => {
     expect(urls).toEqual(['http://named.example.test:1/api/tags']);
   });
 
-  it('with another provider active it asks the built-in ollama at the setting, as the start-up detection did', async () => {
-    own();
-    config.set('provider', 'not-ollama');
+  it('with another provider active it asks the provider `ollama` of the file, not the setting', async () => {
+    migratedOllama('http://migrated.example.test:11434');
+    config.set('provider', 'z.ai');
     config.set('ollamaUrl', 'http://setting.example.test:11434');
     await fetchOllamaModels();
-    expect(urls).toEqual(['http://setting.example.test:11434/api/tags']);
+    expect(urls).toEqual(['http://migrated.example.test:11434/api/tags']);
   });
 });

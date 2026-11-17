@@ -21,8 +21,10 @@ export type OpenAIWire = 'chat' | 'responses';
  *   'auto'      - Responses for a model the provider's file lists as `supports.responses`, at the provider's own address;
  *                 everything else on Chat Completions.
  *   'chat'      - Chat Completions everywhere (the kill switch).
- *   'responses' - also force Responses through an OPENAI_BASE_URL override (Azure, LiteLLM, other proxies) and for model ids the
- *                 provider's file does not list, for providers that have a Responses entry.
+ *   'responses' - also force Responses for model ids the provider's file does not list, and at a proxy only where the openai-responses
+ *                 entry names the SAME address as openai-chat (providerWire.ts). The migration of 3.6a moves only openai-chat, so a
+ *                 migrated OPENAI_BASE_URL proxy stays on Chat Completions (Q-C of 3.6a); until 3.6a the switch forced Responses
+ *                 through an OPENAI_BASE_URL override.
  */
 export type OpenAIWireSetting = 'auto' | 'chat' | 'responses';
 

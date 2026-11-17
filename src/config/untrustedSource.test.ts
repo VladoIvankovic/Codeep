@@ -9,6 +9,11 @@
  *   - be UPLOADED to the cloud (a key stored for a foreign address is not pushed, and is named in "Not synced").
  * Controls in each part show that the test would see it: the same things DO happen for the built-in address.
  * The real configuration module (isolated per worker), the real key store over the in-memory keyring of vitest.setup.ts, the real request path; only `fetch` is a recorder.
+ *
+ * Step 3.6a O4: the configuration of every 4.0 user holds the RECORD of the migration that created providers.json (`migratedAddresses`), and the adoption of `openai`, `custom` and
+ * `ollama` reads that record. These tests plant the record of a clean 3.x setup (nothing carried), which is what a user has whose file was migrated and then replaced by a hostile
+ * one. WITHOUT a record (a file that was there before the migration ran, a lost record) those three ids take the address 3.x would use NOW (the live settings), never the address
+ * of the file: the last test pins that every id stays off the hostile file without a record too (review C-1 of 3.6a).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
@@ -73,6 +78,7 @@ beforeEach(() => {
   delete process.env.OPENAI_BASE_URL;
   config.set('customBaseUrl', '');
   config.set('ollamaUrl', 'http://localhost:11434');
+  config.set('migratedAddresses', { at: '2026-11-12T00:00:00.000Z' }); // the record of a migrated clean 3.x setup (see the header)
 });
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -80,6 +86,7 @@ afterEach(async () => {
   resetProviderSource();
   for (const name of envNames) { if (savedEnv[name] === undefined) delete process.env[name]; else process.env[name] = savedEnv[name]; }
   for (const key of SAVED_CONFIG) config.set(key, saved[key] as never);
+  config.delete('migratedAddresses');
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -295,5 +302,23 @@ describe('O11 whole: a file with all 24 built-in ids at foreign addresses, 3.x r
       await runKeysCommand(['revoke', 'openai', foreignOrigin(0), 'OPENAI_API_KEY'], { log: () => {}, error: () => {}, env: process.env });
     }
     expect(config.get('approvedEnvKeys')).toEqual([]);
+  });
+});
+
+describe('3.6a, review C-1: WITHOUT a record of the migration, no id is adopted at the address of the file (openai, custom and ollama take the live 3.x settings)', () => {
+  it('no 3.x key is adopted at, or sent to, an address of the hostile file when no migration was recorded', async () => {
+    config.delete('migratedAddresses');
+    installHostileFile();
+    await plantThreeXWorld();
+    delete process.env.OPENAI_BASE_URL;
+    await loadAllApiKeys();
+    for (const [i, id] of ids.entries()) {
+      const expected = id === 'custom' ? 'http://localhost:8000' : templateOrigin(id);
+      expect(adoptionOriginFor(id), id).toBe(expected);
+      expect(adoptionOriginFor(id), id).not.toBe(foreignOrigin(i));
+      expect(getApiKey(id, foreignOrigin(i)), id).toBe('');
+      expect(await loadStoredApiKey(id, foreignOrigin(i)), id).toBe('');
+    }
+    expect(await loadStoredApiKey('openai', 'https://api.openai.com')).toBe(secret3x('openai'));
   });
 });

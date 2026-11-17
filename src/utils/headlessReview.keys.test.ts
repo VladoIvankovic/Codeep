@@ -1,6 +1,8 @@
 /**
  * The headless review (`codeep review --ai`, `--fix`) asks whether the CURRENT provider has a key for the address it sends to: (provider, origin), not the id alone
  * (step 3.4, L2, L16), and says once on stderr when a variable of the provider is set but not approved for that address.
+ * Re-pinned in step 3.6a O6: the proxy that moves `openai` is in the providers FILE (`proxyFile()`: the source a file with openai-chat at the proxy gives, with no approval), not
+ * OPENAI_BASE_URL, which is not followed any more.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentResult } from './agent';
@@ -15,6 +17,12 @@ vi.mock('./git.js', () => ({ getGitDiff: () => ({ success: true, diff: 'diff' })
 vi.mock('../api/index.js', () => ({ chat: vi.fn(async () => 'reviewed') }));
 
 import { config, isConfigured } from '../config/index.js';
+import { sourceOfElements } from '../config/providerFile.js';
+import { migratedElements } from '../config/providerMigration.js';
+import { resetProviderSource, setProviderSource } from '../config/providerRegistry.js';
+
+/** openai at a proxy, as a providers.json says it (no approval for its variable there: the user wrote the address, nobody approved OPENAI_API_KEY for it). */
+const proxyFile = (): void => setProviderSource(sourceOfElements(migratedElements({ openaiBaseUrl: 'http://proxy.example.test/v1' }).elements));
 import { runFixPlan, runHeadlessReview } from './headlessReview';
 import { buildFixPlan } from './reviewFix';
 import type { ProjectContext } from './project';
@@ -39,6 +47,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  resetProviderSource();
   for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
   config.set('provider', provider as string);
   config.set('protocol', protocol as 'openai');
@@ -52,10 +61,15 @@ describe('review --fix', () => {
     expect(vi.mocked(isConfigured).mock.calls).toEqual([['deepseek', 'https://api.deepseek.com']]);
   });
 
-  it('follows the address override: OPENAI_BASE_URL moves the origin of `openai`', async () => {
+  it('follows the address of the file: a proxy in the openai-chat entry moves the origin of `openai` (the variable alone does not)', async () => {
     config.set('provider', 'openai');
     config.set('protocol', 'openai');
     process.env.OPENAI_BASE_URL = 'http://proxy.example.test/v1';
+    await runFixPlan(plan, context);
+    expect(vi.mocked(isConfigured).mock.calls).toEqual([['openai', 'https://api.openai.com']]);
+    vi.mocked(isConfigured).mockClear();
+    delete process.env.OPENAI_BASE_URL;
+    proxyFile();
     await runFixPlan(plan, context);
     expect(vi.mocked(isConfigured).mock.calls).toEqual([['openai', 'http://proxy.example.test']]);
   });
@@ -71,7 +85,7 @@ describe('review --fix', () => {
     config.set('provider', 'openai');
     config.set('protocol', 'openai');
     process.env.OPENAI_API_KEY = SECRET;
-    process.env.OPENAI_BASE_URL = 'http://proxy.example.test/v1';
+    proxyFile();
     await runFixPlan(plan, context);
     const text = stderr.join('');
     expect(text.match(/is set but is not approved/g)).toHaveLength(1);
@@ -88,7 +102,7 @@ describe('review --fix', () => {
     config.set('provider', 'openai');
     config.set('protocol', 'openai');
     process.env.OPENAI_API_KEY = SECRET;
-    process.env.OPENAI_BASE_URL = 'http://proxy.example.test/v1';
+    proxyFile();
     await runFixPlan(plan, context);
     const text = stderr.join('');
     expect(text).toBe('codeep review --fix: OPENAI_API_KEY is set but is not approved for http://proxy.example.test. Approve it with `codeep keys approve openai http://proxy.example.test OPENAI_API_KEY`, or run /login to store a key for this address.\n');
@@ -109,7 +123,7 @@ describe('review --ai', () => {
     config.set('provider', 'openai');
     config.set('protocol', 'openai');
     process.env.OPENAI_API_KEY = SECRET;
-    process.env.OPENAI_BASE_URL = 'http://proxy.example.test/v1';
+    proxyFile();
     const dir = (await import('node:fs')).mkdtempSync((await import('node:path')).join((await import('node:os')).tmpdir(), 'codeep-hr-keys-'));
     try {
       await runHeadlessReview(['--ai', '--path', dir]).catch(() => 0);
@@ -127,7 +141,7 @@ describe('review --ai', () => {
     config.set('provider', 'openai');
     config.set('protocol', 'openai');
     process.env.OPENAI_API_KEY = SECRET;
-    process.env.OPENAI_BASE_URL = 'http://proxy.example.test/v1';
+    proxyFile();
     const dir = (await import('node:fs')).mkdtempSync((await import('node:path')).join((await import('node:os')).tmpdir(), 'codeep-hr-keys-'));
     try {
       await runHeadlessReview(['--ai', '--path', dir]).catch(() => 0);

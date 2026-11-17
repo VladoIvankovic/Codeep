@@ -1,6 +1,6 @@
 import * as http from 'node:http';
 import * as https from 'node:https';
-import { Message, config, resolveBaseUrl, describeUnsendableKey, isEnvApproved } from '../config/index';
+import { Message, config, resolveBaseUrl, describeUnsendableKey, isEnvReadable } from '../config/index';
 import { identityModelFor, identityNameFor } from '../config/identityName';
 import { originOf } from '../config/keyOrigin';
 import { withRetry, isNetworkError } from '../utils/retry';
@@ -240,10 +240,9 @@ async function chatRequest(
     throw new ApiError(rateCheck.message || 'API rate limit exceeded', 429);
   }
 
-  // resolveBaseUrl applies the user's overrides (Ollama's ollamaUrl, Custom's
-  // customBaseUrl, OPENAI_BASE_URL) on the OpenAI protocol; the Anthropic
-  // protocol takes the address of the provider's entry. Anything that is not
-  // `anthropic` is the OpenAI protocol (a stray value in the settings).
+  // resolveBaseUrl is the address of the provider's entry in the providers file
+  // for the stored protocol (since step 3.6a no setting moves it). Anything that
+  // is not `anthropic` is the OpenAI protocol (a stray value in the settings).
   const stored = protocol === 'anthropic' ? 'anthropic' : 'openai';
   const baseUrl = resolveBaseUrl(providerId, stored);
   // The registry comes from providers.json and does not hold the stored provider: say that (and which file), not "API key not configured" (step 3.5b1 review E-2)
@@ -465,9 +464,8 @@ async function chatOpenAI(
   const stream = Boolean(onChunk);
 
   // Provider, address, header style and key all come from the snapshot taken
-  // when chat() began (resolveBaseUrl applied the user's overrides there:
-  // Ollama, Custom, OPENAI_BASE_URL) — nothing here asks the configuration
-  // which provider is active now.
+  // when chat() began (resolveBaseUrl gave the address of the provider's entry
+  // there) — nothing here asks the configuration which provider is active now.
   const { providerId, baseUrl, apiKey } = target;
   // What the provider's entry and the model's rules say (src/config/providerRegistry.ts): sampling, floor, timeout,
   // token field name, thinking field. One resolution per request.
@@ -1029,8 +1027,8 @@ async function handleAnthropicStream(
 /**
  * Check a CANDIDATE key against the provider's own endpoint with one tiny request (E8). The key is the argument, never the stored one: the
  * headers are built from it through `requestHeadersFor` (the same builder every request uses), and the snapshot of a request (which looks up
- * the stored key) is not used. Everything else comes from the registry: the protocol the provider starts on, its address (with the user's
- * overrides, `resolveBaseUrl`), the default model, the token field name.
+ * the stored key) is not used. Everything else comes from the registry: the protocol the provider starts on, its address (`resolveBaseUrl`,
+ * the entry in the providers file), the default model, the token field name.
  */
 export async function validateApiKey(apiKey: string, providerId?: string): Promise<{ valid: boolean; error?: string }> {
   const provider = providerId || config.get('provider');
@@ -1052,7 +1050,7 @@ export async function validateApiKey(apiKey: string, providerId?: string): Promi
 
   // Build headers: the key the caller wants checked, refused early if it cannot be sent AND the entry would send it (not for `auth: none`, K8)
   const origin = originOf(baseUrl);
-  const signed = requestHeadersFor(provider, protocol, apiKey, { origin, env: process.env, approve: (variable) => isEnvApproved(provider, origin, variable) });
+  const signed = requestHeadersFor(provider, protocol, apiKey, { origin, env: process.env, approve: (variable) => isEnvReadable(provider, origin, variable) });
   refuseUnsendableKey(apiKey, signed.auth);
   if (keyMissing(signed, apiKey)) {
     return { valid: false, error: 'API key not configured' };

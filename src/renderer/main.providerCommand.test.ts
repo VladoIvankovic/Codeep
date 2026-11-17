@@ -211,15 +211,22 @@ describe('codeep provider: through main()', () => {
     expect(stdout.join('')).toContain('codeep provider list  The providers of providers.json');
   });
 
-  it('add --yes with no file: the file is created with the 24 built-in providers and the new one; the NEXT launch gives no start notice (O4e)', async () => {
-    // before: no file, the built-in set with its display order (the pickers' order)
+  // Re-pinned in step 3.6a (it pinned the 3.5b2 flow: `provider` created the file from the 24 templates in DECLARATION_ORDER, and the pickers lost the order of the 3.x menus).
+  // Now main() MIGRATES before the dispatch (3.5b2 review C-CV7): the file exists before the command runs, in DISPLAY_ORDER (decision O3), and the command only adds to it.
+  it('add --yes with no file: main() migrates first, so the command adds to the migrated file; the order of the 3.x menus (DISPLAY_ORDER) stays; the NEXT launch gives no start notice', async () => {
     const first = await launch('provider', 'list');
     const { DISPLAY_ORDER, DECLARATION_ORDER } = first.registry;
+    expect(stderr.join('')).toContain(`Codeep 4 created ${providersFile()} with the 24 built-in providers`);
+    expect(JSON.parse(readFileSync(providersFile(), 'utf8')).providers.map((p: { id: string }) => p.id)).toEqual([...DISPLAY_ORDER]);
+    expect(stdout.join('')).not.toContain('No providers file yet');
     expect(first.registry.listProviders().map((p) => p.id)).toEqual([...DISPLAY_ORDER]);
     stdout.length = 0;
+    stderr.length = 0;
     const { code } = await launch('provider', 'add', 'acme', '--name', 'Acme', '--url', 'https://acme.example/v1', '--yes');
     expect(code).toBe(0);
-    expect(stdout.join('')).toContain(`Created ${providersFile()} with the 24 built-in providers and your change.`);
+    expect(stdout.join('')).not.toContain('Created ');
+    expect(stdout.join('')).toContain(`Added acme to ${providersFile()}.`);
+    expect(stderr.join('')).not.toContain('Codeep 4 created');
     const created = JSON.parse(readFileSync(providersFile(), 'utf8'));
     expect(created.providers).toHaveLength(25);
     stdout.length = 0;
@@ -228,9 +235,11 @@ describe('codeep provider: through main()', () => {
     expect(next.code).toBe(0);
     expect(stderr.join('')).toBe('');
     expect(next.registry.providerIds()).toHaveLength(25);
-    // after: the order of the file (DECLARATION_ORDER, then the new one); the pickers lose the display order of the built-in set (accepted, step 3.6 brings it back)
-    expect(next.registry.listProviders().map((p) => p.id)).toEqual([...DECLARATION_ORDER, 'acme']);
-    expect(next.registry.providerIds()[0]).toBe('z.ai');
+    // the order of the file: the 3.x menus, then the new one; the fallback provider stays z.ai (O3)
+    expect(next.registry.listProviders().map((p) => p.id)).toEqual([...DISPLAY_ORDER, 'acme']);
+    expect(next.registry.listProviders().map((p) => p.id)).not.toEqual([...DECLARATION_ORDER, 'acme']);
+    expect(next.registry.providerIds()[0]).toBe('anthropic');
+    expect(next.registry.firstUsableProviderId()).toBe('z.ai');
   });
 
   it('without --yes and without a terminal nothing is written (exit 1)', async () => {

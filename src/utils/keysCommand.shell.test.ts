@@ -18,6 +18,10 @@ import { approveCommand, missingKeySentence } from '../config/keyApproval';
 import { isPlainOrigin, originOf } from '../config/keyOrigin';
 import { assertAuthHeaderSent, keyNotConfigured, resetOmittedWarnings, snapshotRequestTarget, warnOmittedOnce } from '../api/requestTarget';
 import { envApprovalNotice, runKeysCommand } from './keysCommand';
+import { sourceOfElements } from '../config/providerFile';
+import { migratedElements } from '../config/providerMigration';
+import { openaiBaseUrlNotice } from '../config/providerReload';
+import { resetProviderSource, setProviderSource } from '../config/providerRegistry';
 import { logger } from './logger';
 
 // The URL parser lower-cases the host, so no upper-case name survives, and `/ : \ | < > ? # @ [ ] ^` and a space end or break a host. What is left is enough:
@@ -63,6 +67,7 @@ beforeEach(() => {
   resetOmittedWarnings();
 });
 afterEach(() => {
+  resetProviderSource();
   for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
   config.set('approvedEnvKeys', savedConfig.approvedEnvKeys as never);
   config.set('provider', savedConfig.provider as never);
@@ -81,9 +86,10 @@ describe.skipIf(SHELLS.length === 0)('the command a sentence tells the user to p
     }
   });
 
-  it('the run error, `codeep keys list` and the notice at start, with the real configuration and OPENAI_BASE_URL set to the hostile address, run nothing', async () => {
+  // Re-pinned in step 3.6a O6: the hostile address reaches the request through the providers FILE (the migration of an OPENAI_BASE_URL that held it), not through the variable.
+  it('the run error, `codeep keys list` and the notice at start, with the real configuration and the hostile address in the file (migrated from OPENAI_BASE_URL), run nothing', async () => {
     process.env.OPENAI_API_KEY = SECRET;
-    process.env.OPENAI_BASE_URL = HOSTILE;
+    setProviderSource(sourceOfElements(migratedElements({ openaiBaseUrl: HOSTILE }).elements));
     const address = resolveBaseUrl('openai', 'openai');
     expect(address).toBe(HOSTILE);
     const target = snapshotRequestTarget('openai', 'openai', address!);
@@ -104,6 +110,18 @@ describe.skipIf(SHELLS.length === 0)('the command a sentence tells the user to p
       expect(paste(shell, commandIn(notice!)).ran, `notice in ${shell}`).toBe(false);
     }
     expect(JSON.stringify([error.message, out, notice])).not.toContain(SECRET);
+  });
+
+  it('the start notice about an OPENAI_BASE_URL the file does not follow (3.6a O6) prints a placeholder for the hostile address, and pasted it runs nothing', () => {
+    process.env.OPENAI_BASE_URL = HOSTILE;
+    const notice = openaiBaseUrlNotice('/home/u/.codeep/providers.json');
+    expect(notice).not.toBeNull();
+    const command = /Change it with: (codeep provider set-url .*)$/.exec(notice!)?.[1] ?? '';
+    expect(command).toBe('codeep provider set-url openai --protocol openai-chat "<address>"');
+    for (const shell of SHELLS) expect(paste(shell, command).ran, shell).toBe(false);
+    // the control: a plain proxy is printed whole
+    process.env.OPENAI_BASE_URL = 'https://proxy.example.test/v1';
+    expect(openaiBaseUrlNotice('/p')).toContain('Change it with: codeep provider set-url openai --protocol openai-chat https://proxy.example.test/v1');
   });
 
   it('the sentence of an auth header taken from ${VAR} (N3) and the line logged once for another header say the same, and run nothing', () => {

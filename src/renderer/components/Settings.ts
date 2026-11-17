@@ -314,12 +314,8 @@ export const SETTINGS: SettingItem[] = [
       { value: true, label: 'ON' },
     ],
   },
-  {
-    key: 'ollamaUrl',
-    label: 'Ollama URL',
-    getValue: () => config.get('ollamaUrl') || 'http://localhost:11434',
-    type: 'text',
-  },
+  // `ollamaUrl` and `customBaseUrl` are not offered since step 3.6a: the migration wrote their value into providers.json once and nothing reads them any more (Codeep 4.1 deletes
+  // them from the configuration; the Mac keeps its own). An address is changed with `codeep provider set-url <id> <address>`.
   {
     key: 'ollamaNativeApi',
     label: 'Ollama Native API (beta)',
@@ -340,12 +336,6 @@ export const SETTINGS: SettingItem[] = [
     key: 'ollamaNumCtx',
     label: 'Ollama Context (num_ctx, 0=auto)',
     getValue: () => String(config.get('ollamaNumCtx') ?? 0),
-    type: 'text',
-  },
-  {
-    key: 'customBaseUrl',
-    label: 'Custom Base URL',
-    getValue: () => config.get('customBaseUrl') || '',
     type: 'text',
   },
   {

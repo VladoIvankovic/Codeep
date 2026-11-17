@@ -28,6 +28,7 @@ import { legacyCatalogueForGolden } from '../../config/providers';
 import { FAKE_KEY, fakeFetch, resetState, state as netState } from './corpusMocks';
 import { keyState, rateState } from './identityState';
 import { facade } from './addressFacade';
+import { leaveCell, migrateCell } from './migratedRoute';
 export { keyState, rateState };
 
 export type Kind = 'base' | 'target' | 'req';
@@ -135,6 +136,7 @@ export function setupHarness(): () => void {
   const savedEnv: Record<string, string | undefined> = {};
   for (const name of ENV_NAMES) { savedEnv[name] = process.env[name]; delete process.env[name]; }
   return () => {
+    leaveCell();
     getSpy.mockRestore();
     setSpy.mockRestore();
     vi.unstubAllGlobals();
@@ -154,6 +156,7 @@ function reset(values: Record<string, unknown> = {}, env: Record<string, string>
   resetState();
   for (const name of ENV_NAMES) delete process.env[name];
   for (const [name, value] of Object.entries(env)) process.env[name] = value;
+  migrateCell(); // step 3.6a O11: a cell with a 3.x address override runs as a migrated user runs (migratedRoute.ts)
 }
 
 function attempt<T>(fn: () => T): T | string {

@@ -4,11 +4,12 @@
  * Real configuration module (isolated per worker), real key store over the in-memory keyring, real files in temporary folders.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { spawnSync } from 'child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { clearApiKey, config, getApiKey, keyOriginOf, loadAllApiKeys } from './index';
-import { overriddenFileProviders, reloadProviders } from './providerReload';
+import { migrationAnnouncedOpenaiBaseUrl, reloadProviders } from './providerReload';
 import { providerFileState } from './providerFile';
 import { BUILT_IN_SOURCE, currentProviderSource, providerFor, providerIds, resetProviderSource, setProviderSource } from './providerRegistry';
 import { activeRunCount, hasDeferredChange, resetRunTracker, trackRun, whenSettled } from './runTracker';
@@ -205,31 +206,99 @@ describe('O12: the key cache is refreshed after a swap, so the first request car
   });
 });
 
-describe('the notice also names the providers of the file whose address a 3.x setting decides (C-CV6)', () => {
-  it('OPENAI_BASE_URL, customBaseUrl and a non-default ollamaUrl against what the file says', async () => {
-    const file = writeFile(
-      provider('openai', { protocols: [{ protocol: 'openai-chat', baseUrl: 'https://api.openai.com/v1' }] }),
-      provider('ollama', { kind: 'ollama', protocols: [{ protocol: 'openai-chat', baseUrl: 'http://gpu-box:11434/v1', auth: 'none' }] }),
-      provider('custom', { protocols: [{ protocol: 'openai-chat', baseUrl: 'https://custom.example/v1', auth: 'bearer-optional' }] }),
-      provider('acme'),
-    );
-    config.set('ollamaUrl', 'http://localhost:11434');
-    config.set('customBaseUrl', '');
-    let result = await reloadProviders(file);
-    // the default ollamaUrl is not the file's address: that is an override too; openai and custom agree with the file
-    expect(overriddenFileProviders()).toEqual(['ollama']);
-    expect(result.notice).toMatch(/"ollama"/);
-    expect(result.notice).not.toMatch(/"openai"|"custom"/);
+// Re-pinned in step 3.6a O6: until then this describe pinned `overriddenFileProviders` and the sentence "a setting from Codeep 3 (OPENAI_BASE_URL, ollamaUrl or customBaseUrl) still
+// decides it" (C-CV6 of 3.5a). No setting decides an address any more; the one thing worth saying is an OPENAI_BASE_URL that the file does not follow.
+describe('the notice says once when OPENAI_BASE_URL is set to another origin than the openai of the file (3.6a O6), and never about customBaseUrl or ollamaUrl', () => {
+  const fileWithOpenai = (): string => writeFile(
+    provider('openai', { protocols: [{ protocol: 'openai-chat', baseUrl: 'https://api.openai.com/v1' }] }),
+    provider('ollama', { kind: 'ollama', protocols: [{ protocol: 'openai-chat', baseUrl: 'http://gpu-box:11434/v1', auth: 'none' }] }),
+    provider('custom', { protocols: [{ protocol: 'openai-chat', baseUrl: 'https://custom.example/v1', auth: 'bearer-optional' }] }),
+    provider('acme'),
+  );
 
-    process.env.OPENAI_BASE_URL = 'https://proxy.example/v1';
+  it('customBaseUrl and ollamaUrl that differ from the file, and no OPENAI_BASE_URL: nothing to say', async () => {
+    config.set('ollamaUrl', 'http://localhost:11434');
     config.set('customBaseUrl', 'https://my-vllm.example/v1');
-    config.set('ollamaUrl', 'http://gpu-box:11434');
+    expect((await reloadProviders(fileWithOpenai(), { reconcile: false })).notice).toBeNull();
+  });
+
+  it('OPENAI_BASE_URL at another origin: one sentence with the two origins and the command (a plain address is printed in it)', async () => {
+    const file = fileWithOpenai();
+    process.env.OPENAI_BASE_URL = '  https://proxy.example/v1/ ';
+    const result = await reloadProviders(file, { reconcile: false });
+    expect(result.notice).toBe(`OPENAI_BASE_URL is set (https://proxy.example), but Codeep 4 takes the address of openai from ${file} (https://api.openai.com). Change it with: codeep provider set-url openai --protocol openai-chat https://proxy.example/v1`);
+  });
+
+  it('the same origin (another path), a blank value, or a file without openai: nothing', async () => {
+    process.env.OPENAI_BASE_URL = 'https://api.openai.com/v2';
+    expect((await reloadProviders(fileWithOpenai(), { reconcile: false })).notice).toBeNull();
     resetProviderSource();
-    result = await reloadProviders(file);
-    expect(overriddenFileProviders()).toEqual(['openai', 'custom']);
-    expect(result.notice).toContain('"openai", "custom"');
-    expect(result.notice).not.toContain('"ollama"');
-    expect(result.notice).toMatch(/OPENAI_BASE_URL, ollamaUrl or customBaseUrl/);
+    process.env.OPENAI_BASE_URL = '   ';
+    expect((await reloadProviders(fileWithOpenai(), { reconcile: false })).notice).toBeNull();
+    resetProviderSource();
+    process.env.OPENAI_BASE_URL = 'https://proxy.example/v1';
+    expect((await reloadProviders(writeFile(provider('acme')), { reconcile: false })).notice).toBeNull();
+  });
+
+  it('an address that is not plain is not printed in the command (a user name is never shown); one that is not an address is said so', async () => {
+    process.env.OPENAI_BASE_URL = 'https://user:hunter2@proxy.example/v1';
+    let notice = (await reloadProviders(fileWithOpenai(), { reconcile: false })).notice ?? '';
+    expect(notice).toContain('OPENAI_BASE_URL is set (https://proxy.example), but');
+    expect(notice).toContain('Change it with: codeep provider set-url openai --protocol openai-chat "<address>"');
+    expect(notice).not.toContain('hunter2');
+    expect(notice).not.toContain('user');
+    resetProviderSource();
+    process.env.OPENAI_BASE_URL = 'proxy.example;rm -rf ~';
+    notice = (await reloadProviders(fileWithOpenai(), { reconcile: false })).notice ?? '';
+    expect(notice).toContain('OPENAI_BASE_URL is set (not an address Codeep 4 accepts), but');
+    expect(notice).toContain('"<address>"');
+    expect(notice).not.toContain('rm -rf');
+  });
+
+  // review I-4 (R38): every case above reaches only the ORIGIN half of the paste guard (isPlainAddress); these put the shell metacharacters in the PATH of a plain origin
+  const PASTE_PAYLOAD = '/v1;{touch,mark};$(${(s.x.)${v=touchxmark}})';
+  for (const path of ['/v1;id', '/v1$(id)', '/v1&&id', '/v1|id', '/v1`id`', PASTE_PAYLOAD]) {
+    it(`a plain origin with ${JSON.stringify(path)} in the path: the placeholder, never the value, in the command`, async () => {
+      process.env.OPENAI_BASE_URL = `https://proxy.example${path}`;
+      const notice = (await reloadProviders(fileWithOpenai(), { reconcile: false })).notice ?? '';
+      expect(notice).toContain('OPENAI_BASE_URL is set (https://proxy.example), but');
+      expect(notice.endsWith('Change it with: codeep provider set-url openai --protocol openai-chat "<address>"')).toBe(true);
+      expect(notice).not.toContain(path);
+    });
+  }
+
+  it('pasted into bash and zsh, the printed command runs nothing (the paste oracle); a plain path is printed whole (the control)', async () => {
+    process.env.OPENAI_BASE_URL = `https://proxy.example${PASTE_PAYLOAD}`;
+    const notice = (await reloadProviders(fileWithOpenai(), { reconcile: false })).notice ?? '';
+    const command = /Change it with: (codeep provider set-url .*)$/.exec(notice)?.[1] ?? '';
+    expect(command).not.toBe('');
+    for (const shell of ['bash', 'zsh']) {
+      const probe = spawnSync(shell, ['-c', 'true'], { encoding: 'utf8' });
+      if (probe.error !== undefined || probe.status !== 0) continue;
+      const box = mkdtempSync(join(tmpdir(), 'codeep-paste-'));
+      try {
+        const run = spawnSync(shell, ['-c', `codeep() { :; }\n${command}\n`], { cwd: box, encoding: 'utf8' });
+        expect(run.error, shell).toBeUndefined();
+        expect(existsSync(join(box, 'mark')), shell).toBe(false);
+      } finally {
+        rmSync(box, { recursive: true, force: true });
+      }
+    }
+    resetProviderSource();
+    process.env.OPENAI_BASE_URL = 'https://proxy.example/v1/team-a_1.x~y';
+    expect((await reloadProviders(fileWithOpenai(), { reconcile: false })).notice).toContain('Change it with: codeep provider set-url openai --protocol openai-chat https://proxy.example/v1/team-a_1.x~y');
+  });
+
+  it('envNotice: false leaves the sentence out (the launch whose migration said it: review I-2); which migrations said it', async () => {
+    process.env.OPENAI_BASE_URL = 'https://proxy.example/v1';
+    expect((await reloadProviders(fileWithOpenai(), { reconcile: false, envNotice: false })).notice).toBeNull();
+    const at = { applied: { openai: 'rejected' }, path: '/p', reason: 'r', notice: 'n' } as const;
+    expect(migrationAnnouncedOpenaiBaseUrl({ status: 'created', ...at })).toBe(true);
+    expect(migrationAnnouncedOpenaiBaseUrl({ status: 'unwritten', ...at })).toBe(true);
+    expect(migrationAnnouncedOpenaiBaseUrl({ status: 'created', path: '/p', applied: { openai: 'https://proxy.example/v1' }, notice: 'n' })).toBe(false);
+    expect(migrationAnnouncedOpenaiBaseUrl({ status: 'created', path: '/p', applied: { custom: 'rejected' }, notice: 'n' })).toBe(false);
+    expect(migrationAnnouncedOpenaiBaseUrl({ status: 'not-missing', notice: null })).toBe(false);
+    expect(migrationAnnouncedOpenaiBaseUrl({ status: 'conflict', notice: null })).toBe(false);
   });
 
   it('a clean file gives no notice, and the built-in set none either', async () => {

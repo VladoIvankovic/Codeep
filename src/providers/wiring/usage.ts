@@ -34,6 +34,7 @@ import { runAgent } from '../../utils/agent';
 import { config } from '../../config/index';
 import { legacyCatalogueForGolden } from '../../config/providers';
 import { FAKE_KEY, resetState, state as netState } from './corpusMocks';
+import { leaveCell, migrateCell } from './migratedRoute';
 import { keyState, rateState } from './identityState';
 import { usageState, resetUsageState } from './usageState';
 import { ANTHROPIC_SHAPES, OPENAI_SHAPES, answerWith, usageFetch } from './usageMocks';
@@ -148,6 +149,7 @@ export function setupHarness(): () => void {
   const savedEnv: Record<string, string | undefined> = {};
   for (const name of ENV_NAMES) { savedEnv[name] = process.env[name]; delete process.env[name]; }
   return () => {
+    leaveCell();
     getSpy.mockRestore();
     setSpy.mockRestore();
     vi.unstubAllGlobals();
@@ -170,6 +172,7 @@ function reset(values: Record<string, unknown> = {}): void {
   resetState();
   resetUsageState();
   for (const name of ENV_NAMES) delete process.env[name];
+  migrateCell(); // step 3.6a O11: a cell with a 3.x address override runs as a migrated user runs (migratedRoute.ts)
 }
 
 async function attemptAsync<T>(fn: () => Promise<T>): Promise<T | string> {

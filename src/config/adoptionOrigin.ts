@@ -5,6 +5,12 @@
  * used with" (SCHEMA 19.1). That address is the one of the BUILT-IN TEMPLATE of the id (3.x had no other), moved by the three overrides 3.x knew: `OPENAI_BASE_URL` (the `openai`
  * provider), `customBaseUrl` (`custom`) and `ollamaUrl` (`ollama`), all on the OpenAI protocol only.
  *
+ * Since step 3.6a (decision O4) those three are NOT read here or by the caller as they are now: the migration (config/providerMigration.ts) wrote them into providers.json once and
+ * RECORDED what it wrote (`migratedAddresses`), and the caller (config/index.ts `adoptionOriginFor`) hands in that recorded address as `chatAddress`. So the key is bound to
+ * the address the requests go to, whatever the shell of the adopting process exports. When there is NO record (a file from before the migration, a lost record) the caller hands in
+ * the address 3.x would use now (the live settings through the migration's rule), never the address the file gives: the file is untrusted (review C-1 of 3.6a). A setting the
+ * migration refused (`'rejected'`), recorded or live, adopts nothing (`rejected`): the key stays in its 3.x record until the user sets an address.
+ *
  * Until step 3.5b1 the adoption asked the registry (`keyOriginOf`: `resolveBaseUrl` over the provider the registry holds). That was the template as long as the registry WAS the templates.
  * From 3.5b1 the registry can be the user's providers.json, which is an untrusted, live source: a file that says `id: anthropic, baseUrl: https://evil.example` would have had the
  * old Anthropic key adopted for evil.example, and the first request there would have sent it. So the adoption reads THIS function, which never touches the registry: the template
@@ -21,14 +27,18 @@ import { implementedProtocols } from '../providers/index';
 import { isSlotId, originOf } from './keyOrigin';
 import { BUILT_IN_SOURCE, protocolIdOf } from './providerRegistry';
 
-/** What 3.x let the user move (raw values, as the configuration and the environment hold them). */
+/** The ids whose OpenAI-chat address 3.x let the user move (the migration carries it into the file: config/providerMigration.ts). */
+const MOVABLE: readonly string[] = ['openai', 'custom', 'ollama'];
+
+/** What moves the address of a 3.x key away from its template (step 3.6a O4). */
 export interface AdoptionOverrides {
-  /** `OPENAI_BASE_URL` of the environment (only the `openai` provider). */
-  readonly openaiBaseUrl?: unknown;
-  /** The setting `customBaseUrl` (only `custom`). */
-  readonly customBaseUrl?: unknown;
-  /** The setting `ollamaUrl` (only `ollama`). */
-  readonly ollamaUrl?: unknown;
+  /**
+   * For `openai`, `custom` and `ollama` only (ignored for any other id): the address of the id's OpenAI-chat entry the migration WROTE (its record), or, when there is no record,
+   * the one it WOULD write from the live 3.x settings (never the file's). Not a string or empty: the template's address.
+   */
+  readonly chatAddress?: unknown;
+  /** For `openai`, `custom` and `ollama` only: the migration refused (or would refuse) the 3.x setting of this id. Nothing is adopted (SCHEMA 19.1: never bound to an address it was not used with). */
+  readonly rejected?: boolean;
   /** The stored protocol of the ACTIVE provider when the id is the active provider (`openai` or `anthropic`), else undefined. */
   readonly activeProtocol?: unknown;
 }
@@ -60,25 +70,11 @@ function templateOf(id: string): Template | null {
   }
 }
 
-const trimmedBase = (value: unknown): string => (typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '');
-
-/** The address 3.x would have sent to for (id, stored protocol), overrides applied: `resolveBaseUrl` of 3.x, over the TEMPLATE. */
+/** The address 3.x sent to for (id, stored protocol): the TEMPLATE's, except the OpenAI-chat address of `openai`, `custom` and `ollama`, which the migration carried (O4). */
 function addressOf(id: string, stored: 'openai' | 'anthropic', template: Template, overrides: AdoptionOverrides): string | null {
   const fallback = template.addresses[stored] ?? null;
-  if (stored !== 'openai') return fallback;
-  if (id === 'ollama') {
-    const configured = typeof overrides.ollamaUrl === 'string' && overrides.ollamaUrl !== '' ? overrides.ollamaUrl : 'http://localhost:11434';
-    return `${configured.replace(/\/+$/, '')}/v1`;
-  }
-  if (id === 'custom') {
-    const configured = trimmedBase(overrides.customBaseUrl);
-    return configured || fallback;
-  }
-  if (id === 'openai') {
-    const env = trimmedBase(overrides.openaiBaseUrl);
-    if (env) return env;
-  }
-  return fallback;
+  if (stored !== 'openai' || !MOVABLE.includes(id)) return fallback;
+  return typeof overrides.chatAddress === 'string' && overrides.chatAddress !== '' ? overrides.chatAddress : fallback;
 }
 
 /**
@@ -86,6 +82,7 @@ function addressOf(id: string, stored: 'openai' | 'anthropic', template: Templat
  */
 export function adoptionOriginOf(id: string, overrides: AdoptionOverrides = {}): string | null {
   if (!isSlotId(id)) return null;
+  if (overrides.rejected === true && MOVABLE.includes(id)) return null;
   const template = templateOf(id);
   if (template === null) return null;
   const tries: Array<'openai' | 'anthropic'> = [];

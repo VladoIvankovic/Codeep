@@ -7,7 +7,7 @@
  * login screen with no provider to pick.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { sourceFromTexts } from '../providers/wiring/cloneSource';
@@ -209,13 +209,18 @@ describe('the TUI: the source is chosen before any key is loaded', () => {
     expect(all!.at).toBeLessThan(one!.at);
   });
 
-  it('with no providers.json nothing changes: the built-in set, and the key of z.ai at the address of z.ai', async () => {
+  // Re-pinned in step 3.6a: with no providers.json the launch MIGRATES (the temporary rule of 3.5b1 "no file = the built-in set" is gone). The file holds the 24 templates (nothing was
+  // set in this configuration), the key of the saved provider is asked for at the address of the file (the same as the template's), and the welcome block says once that it was created.
+  it('with no providers.json the migration creates it first: the 24 providers, the key of the saved provider at its address, and one line in the welcome block', async () => {
     const { config, registry } = await launch();
     const one = world.loads.find((l) => l.call === 'loadApiKey');
     expect(registry.providerIds()).toHaveLength(24);
+    expect(JSON.parse(readFileSync(providersFile(), 'utf8')).providers).toHaveLength(24);
     expect(one?.args).toEqual([config.config.get('provider'), config.keyOriginOf(config.config.get('provider'))]);
     expect(String(one?.args[1])).toMatch(/^https:\/\//);
-    expect(welcome()).not.toContain('providers.json');
+    expect(count(welcome(), `Codeep 4 created ${providersFile()} with the 24 built-in providers`)).toBe(1);
+    expect(stderr.join('')).not.toContain('Codeep 4 created');
+    expect(stdout.join('')).not.toContain('Codeep 4 created');
   });
 
   it('a source a test put into the registry is kept, also when a providers.json exists', async () => {

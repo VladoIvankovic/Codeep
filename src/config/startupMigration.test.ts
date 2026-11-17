@@ -1,6 +1,9 @@
 /**
- * The stored-model migration as it runs for real: at module load, against a
- * config file already on disk.
+ * The stored-model migration as it runs for real, against a config file already
+ * on disk: since step 3.6a O9 right after the source of the providers is chosen
+ * (`reloadProviders`, which every launch that asks the registry calls), no
+ * longer at module load, so that the `replacedBy` of the user's providers.json
+ * decides. Re-pinned: `loadWith` now loads the module AND reloads the providers.
  *
  * It used to sit inside `migrationVersion < 4`, and every config written since
  * 2026-08-15 records 4 — so each RETIRED_MODEL_REPLACEMENTS entry added after
@@ -22,17 +25,40 @@ afterEach(() => {
   vi.resetModules();
 });
 
-/** Load config/index.ts fresh over a config.json holding `stored`. */
-async function loadWith(stored: Record<string, unknown>) {
+/** Load config/index.ts fresh over a config.json holding `stored` (and a providers.json holding `providers`, when given), and choose the source as a launch does. */
+async function loadWith(stored: Record<string, unknown>, providers?: unknown[]) {
   const dir = mkdtempSync(join(tmpdir(), 'codeep-migrate-'));
   dirs.push(dir);
   writeFileSync(join(dir, 'config.json'), JSON.stringify(stored));
+  if (providers !== undefined) writeFileSync(join(dir, 'providers.json'), JSON.stringify({ schemaVersion: 1, providers }));
   process.env.CODEEP_CONFIG_DIR = dir;
   vi.resetModules();
-  return import('./index');
+  const mod = await import('./index');
+  const { reloadProviders } = await import('./providerReload');
+  await reloadProviders(join(dir, 'providers.json'), { reconcile: false });
+  return mod;
 }
 
 describe('stored model migration at startup', () => {
+  it('runs AFTER the source is chosen: the import alone changes nothing; the replacedBy of the providers file decides (step 3.6a O9)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codeep-migrate-'));
+    dirs.push(dir);
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ migrationVersion: 4, provider: 'z.ai', model: 'glm-5.2' }));
+    process.env.CODEEP_CONFIG_DIR = dir;
+    vi.resetModules();
+    const { config } = await import('./index');
+    expect(config.get('model')).toBe('glm-5.2');
+    // a file in which the user took glm-5.2 back (no replacedBy): it stays
+    const { templateElement } = await import('./providerSeed');
+    const zai = templateElement('z.ai') as { models: { list: Array<{ id: string; replacedBy?: string }> } };
+    for (const entry of zai.models.list) if (entry.id === 'glm-5.2') delete entry.replacedBy;
+    const kept = await loadWith({ migrationVersion: 4, provider: 'z.ai', model: 'glm-5.2' }, [zai]);
+    expect(kept.config.get('model')).toBe('glm-5.2');
+    // the built-in set (no file) and a file with the template as it is: replaced
+    expect((await loadWith({ migrationVersion: 4, provider: 'z.ai', model: 'glm-5.2' })).config.get('model')).toBe('glm-5.3');
+    expect((await loadWith({ migrationVersion: 4, provider: 'z.ai', model: 'glm-5.2' }, [templateElement('z.ai')])).config.get('model')).toBe('glm-5.3');
+  });
+
   it('rewrites a retired id in a config that already recorded migrationVersion 4', async () => {
     const { config } = await loadWith({ migrationVersion: 4, provider: 'qwen-token-plan', model: 'qwen3.8-max-preview' });
     expect(config.get('model')).toBe('qwen3.8-max');

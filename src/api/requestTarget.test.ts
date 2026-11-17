@@ -39,7 +39,8 @@ vi.mock('../config/index', async () => {
   // The key stored for the NAMED provider; with no name, for the active one —
   // which is exactly the lookup a re-read would make.
   getApiKey: vi.fn((id: string, origin: string | null) => (Object.prototype.hasOwnProperty.call(cfg.boundTo, id) && cfg.boundTo[id] !== origin ? '' : cfg.keys[id] ?? '')),
-  isEnvApproved: vi.fn((id: string, origin: string | null, variable: string) => cfg.approved.has(`${id}|${origin}|${variable}`)),
+  isEnvReadable: vi.fn((id: string, origin: string | null, variable: string) => cfg.approved.has(`${id}|${origin}|${variable}`)),
+  withheldEnvReason: vi.fn(() => null),
   storedKeyOrigins: vi.fn((id: string) => cfg.slots[id] ?? []),
   // the pure sentence is the real one (keyApproval.ts); the facts it is given are this file's (slots, unapproved)
   keyMissingMessage: vi.fn((id: string, origin: string | null) => missingKeySentence({
@@ -97,7 +98,7 @@ import { assertAuthHeaderSent, resetOmittedWarnings, snapshotRequestTarget, olla
 import { logger } from '../utils/logger';
 import { sourceFromTexts } from '../providers/wiring/cloneSource';
 import { ApiError } from './apiError';
-import { getApiKey, isEnvApproved, keyMissingMessage } from '../config/index';
+import { getApiKey, isEnvReadable, keyMissingMessage } from '../config/index';
 import { providerFor, resetProviderSource, setProviderSource } from '../config/providerRegistry';
 import type { ProviderConfig } from '../providers/index';
 
@@ -142,7 +143,7 @@ beforeEach(() => {
   cfg.approved = new Set();
   cfg.unapproved = {};
   vi.mocked(getApiKey).mockClear();
-  vi.mocked(isEnvApproved).mockClear();
+  vi.mocked(isEnvReadable).mockClear();
   vi.mocked(recordTokenUsage).mockClear();
 });
 afterEach(() => {
@@ -570,7 +571,7 @@ describe('the key is the key of (provider, origin of the address) (step 3.4, L3,
     process.env.CODEEP_T34_VAR = 'env-value-t34';
     try {
       let target = snapshotRequestTarget('envhdr', 'openai', 'https://e.example.test/v1');
-      expect(vi.mocked(isEnvApproved).mock.calls).toEqual([['envhdr', 'https://e.example.test', 'CODEEP_T34_VAR']]);
+      expect(vi.mocked(isEnvReadable).mock.calls).toEqual([['envhdr', 'https://e.example.test', 'CODEEP_T34_VAR']]);
       expect(target.omitted).toEqual([{ header: 'X-From-Env', variable: 'CODEEP_T34_VAR', reason: 'not-approved' }]);
       expect(JSON.stringify(target)).not.toContain('env-value-t34');
       cfg.approved.add('envhdr|https://e.example.test|CODEEP_T34_VAR');
@@ -600,7 +601,7 @@ describe('the key is the key of (provider, origin of the address) (step 3.4, L3,
     try {
       installFetch({ respond: () => ok('openai') });
       expect((await validateApiKey('cand-key-0123456789', 'envhdr')).valid).toBe(true);
-      expect(vi.mocked(isEnvApproved).mock.calls).toEqual([['envhdr', 'https://e.example.test', 'CODEEP_T34_VAR']]);
+      expect(vi.mocked(isEnvReadable).mock.calls).toEqual([['envhdr', 'https://e.example.test', 'CODEEP_T34_VAR']]);
       expect(calls[0].headers['X-From-Env']).toBeUndefined(); // not approved
       expect(calls[0].headers.Authorization).toBe('Bearer cand-key-0123456789'); // the candidate, never a stored key
       expect(JSON.stringify(calls[0])).not.toContain('env-value-t34');

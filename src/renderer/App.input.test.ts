@@ -204,31 +204,32 @@ describe('a paste whose end marker is late', () => {
 // /settings text fields took one character per event. A paste, or a value
 // typed ahead and read together with its Enter, is one text event: it was
 // dropped, and the Enter saved what the field held before.
+// The field was `customBaseUrl` until step 3.6a took that setting out of /settings (the migration wrote it into providers.json); `ollamaKeepAlive` is another free text field.
 describe('a /settings field and one read from the terminal', () => {
-  async function editCustomBaseUrl() {
+  async function editTextField() {
     const { config } = await import('../config/index');
     const { SETTINGS } = await import('./components/Settings');
-    config.set('customBaseUrl', '');
+    config.set('ollamaKeepAlive', '');
     const started = startApp();
     started.app.showSettings();
     (started.internals as unknown as { settingsState: { selectedIndex: number } }).settingsState.selectedIndex =
-      SETTINGS.findIndex(s => s.key === 'customBaseUrl');
+      SETTINGS.findIndex(s => s.key === 'ollamaKeepAlive');
     started.send('\r'); // edit the field
     return { ...started, config };
   }
 
   it('saves a value that arrives together with its Enter', async () => {
-    const { send, config } = await editCustomBaseUrl();
+    const { send, config } = await editTextField();
     send('http://localhost:8080/v1\r');
-    expect(config.get('customBaseUrl')).toBe('http://localhost:8080/v1');
+    expect(config.get('ollamaKeepAlive')).toBe('http://localhost:8080/v1');
   });
 
   it('takes a bracketed paste whole, and saves it on the Enter after it', async () => {
-    const { send, config } = await editCustomBaseUrl();
+    const { send, config } = await editTextField();
     send('\x1b[200~http://gpu-box:8000/v1\n\x1b[201~');
-    expect(config.get('customBaseUrl')).toBe('');
+    expect(config.get('ollamaKeepAlive')).toBe('');
     send('\r');
-    expect(config.get('customBaseUrl')).toBe('http://gpu-box:8000/v1');
+    expect(config.get('ollamaKeepAlive')).toBe('http://gpu-box:8000/v1');
   });
 });
 

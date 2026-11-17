@@ -7,7 +7,10 @@
  * registry: a template that changed would otherwise move the model with it.
  *
  *   ORDER (L4)      environment first (the first SET, NON-EMPTY name of the provider's variables, only when the triple is approved), then the stored key.
- *   APPROVAL (L5a)  a built-in provider, at the origin of its OWN template, a name of its own variables. A proxy address, a custom endpoint: not approved.
+ *   APPROVAL (L5a)  a built-in provider, at the origin of its OWN template, a name of its own variables. A proxy address, a custom endpoint: not approved,
+ *                   EXCEPT (step 3.6a O5) the one triple the migration approves when it carried OPENAI_BASE_URL: (openai, the origin of the proxy, OPENAI_API_KEY). The corpus
+ *                   migrates a cell under its override label (`migrated`: the label of the cell, or the FIRST label of a `switch` cell: the approval does not follow the
+ *                   address when the file changes later).
  *   BINDING (L7)    an old record is adopted once, for a provider with no slot yet, at the origin the provider sends to when the load happens.
  *                   Its order: keychain account, plaintext map, legacy array, legacy single field (z.ai). A key is read only at the origin it is bound to.
  *   ADDRESS (L1)    a provider with no address (unknown, a name like `constructor`, other capitals) has no origin: no slot, no key, nothing stored.
@@ -58,30 +61,36 @@ export function envOf(label: string, subject: string): Record<string, string> {
   return envFor(label, subject);
 }
 
-/** Whether the triple (id, origin, variable) is approved: a built-in template, at its own origin, one of its variables. */
-export function approved(id: string, origin: string | null, variable: string): boolean {
-  return known(id) && origin !== null && origin === ORIGIN[id] && NAMES[id].includes(variable);
+/** The triples the migration of a cell under this override label approves (step 3.6a O5), as `approvedEnvKeys` holds them; written out. */
+export const MIGRATION_APPROVALS: Readonly<Record<string, readonly { id: string; origin: string; variable: string }[]>> = {
+  oai: [{ id: 'openai', origin: 'http://proxy.example.test', variable: 'OPENAI_API_KEY' }],
+};
+
+/** Whether the triple (id, origin, variable) is approved: a built-in template, at its own origin, one of its variables; or the migration's triple of the label `migrated`. */
+export function approved(id: string, origin: string | null, variable: string, migrated = 'none'): boolean {
+  if (known(id) && origin !== null && origin === ORIGIN[id] && NAMES[id].includes(variable)) return true;
+  return (MIGRATION_APPROVALS[migrated] ?? []).some((t) => t.id === id && t.origin === origin && t.variable === variable);
 }
 
 /**
  * The first variable of the provider (in order of precedence) that is set, not empty and NOT approved at `origin` ('' when there is none, or no origin): the one the
  * sentence "X is set but is not approved for Y" names (step 3.5a N4). Written from the spec, not from keyStore.ts `unapprovedVariable`.
  */
-export function unapprovedName(id: string, origin: string | null, env: Record<string, string>): string {
+export function unapprovedName(id: string, origin: string | null, env: Record<string, string>, migrated = 'none'): string {
   if (!known(id) || origin === null) return '';
   for (const name of NAMES[id]) {
     const value = env[name];
-    if (value !== undefined && value !== '' && !approved(id, origin, name)) return name;
+    if (value !== undefined && value !== '' && !approved(id, origin, name, migrated)) return name;
   }
   return '';
 }
 
 /** The key the ENVIRONMENT gives (id, origin): the first set, non-empty variable of the provider's names, when approved; '' otherwise. */
-export function envKey(id: string, origin: string | null, env: Record<string, string>): string {
+export function envKey(id: string, origin: string | null, env: Record<string, string>, migrated = 'none'): string {
   if (!known(id) || origin === null) return '';
   for (const name of NAMES[id]) {
     const value = env[name];
-    if (value !== undefined && value !== '' && approved(id, origin, name)) return value;
+    if (value !== undefined && value !== '' && approved(id, origin, name, migrated)) return value;
   }
   return '';
 }

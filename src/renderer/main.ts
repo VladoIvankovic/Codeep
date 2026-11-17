@@ -76,7 +76,7 @@ import { watchConfig, type ConfigWatch } from './configWatch';
 import { syncKeysLoginHint } from '../utils/accountSync';
 import { envApprovalNotice } from '../utils/keysCommand';
 import { takeConfigStoreNotice } from '../config/configStore';
-import { reloadProviders } from '../config/providerReload';
+import { migrateProviders, migrationAnnouncedOpenaiBaseUrl, reloadProviders } from '../config/providerReload';
 
 // ─── Global state ─────────────────────────────────────────────────────────────
 
@@ -566,15 +566,21 @@ export async function main(): Promise<void> {
   // The saved provider, model and protocol are put right against the new source only for a launch that SENDS a request with them: the TUI, and `review --ai` / `--fix`. `usage`, `keys`,
   // `account` and `review` without an AI pass read the file and leave the shared configuration alone (review F-2). The notice about the file goes to stderr for a command without a TUI
   // (stdout stays what the command prints: `usage --json`, `review --json`), once; the TUI shows it itself below.
+  // FIRST, for the same launches and only for them (step 3.6a O1): a MISSING providers.json is created from the 24 templates with the addresses Codeep 3 used (OPENAI_BASE_URL,
+  // customBaseUrl, ollamaUrl), before the source is chosen and before `provider` can write the file itself (3.5b2 review C-CV7). Its notice joins the one about the file, on the same channel.
   let providerNotice: string | null = null;
   let providerNoticeShown = false;
   if (launch.kind === 'chat' || launch.kind === 'review' || launch.kind === 'usage' || launch.kind === 'keys' || launch.kind === 'account' || launch.kind === 'provider') {
     const usesSelection = launch.kind === 'chat' || (launch.kind === 'review' && (launch.args.includes('--ai') || launch.args.includes('--fix')));
+    const migration = migrateProviders();
+    const migrationNotice = migration.notice;
     try {
-      providerNotice = (await reloadProviders(undefined, { reconcile: usesSelection })).notice;
+      // a migration that refused OPENAI_BASE_URL has said so with the command: the start does not say it a second time (review I-2)
+      providerNotice = (await reloadProviders(undefined, { reconcile: usesSelection, envNotice: !migrationAnnouncedOpenaiBaseUrl(migration) })).notice;
     } catch {
       // reloadProviders reports a file it cannot read as a state, not as an error; if it throws anyway the program carries on with the built-in set rather than not start
     }
+    if (migrationNotice !== null) providerNotice = providerNotice === null ? migrationNotice : `${migrationNotice}\n${providerNotice}`;
     if (providerNotice !== null && launch.kind !== 'chat') process.stderr.write(`${providerNotice}\n`);
   }
 
@@ -876,8 +882,8 @@ Commands (in chat):
   // user didn't intend. The banner is informed-consent; the files in
   // `.codeep/commands/` hold the full bodies.
   const notices: string[][] = [];
-  // About providers.json (step 3.5b1 O1): unreadable, read only, providers that are not used, errors, or an address that a 3.x setting decides. One notice, not repeated
-  // when the login screen above has shown it already.
+  // About providers.json (step 3.5b1 O1): unreadable, read only, providers that are not used, errors; since step 3.6a also the migration that created it (or could not), and an
+  // OPENAI_BASE_URL that the file does not follow. One notice, not repeated when the login screen above has shown it already.
   if (providerNotice !== null && !providerNoticeShown) {
     const [first, ...more] = providerNotice.split('\n');
     notices.push([`  ⚠  ${first}`, ...more.map((line) => `     ${line}`)]);
@@ -1067,12 +1073,15 @@ Commands (in chat):
     }
   }).catch(() => { /* ignore update check failures */ });
 
-  // Auto-detect Ollama on startup — suggest switching if it's running and the active provider is not of kind ollama
+  // Auto-detect Ollama on startup — suggest switching if it's running and the active provider is not of kind ollama. It asks at the address of the provider `ollama` of the
+  // providers file (step 3.6a O6: not the setting ollamaUrl), and only when the file HAS such a provider: switching to one that does not exist is not offered (3.5a review C-CV6).
   if (shouldOfferOllama(config.get('provider'))) {
     (async () => {
       try {
-        const { fetchOllamaModels } = await import('../config/index.js');
-        const models = await fetchOllamaModels();
+        const { fetchOllamaModels, ollamaOfferAddress } = await import('../config/index.js');
+        const offerAt = ollamaOfferAddress();
+        if (offerAt === null) return;
+        const models = await fetchOllamaModels(offerAt);
         if (models && models.length > 0) {
           const names = models.slice(0, 3).map(m => m.name).join(', ') + (models.length > 3 ? '…' : '');
           app.notify(`Ollama detected (${models.length} model${models.length > 1 ? 's' : ''}: ${names})\nRun /provider to switch to Ollama`);

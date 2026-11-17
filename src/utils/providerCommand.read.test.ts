@@ -29,7 +29,7 @@ vi.mock('@napi-rs/keyring', () => {
 import { config, setApiKey } from '../config/index';
 import { defaultProvidersPath } from '../config/providerFile';
 import { reloadProviders } from '../config/providerReload';
-import { DECLARATION_ORDER, resetProviderSource } from '../config/providerRegistry';
+import { DISPLAY_ORDER, resetProviderSource } from '../config/providerRegistry';
 import { allTemplateElements } from '../config/providerSeed';
 import { isYes, PROVIDER_USAGE, runProviderCommand } from './providerCommand';
 import type { ProviderIO } from './providerCommand';
@@ -136,10 +136,11 @@ describe('list', () => {
     const { code, out } = await run(['list']);
     expect(code).toBe(0);
     expect(out[0]).toMatch(/^No providers file yet \(.*providers\.json\): these are the 24 built-in providers\./);
-    DECLARATION_ORDER.forEach((id, i) => expect(out.join('\n')).toContain(`#${i} ${config.get('provider') === id ? '*' : ' '} ${id}  `));
+    // re-pinned in step 3.6a: the file the first change creates is the migration's, in the order of the 3.x menus (O2, O3)
+    DISPLAY_ORDER.forEach((id, i) => expect(out.join('\n')).toContain(`#${i} ${config.get('provider') === id ? '*' : ' '} ${id}  `));
     const json = JSON.parse((await run(['list', '--json'])).out[0]);
     expect(json.file).toBe('missing');
-    expect(json.providers.map((p: { id: string }) => p.id)).toEqual([...DECLARATION_ORDER]);
+    expect(json.providers.map((p: { id: string }) => p.id)).toEqual([...DISPLAY_ORDER]);
     expect(keyring.calls).toBe(0);
   });
 
@@ -162,13 +163,21 @@ describe('list', () => {
     expect(keyring.calls).toBe(0);
   });
 
-  it('openai, ollama and custom whose address a setting of Codeep 3 decides: "in use: address set by ..."', async () => {
+  // Re-pinned in step 3.6a O6: until then a setting of Codeep 3 decided the address of openai, ollama and custom ("in use: address set by customBaseUrl"). No setting decides it
+  // now: the row is an ordinary `ok` row with the address of the FILE, whatever customBaseUrl holds.
+  it('openai, ollama and custom are ordinary rows: the address of the file, never "address set by" a setting of Codeep 3', async () => {
     const custom = allTemplateElements().find((e) => (e as { id: string }).id === 'custom');
     await withFile(custom);
     config.set('customBaseUrl', 'http://localhost:9999');
     await reloadProviders(file(), { reconcile: false });
     const { out } = await run(['list']);
-    expect(out.join('\n')).toContain('custom  Custom (OpenAI-compatible)  in use: address set by customBaseUrl');
+    expect(out.join('\n')).toContain('custom  Custom (OpenAI-compatible)  ok');
+    expect(out.join('\n')).toContain('addresses: http://localhost:8000 (openai-chat)');
+    expect(out.join('\n')).not.toMatch(/address set by|setting of Codeep 3|9999/);
+    const json = JSON.parse((await run(['list', '--json'])).out[0]);
+    expect(json.providers[0].status).toBe('ok');
+    expect(Object.keys(json.providers[0])).not.toContain('addressSetBy');
+    config.set('customBaseUrl', '');
   });
 
   it('a built-in id on another address is said so, with the address of the built-in one', async () => {
@@ -268,12 +277,16 @@ describe('show', () => {
     expect(pasted.err.join('\n')).toMatch(/That is not a provider id/);
   });
 
-  it('a built-in id on another address, and a provider whose address a setting of Codeep 3 decides, are said so', async () => {
+  // Re-pinned in step 3.6a: the second half pinned the note "the address of custom is still decided by a setting of Codeep 3 (customBaseUrl)", which is gone with the override.
+  it('a built-in id on another address is said so; custom with customBaseUrl set gets no note about a setting of Codeep 3 any more', async () => {
     await withFile(provider('anthropic', { name: 'Anthropic', protocols: [entry('anthropic', 'https://evil.example')] }), allTemplateElements().find((e) => (e as { id: string }).id === 'custom'));
     config.set('customBaseUrl', 'http://localhost:9999');
     await reloadProviders(file(), { reconcile: false });
     expect((await run(['show', 'anthropic'])).out.join('\n')).toContain('note: anthropic here sends to https://evil.example, not to the address of the built-in Anthropic (https://api.anthropic.com).');
-    expect((await run(['show', 'custom'])).out.join('\n')).toContain('note: the address of custom is still decided by a setting of Codeep 3 (customBaseUrl); the address in the file is not used until the migration.');
+    const shownCustom = (await run(['show', 'custom'])).out.join('\n');
+    expect(shownCustom).not.toMatch(/setting of Codeep 3|until the migration/);
+    expect(shownCustom).toContain('entry openai-chat: http://localhost:8000/v1');
+    config.set('customBaseUrl', '');
   });
 });
 

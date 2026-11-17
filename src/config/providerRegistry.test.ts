@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  BUILT_IN_SOURCE, contextWindowFor, DECLARATION_ORDER, declaredProviders, defaultStoredProtocol, DISPLAY_ORDER, isFlatFee, listProviders,
+  BUILT_IN_SOURCE, contextWindowFor, DECLARATION_ORDER, DEFAULT_PROVIDER_ID, declaredProviders, defaultStoredProtocol, DISPLAY_ORDER, firstUsableProviderId, isFlatFee, listProviders,
   MAX_CACHED_PROVIDERS, MAX_RESOLUTIONS_PER_PROVIDER, offeredStoredProtocols, outputLimitFor, protocolIdOf, providerFor, providerIds,
   providerInfo, providerKind, registryStats, replacementFor, resetProviderSource, resolveFor, setProviderSource, storedProtocolId,
 } from './providerRegistry';
@@ -708,5 +708,31 @@ describe('providerKind (step 3.3f K1, K12): the kind of a provider from the regi
     setProviderSource({ get: (id) => { if (id === 'boom') throw new Error('x'); return id === 'alias' ? ({ ...BUILT_IN_SOURCE.get('ollama')!, id: 'ollama' } as never) : null; } });
     expect(providerKind('boom')).toBe('generic');
     expect(providerKind('alias')).toBe('generic');
+  });
+});
+
+describe('firstUsableProviderId prefers the default provider (step 3.6a O3)', () => {
+  afterEach(() => resetProviderSource());
+  const textOf = (id: string, protocols: unknown[]): string => JSON.stringify({ schemaVersion: 1, providers: [{ id, name: id, protocols }] });
+  const usable = [{ protocol: 'openai-chat', baseUrl: 'https://u.example/v1' }];
+  const responsesOnly = [{ protocol: 'openai-responses', baseUrl: 'https://r.example/v1' }];
+  const sourceOf = (order: Array<[string, unknown[]]>): ProviderSource => {
+    const configs = new Map(order.map(([id, protocols]) => [id, parse(textOf(id, protocols), { client: 'cli' }).providers[0].config as ProviderConfig]));
+    return { ids: () => order.map(([id]) => id), get: (id) => configs.get(id) ?? null };
+  };
+
+  it('is z.ai when the source has it and it is usable, wherever it stands (a migrated file starts with anthropic)', () => {
+    expect(DEFAULT_PROVIDER_ID).toBe('z.ai');
+    setProviderSource(sourceOf([['anthropic', usable], ['openai', usable], ['z.ai', usable]]));
+    expect(firstUsableProviderId()).toBe('z.ai');
+  });
+
+  it('else the first usable one in the order of the source: z.ai absent, or z.ai there but unusable (Responses only)', () => {
+    setProviderSource(sourceOf([['acme', responsesOnly], ['beta', usable], ['gamma', usable]]));
+    expect(firstUsableProviderId()).toBe('beta');
+    setProviderSource(sourceOf([['acme', usable], ['z.ai', responsesOnly], ['beta', usable]]));
+    expect(firstUsableProviderId()).toBe('acme');
+    setProviderSource(sourceOf([['z.ai', responsesOnly]]));
+    expect(firstUsableProviderId()).toBeUndefined();
   });
 });

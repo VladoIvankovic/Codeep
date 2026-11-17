@@ -4,7 +4,7 @@
  * exactly one entry.
  */
 import { describe, expect, it } from 'vitest';
-import { ALLOWANCES, cannotCallToolsOnChat, classify, oldThrew, sameAsUnknownProvider, unknownProviderKey, PROTOTYPE_NAMES } from './wireAllowlist';
+import { ALLOWANCES, acceptsForcedResponsesProxy, acceptsRefusedBase, cannotCallToolsOnChat, classify, oldThrew, sameAsUnknownProvider, unknownProviderKey, PROTOTYPE_NAMES } from './wireAllowlist';
 import type { Cells, CellDifference, Kind, WSpec } from './wire';
 import { keyOf } from './wire';
 
@@ -19,8 +19,8 @@ const allowance = (id: string) => ALLOWANCES.filter((a) => a.id === id);
 const classifyWith = (id: string, d: CellDifference, map: ReadonlyMap<string, Cells>) => classify(d, map, allowance(id));
 
 describe('the list', () => {
-  it('has the four entries of step 3.3d, the one of 3.3e and the one of 3.5b1, once each', () => {
-    expect(ALLOWANCES.map((a) => a.id)).toEqual(['15-prototype-wire', '15-prototype-run', '12-validate-ollama-no-auth', '15-prototype-stored-protocol', '5-tools-on-chat', '35b1-fallback-protocol']);
+  it('has the four entries of step 3.3d, the one of 3.3e, the one of 3.5b1 and the two of 3.6a, once each', () => {
+    expect(ALLOWANCES.map((a) => a.id)).toEqual(['15-prototype-wire', '15-prototype-run', '12-validate-ollama-no-auth', '15-prototype-stored-protocol', '5-tools-on-chat', '35b1-fallback-protocol', '36a-refused-base', '36a-forced-responses-proxy']);
   });
   it('every entry names its reason and at least one provider it must hit', () => {
     for (const a of ALLOWANCES) {
@@ -331,5 +331,46 @@ describe('35b1-fallback-protocol: the fallback of getCurrentProvider also writes
   });
   it('is limited to /protocol: a set, fn or persona case with the same shape is not excused', () => {
     for (const kind of ['set', 'fn', 'persona', 'delegate', 'validate'] as Kind[]) expect(run(s('no-such-provider', 'undefined', 'unknown', kind)), kind).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------- step 3.6a: the two entries of the migration, with their negative controls
+
+describe('36a-refused-base and 36a-forced-responses-proxy (step 3.6a): the answer of the same case without the thing named, and nothing else', () => {
+  const RESP: Cells = { wire: 'responses', run: { useNative: true, notice: '<absent>' } };
+  const CHAT: Cells = { wire: 'chat', run: { useNative: false, notice: 'gpt-6-astra cannot call tools over Chat Completions ...' } };
+  const caps = spec('agentwire', 'openai', 'gpt-6-astra', 'openai|auto|unset|official-caps', 'catalogue');
+  const capsBaseline = spec('agentwire', 'openai', 'gpt-6-astra', 'openai|auto|unset|unset', 'catalogue');
+  const forcedProxy = spec('agentwire', 'openai', 'gpt-6-astra', 'openai|responses|unset|foreign', 'catalogue');
+  const forcedBaseline = spec('agentwire', 'openai', 'gpt-6-astra', 'openai|auto|unset|foreign', 'catalogue');
+
+  it('a real example of each (before -> after): official-caps chat -> responses as with no variable; forced through foreign responses -> chat as unforced', () => {
+    const map = live([[caps, RESP], [capsBaseline, RESP], [forcedProxy, CHAT], [forcedBaseline, CHAT]]);
+    expect(classify(diff(caps, 'wire', 'chat', 'responses', CHAT, RESP), map)).toBe('36a-refused-base');
+    expect(classify(diff(forcedProxy, 'wire', 'responses', 'chat', RESP, CHAT), map)).toBe('36a-forced-responses-proxy');
+    const thinking = spec('thinking', 'openai', 'gpt-6-sol', 'high|openai|responses|unset|foreign', 'catalogue');
+    const thinkingBaseline = spec('thinking', 'openai', 'gpt-6-sol', 'high|openai|auto|unset|foreign', 'catalogue');
+    const text: Cells = { calls: [['notify', 'Thinking effort: high']] };
+    expect(acceptsForcedResponsesProxy(diff(thinking, 'calls[0][1]', 'x', 'Thinking effort: high', {}, text), live([[thinkingBaseline, text]]))).toBe(true);
+  });
+
+  it('refuses an answer that is not the baseline\'s (one cell differs), a missing baseline, another provider, another base, an unforced case', () => {
+    const other: Cells = { ...RESP, run: { useNative: false, notice: '<absent>' } };
+    expect(acceptsRefusedBase(diff(caps, 'wire', 'chat', 'responses', CHAT, RESP), live([[capsBaseline, other]]))).toBe(false);
+    expect(acceptsRefusedBase(diff(caps, 'wire', 'chat', 'responses', CHAT, RESP), live([]))).toBe(false);
+    const zai = spec('agentwire', 'z.ai', 'glm-5.3', 'openai|auto|unset|official-caps', 'catalogue');
+    expect(acceptsRefusedBase(diff(zai, 'wire', 'chat', 'responses', CHAT, RESP), live([[spec('agentwire', 'z.ai', 'glm-5.3', 'openai|auto|unset|unset', 'catalogue'), RESP]]))).toBe(false);
+    const foreignCaps = spec('agentwire', 'openai', 'gpt-6-astra', 'openai|auto|unset|foreign', 'catalogue');
+    expect(acceptsRefusedBase(diff(foreignCaps, 'wire', 'chat', 'responses', CHAT, RESP), live([[capsBaseline, RESP]]))).toBe(false);
+    expect(acceptsForcedResponsesProxy(diff(forcedProxy, 'wire', 'responses', 'chat', RESP, CHAT), live([[forcedBaseline, other]]))).toBe(false);
+    expect(acceptsForcedResponsesProxy(diff(forcedProxy, 'wire', 'responses', 'chat', RESP, CHAT), live([]))).toBe(false);
+    // an UNFORCED case whose answer is its own (the baseline itself): nothing names a force there
+    expect(acceptsForcedResponsesProxy(diff(forcedBaseline, 'wire', 'responses', 'chat', RESP, CHAT), live([[forcedBaseline, CHAT]]))).toBe(false);
+    const notForced = spec('agentwire', 'openai', 'gpt-6-astra', 'openai|chat|unset|foreign', 'catalogue');
+    expect(acceptsForcedResponsesProxy(diff(notForced, 'wire', 'responses', 'chat', RESP, CHAT), live([[notForced, CHAT], [forcedBaseline, CHAT]]))).toBe(false);
+    const official = spec('agentwire', 'openai', 'gpt-6-astra', 'openai|responses|unset|official', 'catalogue');
+    expect(acceptsForcedResponsesProxy(diff(official, 'wire', 'responses', 'chat', RESP, CHAT), live([[spec('agentwire', 'openai', 'gpt-6-astra', 'openai|auto|unset|official', 'catalogue'), CHAT]]))).toBe(false);
+    const anthropic = spec('agentwire', 'anthropic', 'claude-opus-5-5', 'openai|responses|unset|foreign', 'catalogue');
+    expect(acceptsForcedResponsesProxy(diff(anthropic, 'wire', 'responses', 'chat', RESP, CHAT), live([[spec('agentwire', 'anthropic', 'claude-opus-5-5', 'openai|auto|unset|foreign', 'catalogue'), CHAT]]))).toBe(false);
   });
 });

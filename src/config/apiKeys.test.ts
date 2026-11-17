@@ -47,6 +47,9 @@ import {
   keySyncForcedOffByEnv,
 } from './index';
 import { PROVIDERS } from './providers';
+import { sourceOfElements } from './providerFile';
+import { migratedElements } from './providerMigration';
+import { resetProviderSource, setProviderSource } from './providerRegistry';
 import { KeyNotStoredError } from './configStore';
 import { NON_PROVIDER_CREDENTIALS } from './keyStore';
 import { hasTelegramToken, TELEGRAM_CREDENTIAL_ID } from '../utils/telegramCredentials';
@@ -70,6 +73,8 @@ describe('config API key storage — secure, no plaintext, bound to (provider, o
     delete process.env.ZAI_API_KEY;
     delete process.env.ZHIPUAI_API_KEY;
     delete process.env.OPENAI_BASE_URL;
+    config.delete('migratedAddresses');
+    resetProviderSource();
     mockKeyring._store.clear();
     mockKeyring.AsyncEntry = _defaultEntry;
     // the in-memory cache lives as long as the module: a logout of every provider this file uses empties it (the stores are emptied just below)
@@ -274,23 +279,33 @@ describe('config API key storage — secure, no plaintext, bound to (provider, o
     await loadAllApiKeys();
     expect(getApiKey('openai', 'https://api.openai.com')).toBe('sk-old-openai');
 
-    // the user now points OPENAI_BASE_URL at a proxy and the process starts again: the old record is still there, the provider has a slot
-    process.env.OPENAI_BASE_URL = 'http://proxy.example.test/v1';
+    // the address of openai is now a proxy (step 3.6a: in the providers file; the variable is not followed any more) and the process starts again: the old record is still
+    // there, the provider has a slot
+    setProviderSource(sourceOfElements(migratedElements({ openaiBaseUrl: 'http://proxy.example.test/v1' }).elements));
     await loadAllApiKeys();
     expect(getApiKey('openai', keyOriginOf('openai'))).toBe('');
     expect(keyOriginOf('openai')).toBe('http://proxy.example.test');
     expect(await loadApiKey('openai', keyOriginOf('openai'))).toBe('');
     expect(mockKeyring._store.has(acct('openai', 'http://proxy.example.test'))).toBe(false);
+    resetProviderSource();
   });
 
-  it('adopts at the origin the provider sends to TODAY (OPENAI_BASE_URL counts): a key is never bound to an origin it was not used with', async () => {
-    process.env.OPENAI_BASE_URL = 'http://proxy.example.test/v1';
+  // Re-pinned in step 3.6a O4: the address of the adoption is the one the MIGRATION recorded (the OPENAI_BASE_URL 3.x used, written into the file once), not the variable of the
+  // adopting process: here the variable is NOT set when the key is adopted, and the key still goes to the proxy, where the file sends the requests.
+  it('adopts at the address the migration recorded (OPENAI_BASE_URL of the migrating process): a key is never bound to an origin it was not used with', async () => {
+    const { elements, applied } = migratedElements({ openaiBaseUrl: 'http://proxy.example.test/v1' });
+    setProviderSource(sourceOfElements(elements));
+    config.set('migratedAddresses', { ...applied, at: '2026-11-12T00:00:00.000Z' });
+    delete process.env.OPENAI_BASE_URL;
     mockKeyring._store.set('codeep::api-key-openai', 'sk-old-openai');
     config.set('configuredProviderIds', ['openai']);
     await loadAllApiKeys();
     expect(getApiKey('openai', 'http://proxy.example.test')).toBe('sk-old-openai');
     expect(getApiKey('openai', 'https://api.openai.com')).toBe('');
     expect(mockKeyring._store.has(acct('openai', 'http://proxy.example.test'))).toBe(true);
+    expect(keyOriginOf('openai')).toBe('http://proxy.example.test');
+    resetProviderSource();
+    config.delete('migratedAddresses');
   });
 
   it('a LOST INDEX does not make the next start adopt the same old key again at another address: the marker in the keychain remembers (review C-1)', async () => {

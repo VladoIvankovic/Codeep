@@ -80,11 +80,15 @@ afterEach(() => {
 });
 
 describe('codeep usage', () => {
-  it('prints the JSON document of the ledger and exits 0, touching nothing else', async () => {
+  // Re-pinned in step 3.6a: `usage` is a launch that asks the registry, so its FIRST run in a configuration without providers.json migrates (decision O1; in CI with a fresh HOME
+  // that is every run) and says so once on stderr. stdout stays the JSON document alone; the next launches of this file find the file and say nothing.
+  it('prints the JSON document of the ledger and exits 0, touching nothing but the providers file the migration creates (one line on stderr)', async () => {
     recordPromptInLedger('session-a', 'tui');
     recordUsageInLedger({ promptTokens: 1000, completionTokens: 50, totalTokens: 1050, cacheReadTokens: 600 }, 'glm-5.3', 'z.ai');
     expect(await codeep('usage', '--json')).toBe(0);
-    expect(stderr).toEqual([]);
+    expect(stderr).toHaveLength(1);
+    expect(stderr[0]).toMatch(/^Codeep 4 created \S*providers\.json with the 24 built-in providers[.;]/);
+    stderr.length = 0;
     expect(stdout).toHaveLength(1);
     const report = JSON.parse(stdout[0]);
     expect(Object.keys(report)).toEqual(['schemaVersion', 'generatedAt', 'today', 'days', 'week', 'total', 'models', 'lastProvider', 'lastProviderName']);

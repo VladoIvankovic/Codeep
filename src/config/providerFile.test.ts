@@ -259,15 +259,12 @@ describe('the notice (O1): one text about the file, or nothing', () => {
     expect((providerFileNotice(stateOf(fileWith(minimal('ok'), 5))) ?? '')).toContain('1 provider in');
   });
 
-  it('a provider whose address a 3.x setting decides is named', () => {
+  // Re-pinned in step 3.6a O6: until then a provider of the file whose address a 3.x setting (OPENAI_BASE_URL, ollamaUrl, customBaseUrl) decided was named here. No setting decides an
+  // address any more (the migration wrote them into the file), so the notice never says it; a different OPENAI_BASE_URL is config/providerReload.ts `openaiBaseUrlNotice`.
+  it('a file with openai, ollama and custom gets no sentence about a 3.x setting (nothing overrides the file any more)', () => {
     const state = stateOf(fileWith(minimal('openai'), minimal('ollama'), minimal('custom'), minimal('other')));
-    const text = providerFileNotice(state, ['openai', 'custom']) ?? '';
-    expect(text).toContain('"openai", "custom"');
-    expect(text).not.toContain('"ollama"');
-    expect(text).toMatch(/OPENAI_BASE_URL, ollamaUrl or customBaseUrl/);
-    expect(providerFileNotice(state, [])).toBeNull();
-    // never for the built-in set (nothing is in a file there)
-    expect(providerFileNotice(selectProviderSource(join(tempDir(), 'providers.json')).state, ['openai'])).toBeNull();
+    expect(providerFileNotice(state)).toBeNull();
+    expect(providerFileNotice(selectProviderSource(join(tempDir(), 'providers.json')).state)).toBeNull();
   });
 
   it('a malformed id (control characters) is reported by its position, never by its text (one line each)', () => {
@@ -284,12 +281,12 @@ describe('the notice (O1): one text about the file, or nothing', () => {
     const unreadable = selectProviderSource(odd, () => ({ status: 'unreadable', path: odd, diagnostics: [{ level: 'error', path: '', message: 'the file cannot be read', code: 'invalid-json' }] })).state;
     const real = join(tempDir(), 'providers.json');
     writeFileSync(real, JSON.stringify({ schemaVersion: 7, providers: [minimal('ok'), { id: 'bad', name: 'B', protocols: [] }] }));
-    const loaded = { ...stateOf(real), path: odd }; // read only + one disabled provider + (below) one overridden address: every line of the notice names the path
-    for (const [state, overridden, lineCount] of [[unreadable, [], 2], [loaded, ['ok'], 3]] as const) {
-      const text = providerFileNotice(state, overridden) ?? '';
+    const loaded = { ...stateOf(real), path: odd }; // read only + one disabled provider: every line of the notice names the path (the third line of 3.5b1, an overridden address, is gone: 3.6a)
+    for (const [state, lineCount] of [[unreadable, 2], [loaded, 2]] as const) {
+      const text = providerFileNotice(state) ?? '';
       expect(text).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/);
       expect(text.split('\n')).toHaveLength(lineCount);
-      expect(text.split('\n').filter((line) => line.includes(shownPath))).toHaveLength(state === unreadable ? 1 : 3);
+      expect(text.split('\n').filter((line) => line.includes(shownPath))).toHaveLength(state === unreadable ? 1 : 2);
     }
   });
 });

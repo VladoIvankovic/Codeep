@@ -29,10 +29,11 @@ import { planTasks } from '../../utils/taskPlanner';
 import { handleCommand, type AppCommandContext } from '../../renderer/commands';
 import { config } from '../../config/index';
 import { PROVIDERS } from '../../config/providers';
-import { BUILT_IN_SOURCE, providerFor, setProviderSource } from '../../config/providerRegistry';
+import { BUILT_IN_SOURCE, currentProviderSource, providerFor, setProviderSource } from '../../config/providerRegistry';
 import { familyPatterns, isHiddenEntry, parse, resolveModel } from '../index';
 import type { ProviderConfig } from '../index';
 import { fakeFetch, resetState, state, type FakeResponse, type RecordedRequest } from './corpusMocks';
+import { leaveCell, migrateCell } from './migratedRoute';
 
 export type PathId =
   | 'chat-openai'
@@ -106,6 +107,7 @@ export function setupHarness(): () => void {
   delete process.env.OPENAI_BASE_URL;
   delete process.env.CODEEP_OPENAI_WIRE_API;
   return () => {
+    leaveCell();
     getSpy.mockRestore();
     setSpy.mockRestore();
     timerSpy.mockRestore();
@@ -192,8 +194,11 @@ function declareGrokXaiResponses(): () => void {
     displayOrder: () => BUILT_IN_SOURCE.displayOrder!(),
     get: (id) => (id === 'grok' ? grok : BUILT_IN_SOURCE.get(id)),
   });
+  // step 3.6a: put back exactly the source that was there (the built-in set, a migrated one of migratedRoute.ts, a test's own), not a new wrapper of the built-in set, so that the
+  // next case still sees the built-in set as the built-in set
+  const previous = currentProviderSource();
   install(patched);
-  return () => install(before);
+  return () => setProviderSource(previous);
 }
 
 export async function runCase(spec: CaseSpec): Promise<Shape> {
@@ -220,6 +225,7 @@ export async function runCase(spec: CaseSpec): Promise<Shape> {
   if (variant === 'wire:chat') overrides.openaiWireApi = 'chat';
   if (variant === 'wire:responses') overrides.openaiWireApi = 'responses';
   if (variant === 'proxy') process.env.OPENAI_BASE_URL = 'https://proxy.example.test/v1';
+  migrateCell(); // step 3.6a O11: a cell with a 3.x address override runs as a migrated user runs (migratedRoute.ts) (before a variant installs a source of its own)
   if (variant === 'xai' && grok) { grok.responses = { dialect: 'xai' }; undoRegistry = declareGrokXaiResponses(); }
   if (variant === 'native') overrides.ollamaNativeApi = true;
   if (variant === 'xai-forced') {

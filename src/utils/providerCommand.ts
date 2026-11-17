@@ -27,14 +27,15 @@
  * `add --template` under a new id approves the template's variables for the template's address, SCHEMA 16.3); move a key without `--move-key` or a "y" to that very question
  * (`--yes` alone never does); write a provider the loader or `unsafeIdentifier` would disable, or (import) one with an entry it does not know; take a key (there is no --key:
  * keys go in with /login). Key material that is ALREADY in the file is said before a write (it stays, and the backup copies it).
- * Until step 3.6 the ids `openai`, `ollama` and `custom` are refused by add, import and set-url: their address is still decided by a setting of Codeep 3.
+ * The ids `openai`, `ollama` and `custom` are ordinary providers since step 3.6a: their address is in the file (the migration put the 3.x setting there once), so add, import and
+ * set-url treat them like any other id (the rules of trust above still hold: an import approves nothing, a key moves only on a yes to that question).
  * There is no lock between two programs that write the file at the same moment (Node has none); the window is the one call before the rename (storeFs.ts "THE LIMIT").
  * A running Codeep keeps its providers until it is restarted (step 3.5c reloads them).
  */
 import { createInterface } from 'readline';
 import type { Interface } from 'readline';
 import {
-  adoptionOriginFor, approveEnvKey, config, getConfiguredProviders, isEnvApproved, keyOriginOf, loadAllApiKeys, moveApiKeySlot, storedKeyOrigins,
+  adoptionOriginFor, approveEnvKey, config, getConfiguredProviders, isEnvApproved, keyOriginOf, loadAllApiKeys, moveApiKeySlot, storedKeyOrigins, withheldEnvReason,
 } from '../config/index.js';
 import { configStoreKind } from '../config/configStore.js';
 import { IDENTITY_MODEL_MAX, identityModelFor, oneLine } from '../config/identityName.js';
@@ -43,8 +44,10 @@ import type { ApprovedTriple } from '../config/keyApproval.js';
 import { originOf } from '../config/keyOrigin.js';
 import { defaultProvidersPath, selectionSwitchNotice, unsafeIdentifier } from '../config/providerFile.js';
 import { BUILT_IN_SOURCE, DECLARATION_ORDER, UNUSABLE_RESPONSES_ONLY } from '../config/providerRegistry.js';
-import { overriddenFileProviders, reloadProviders } from '../config/providerReload.js';
-import { allTemplateElements, templateElement } from '../config/providerSeed.js';
+import { migrationDeps, migrationInputs, reloadProviders } from '../config/providerReload.js';
+import { templateElement } from '../config/providerSeed.js';
+import { afterMigrationCreated, appliedParts, migratedElements } from '../config/providerMigration.js';
+import type { MigratedElements } from '../config/providerMigration.js';
 import {
   applyOperation, effectiveAuth, implementedProtocols, indexOfProvider, isLoopbackHost, loadProvidersFile, loadProvidersFileWithDigest, MAX_FILE_BYTES, normalizeBaseUrl,
   parse, rawProtocolIndex, safeText, sameOrigin, serialize, updateProvidersFile,
@@ -167,8 +170,9 @@ export const PROVIDER_USAGE = [
   '  codeep provider remove <id> [--position N] [--yes]',
   '  codeep provider set-url <id> [--protocol <name>] <address> [--move-key] [--yes]',
   '',
-  'The providers are in providers.json (~/.codeep/providers.json, or $CODEEP_CONFIG_DIR/providers.json). While it does not exist Codeep uses',
-  'its 24 built-in providers, and the first change creates the file with them. A change is shown first and asked about (y/N); --yes answers',
+  'The providers are in providers.json (~/.codeep/providers.json, or $CODEEP_CONFIG_DIR/providers.json). Codeep creates it at its first start',
+  'from its 24 built-in providers, with the addresses your Codeep 3 settings gave openai, custom and ollama (OPENAI_BASE_URL, customBaseUrl,',
+  'ollamaUrl); from then on every address is the one in the file. A change is shown first and asked about (y/N); --yes answers',
   'yes for a script, but never moves a stored key (that takes --move-key) and never approves an environment variable you did not type',
   '(a built-in template added under a new id brings its own variables, approved for the template\'s own address, as the template itself is).',
   'Without --yes and without a terminal to ask on, nothing is written. `import -` reads the file from stdin and needs --yes.',
@@ -185,11 +189,6 @@ const BAD_ID = 'That is not a provider id (lower-case letters, digits, ".", "_" 
 // gemini is a protocol of the schema that this client does not implement: a provider added with it would come out disabled, which the library refuses (review C-CV1)
 const PROTOCOLS_ADD = ['openai-chat', 'anthropic'] as const;
 const KINDS = ['generic', 'openrouter', 'ollama', 'google'] as const;
-/** The ids whose address a setting of Codeep 3 still decides (config/index.ts resolveBaseUrl), and that setting: until step 3.6 moves them into the file. */
-const CODEEP3_ADDRESS_SETTINGS: ReadonlyArray<readonly [string, string]> = [['openai', 'OPENAI_BASE_URL'], ['ollama', 'ollamaUrl'], ['custom', 'customBaseUrl']];
-const codeep3Setting = (providerId: string): string | null => CODEEP3_ADDRESS_SETTINGS.find(([known]) => known === providerId)?.[1] ?? null;
-const codeep3Refusal = (providerId: string): string =>
-  `${providerId}: the address of this provider is still decided by a setting of Codeep 3 (${codeep3Setting(providerId)}); it is moved into the file by the migration of a later version. Nothing was written.`;
 /** Display text from a file or a flag: on one line, control / bidi / invisible characters out, cut. */
 const shown = (text: unknown, max = 80): string => safeText(oneLine(String(text ?? ''), max), max);
 const shownPath = (path: string): string => safeText(path, 300);
@@ -236,27 +235,38 @@ interface FileView {
   readonly sha256: string | null;
   readonly root: JsonRoot;
   readonly result: ParseResult;
+  /**
+   * `missing` only: what the migration of this setup would write (step 3.6a O2: the ONE function that makes a new file, `migratedElements`, with the same inputs as the migration of
+   * main.ts). The command creates the file from these elements, and after it did, records and approves exactly as the migration does (`afterMigrationCreated`). null otherwise.
+   */
+  readonly migration: MigratedElements | null;
 }
 
-const seedRoot = (): JsonRoot => ({ schemaVersion: 1, providers: allTemplateElements() });
-
-/** Reads providers.json ONCE: what the command shows and what it passes as `expect` come from these bytes (step 3.5b2 O4c). */
-function readView(path: string): FileView {
+/**
+ * Reads providers.json ONCE: what the command shows and what it passes as `expect` come from these bytes (step 3.5b2 O4c). A missing file (main.ts migrates first, so: one the
+ * migration could not write, or a command run without main) is shown as the file the migration would create.
+ */
+function readView(path: string, env: ProviderIO['env']): FileView {
   const load = loadProvidersFileWithDigest(path, { client: 'cli' });
   if (load.status === 'missing') {
-    const root = seedRoot();
-    return { path, kind: 'missing', readOnly: false, reason: null, sha256: null, root, result: parse(serialize(root), { client: 'cli' }) };
+    const migration = migratedElements(migrationInputs(env));
+    const root: JsonRoot = { schemaVersion: 1, providers: JSON.parse(JSON.stringify(migration.elements)) as unknown[] };
+    return { path, kind: 'missing', readOnly: false, reason: null, sha256: null, root, result: parse(serialize(root), { client: 'cli' }), migration };
   }
   const empty: JsonRoot = { schemaVersion: 1, providers: [] };
   if (load.status === 'unreadable') {
-    return { path, kind: 'unreadable', readOnly: false, reason: safeText(load.diagnostics[0]?.message ?? 'it cannot be read', 200), sha256: null, root: empty, result: parse(serialize(empty)) };
+    return { path, kind: 'unreadable', readOnly: false, reason: safeText(load.diagnostics[0]?.message ?? 'it cannot be read', 200), sha256: null, root: empty, result: parse(serialize(empty)), migration: null };
   }
   if (!load.result.fileValid) {
     const why = load.result.diagnostics.find((d) => d.level === 'error')?.message ?? 'it is not a providers document';
-    return { path, kind: 'unreadable', readOnly: false, reason: safeText(why, 200), sha256: load.sha256, root: empty, result: parse(serialize(empty)) };
+    return { path, kind: 'unreadable', readOnly: false, reason: safeText(why, 200), sha256: load.sha256, root: empty, result: parse(serialize(empty)), migration: null };
   }
-  return { path, kind: 'file', readOnly: load.result.readOnly, reason: null, sha256: load.sha256, root: load.result.root as JsonRoot, result: load.result };
+  return { path, kind: 'file', readOnly: load.result.readOnly, reason: null, sha256: load.sha256, root: load.result.root as JsonRoot, result: load.result, migration: null };
 }
+
+/** The elements a write creates the file from when there is none (the migration's), as a fresh copy; undefined when the file exists. */
+const seedOf = (view: FileView): unknown[] | undefined => (view.kind === 'missing' && view.migration !== null ? (JSON.parse(JSON.stringify(view.migration.elements)) as unknown[]) : undefined);
+const seedCount = (view: FileView): number => view.migration?.elements.length ?? 0;
 
 /** What the writer must see to write over exactly this view. */
 const expectOf = (view: FileView): ExpectedFile => (view.kind === 'missing' ? { missing: true } : { sha256: view.sha256 as string });
@@ -265,6 +275,11 @@ const expectOf = (view: FileView): ExpectedFile => (view.kind === 'missing' ? { 
 function unwritable(view: FileView): string | null {
   if (view.kind === 'unreadable') return `Nothing was written: Codeep cannot read ${shownPath(view.path)} (${view.reason}) and does not change a file it cannot read.`;
   if (view.readOnly) return `Nothing was written: ${shownPath(view.path)} was written by a newer version of Codeep; this version only reads it.`;
+  // the file would be created from the migration's elements, but a throw-away configuration holds the DEFAULTS, not the user's customBaseUrl and ollamaUrl: a file created now would
+  // freeze the wrong addresses for good (review C-CV2 of 3.6a, for this command too: verification VC-1)
+  if (view.kind === 'missing' && configStoreKind(config) === 'ephemeral') {
+    return `Nothing was written: ${shownPath(view.path)} does not exist yet, and this session cannot read your settings (the settings folder cannot be written), so it would be created with the wrong addresses. Run the command again when Codeep can save settings.`;
+  }
   return null;
 }
 
@@ -281,6 +296,8 @@ interface Variable {
   readonly set: boolean;
   /** For the origin the provider sends to now; null when that is not known (the provider is not in use). */
   readonly approved: boolean | null;
+  /** Why this shell does not read it for that origin although it is set (config/index.ts `withheldEnvReason`), or null. Not part of the JSON. */
+  readonly withheld: string | null;
 }
 
 interface Row {
@@ -288,10 +305,9 @@ interface Row {
   readonly id: string | null;
   readonly name: string;
   readonly active: boolean;
-  readonly status: 'ok' | 'disabled' | 'unusable' | 'duplicate' | 'address-set-by-codeep3';
+  readonly status: 'ok' | 'disabled' | 'unusable' | 'duplicate';
   readonly reason: string | null;
   readonly duplicateOf: number | null;
-  readonly addressSetBy: string | null;
   readonly addresses: readonly Address[];
   readonly storedKeyOrigins: readonly string[];
   /** A key of Codeep 3 that the first start binds (not adopted yet): the address it will be bound to, '' when it has none. null when there is none. */
@@ -341,7 +357,7 @@ function elsewhere(providerId: string | null, addresses: readonly Address[]): Ro
 function variablesOf(io: ProviderIO, providerId: string, config: ProviderConfig, origin: string | null): Variable[] {
   return config.envKey.map((name) => {
     const set = isSet(io.env, name);
-    return { name: safeText(name, 64), set, approved: origin === null ? null : isEnvApproved(providerId, origin, name) };
+    return { name: safeText(name, 64), set, approved: origin === null ? null : isEnvApproved(providerId, origin, name), withheld: set && origin !== null ? withheldEnvReason(name, origin, io.env) : null };
   });
 }
 
@@ -349,7 +365,6 @@ function variablesOf(io: ProviderIO, providerId: string, config: ProviderConfig,
 function rowsOf(io: ProviderIO, view: FileView): Row[] {
   const providers = view.result.providers;
   const active = config.get('provider');
-  const overridden = new Set(overriddenFileProviders());
   const configured = new Set(getConfiguredProviders().map((p) => p.id));
   const firstIndex = new Map<string, number>();
   for (const p of providers) if (p.id !== null && !firstIndex.has(p.id)) firstIndex.set(p.id, p.index);
@@ -359,7 +374,6 @@ function rowsOf(io: ProviderIO, view: FileView): Row[] {
     let status: Row['status'] = 'ok';
     let reason: string | null = null;
     let duplicateOf: number | null = null;
-    let addressSetBy: string | null = null;
     const unsafe = cfg !== null && p.disabled === null ? unsafeIdentifier(cfg) : null;
     if (p.disabled !== null && p.disabled.code === 'duplicate-id' && p.id !== null) {
       status = 'duplicate';
@@ -373,14 +387,11 @@ function rowsOf(io: ProviderIO, view: FileView): Row[] {
     } else if (cfg !== null && !cliCanUse(cfg)) {
       status = 'unusable';
       reason = UNUSABLE_RESPONSES_ONLY;
-    } else if (p.id !== null && overridden.has(p.id)) {
-      status = 'address-set-by-codeep3';
-      addressSetBy = codeep3Setting(p.id);
     }
     const name = cfg !== null ? (shown(cfg.name) || (p.id ?? '')) : (p.name ?? '(no name)');
     const keyOrigins = p.id !== null && inUse ? storedKeyOrigins(p.id).map((o) => safeText(o, 200)) : [];
     const legacy = p.id !== null && inUse && keyOrigins.length === 0 && configured.has(p.id) ? safeText(adoptionOriginFor(p.id) ?? '', 200) : null;
-    const usable = status === 'ok' || status === 'address-set-by-codeep3';
+    const usable = status === 'ok';
     const origin = p.id !== null && usable ? keyOriginOf(p.id) : null;
     const addresses = addressesOf(cfg);
     return {
@@ -391,7 +402,6 @@ function rowsOf(io: ProviderIO, view: FileView): Row[] {
       status,
       reason,
       duplicateOf,
-      addressSetBy,
       addresses,
       storedKeyOrigins: keyOrigins,
       keyFromCodeep3: legacy,
@@ -409,8 +419,7 @@ const statusText = (row: Row): string => {
     case 'ok': return 'ok';
     case 'disabled': return `disabled: ${row.reason}`;
     case 'unusable': return `unusable: ${row.reason}`;
-    case 'duplicate': return `duplicate of #${row.duplicateOf}`;
-    default: return `in use: address set by ${row.addressSetBy}`;
+    default: return `duplicate of #${row.duplicateOf}`;
   }
 };
 const keyText = (row: Row): string => {
@@ -418,7 +427,7 @@ const keyText = (row: Row): string => {
   if (row.keyFromCodeep3 !== null) return row.keyFromCodeep3 === '' ? 'a key from Codeep 3 (no address to bind it to)' : `a key from Codeep 3, bound at the first start to ${row.keyFromCodeep3}`;
   return 'no key stored';
 };
-const variableText = (v: Variable): string => (!v.set ? `${v.name} not set` : v.approved === null ? `${v.name} set` : v.approved ? `${v.name} set/approved` : `${v.name} set/NOT approved`);
+const variableText = (v: Variable): string => (!v.set ? `${v.name} not set` : v.withheld !== null ? `${v.name} set, not read in this shell (${v.withheld})` : v.approved === null ? `${v.name} set` : v.approved ? `${v.name} set/approved` : `${v.name} set/NOT approved`);
 const elsewhereText = (providerId: string, e: NonNullable<Row['builtInElsewhere']>): string =>
   `${providerId} here sends to ${e.origins.join(', ')}, not to the address of the built-in ${e.builtInName}${e.builtInOrigin !== null ? ` (${e.builtInOrigin})` : ''}.`;
 
@@ -432,7 +441,6 @@ function rowJson(row: Row): Record<string, unknown> {
     status: row.status,
     reason: row.reason,
     duplicateOf: row.duplicateOf,
-    addressSetBy: row.addressSetBy,
     addresses: row.addresses.map((a) => ({ protocol: a.protocol, address: a.address, origin: a.origin === null ? null : safeText(a.origin, 200) })),
     storedKeyOrigins: row.storedKeyOrigins,
     keyFromCodeep3: row.keyFromCodeep3,
@@ -454,7 +462,7 @@ function viewHeader(view: FileView, count: number): string {
 function list(io: ProviderIO, path: string, args: readonly string[]): number {
   const parsed = parseArgs(args, [], ['--json']);
   if (typeof parsed === 'string' || parsed.positional.length > 0) { io.error(typeof parsed === 'string' ? parsed : PROVIDER_USAGE); return 2; }
-  const view = readView(path);
+  const view = readView(path, io.env);
   const json = parsed.flags.has('--json');
   if (view.kind === 'unreadable') {
     if (json) io.log(JSON.stringify({ path: shownPath(path), file: 'unreadable', readOnly: false, reason: view.reason, providers: [] }, null, 2));
@@ -513,7 +521,7 @@ function show(io: ProviderIO, path: string, args: readonly string[]): number {
   if (typeof parsed === 'string' || parsed.positional.length !== 1) { io.error(typeof parsed === 'string' ? parsed : PROVIDER_USAGE); return 2; }
   const providerId = parsed.positional[0];
   if (!ID_SHAPE.test(providerId)) { io.error(BAD_ID); return 1; }
-  const view = readView(path);
+  const view = readView(path, io.env);
   if (view.kind === 'unreadable') { io.error(`Codeep cannot read ${shownPath(path)} (${view.reason}).`); return 1; }
   const rows = rowsOf(io, view);
   const row = rows.find((r) => r.id === providerId && r.status !== 'duplicate');
@@ -563,7 +571,6 @@ function show(io: ProviderIO, path: string, args: readonly string[]): number {
   for (const v of row.variables) io.log(`  variable ${variableText(v)}`);
   for (const command of approvals) io.log(`  approve with: ${command}`);
   if (row.unknownEntries.length > 0) io.log(`  entries this version does not use (unknown protocol): ${row.unknownEntries.join(', ')}`);
-  if (row.addressSetBy !== null) io.log(`  note: the address of ${providerId} is still decided by a setting of Codeep 3 (${row.addressSetBy}); the address in the file is not used until the migration.`);
   if (row.builtInElsewhere !== null) io.log(`  note: ${elsewhereText(providerId, row.builtInElsewhere)}`);
   for (const at of duplicates) io.log(`  also in the file: #${at}, a later duplicate of this id that is not used (remove it with: codeep provider remove ${providerId} --position ${at})`);
   return 0;
@@ -620,9 +627,20 @@ function storeFailure(result: Extract<StoreResult, { ok: false }>): string {
   return result.message;
 }
 
-/** The sentence after a write, and the restart line. */
-function written(io: ProviderIO, result: Extract<StoreResult, { ok: true }>, what: string): void {
-  if (result.created) io.log(`Created ${shownPath(result.path)} with the ${allTemplateElements().length} built-in providers and your change.`);
+/**
+ * The sentence after a write, and the restart line. A write that CREATED the file did the migration's work (the file did not exist: main.ts could not write it, or the command ran
+ * without main): the record and the approvals follow, exactly as after the migration (step 3.6a O2, O4, O5), and the sentence names the Codeep 3 settings it carried.
+ */
+function written(io: ProviderIO, view: FileView, result: Extract<StoreResult, { ok: true }>, what: string): void {
+  if (result.created && view.migration !== null) {
+    afterMigrationCreated(view.migration.applied, migrationDeps(view.path, io.env));
+    const { parts } = appliedParts(view.migration.applied);
+    io.log(`Created ${shownPath(result.path)} with the ${seedCount(view)} built-in providers${parts.length > 0 ? ` (from your Codeep 3 settings: ${parts.join(', ')})` : ''} and your change.`);
+    // a refused setting of an id THIS command just changed is not said again: its "set it with ..." would name the command the user just ran (verification VC-2)
+    const touched = new Set(result.touchedIds);
+    const untouched = Object.fromEntries(Object.entries(view.migration.applied).filter(([id]) => !touched.has(id)));
+    for (const line of appliedParts(untouched).refused) io.error(line);
+  }
   io.log(what);
   io.log(RESTART);
 }
@@ -696,9 +714,8 @@ async function add(io: ProviderIO, path: string, args: readonly string[]): Promi
     triples = [...new Set(envKeys)].map((variable) => ({ id: providerId, origin, variable }));
     if (triples.length > 0) approvalNote = `will approve (what you typed, for the address you typed): ${triples.map(describeTriple).join('; ')}`;
   }
-  if (codeep3Setting(providerId) !== null) { io.error(codeep3Refusal(providerId)); return 1; }
 
-  const view = readView(path);
+  const view = readView(path, io.env);
   const blocked = unwritable(view);
   if (blocked !== null) { io.error(blocked); return 1; }
   if (indexOfProvider(view.root, providerId) >= 0) {
@@ -732,15 +749,15 @@ async function add(io: ProviderIO, path: string, args: readonly string[]): Promi
   for (const w of dry.warnings) if (w.code !== 'insecure-url') io.error(`  note: ${safeText(w.message, 200)}`);
   const foreign = elsewhere(providerId, addressesOf(cfg));
   if (foreign !== null) io.error(`  note: ${elsewhereText(providerId, foreign)}`);
-  if (view.kind === 'missing') io.error(`  ${shownPath(path)} is created with the ${allTemplateElements().length} built-in providers and this one.`);
+  if (view.kind === 'missing') io.error(`  ${shownPath(path)} is created with the ${seedCount(view)} built-in providers and this one.`);
   keyMaterialLines(io, view);
 
   const answer = await consent(io, yes, `Add ${providerId}? [y/N] `);
   if (answer === 'cannot-ask') { io.error(NEEDS_YES); return 1; }
   if (answer === 'no') { io.error(DECLINED); return 1; }
-  const result = updateProvidersFile(path, op, { seed: view.kind === 'missing' ? allTemplateElements() : undefined, expect: expectOf(view) });
+  const result = updateProvidersFile(path, op, { seed: seedOf(view), expect: expectOf(view) });
   if (!result.ok) { io.error(storeFailure(result)); return 1; }
-  written(io, result, `Added ${providerId} to ${shownPath(result.path)}.`);
+  written(io, view, result, `Added ${providerId} to ${shownPath(result.path)}.`);
   // approvals only now: a write that failed leaves no stray triple
   let code = 0;
   for (const triple of needed) {
@@ -775,7 +792,7 @@ async function remove(io: ProviderIO, path: string, args: readonly string[]): Pr
   const positionText = one(parsed, '--position');
   if (positionText !== undefined && !/^\d{1,3}$/.test(positionText)) { io.error('--position takes the number shown by codeep provider list (#N).'); return 1; }
   const position = positionText === undefined ? null : Number(positionText);
-  const view = readView(path);
+  const view = readView(path, io.env);
   const blocked = unwritable(view);
   if (blocked !== null) { io.error(blocked); return 1; }
   const at = position ?? indexOfProvider(view.root, providerId);
@@ -807,15 +824,13 @@ async function remove(io: ProviderIO, path: string, args: readonly string[]): Pr
     io.error(next !== null ? `  ${providerId} is the active provider: Codeep will switch to ${next}.` : `  ${providerId} is the active provider, and no other provider can be used: Codeep will have none.`);
   }
   if (remaining === 0) io.error('  warning: this removes the last provider. Codeep will have no provider to use until you add one.');
-  // C-CV2: the three ids of Codeep 3 cannot be added back by this command before the migration (add and import refuse them)
-  if (codeep3Setting(providerId) !== null) io.error(`  note: ${providerId} cannot be added back with codeep provider before the migration of a later version (its address is still decided by a setting of Codeep 3, ${codeep3Setting(providerId)}); only by editing ${shownPath(path)}.`);
   keyMaterialLines(io, view, at);
   const answer = await consent(io, parsed.flags.has('--yes'), `Remove ${providerId}? [y/N] `);
   if (answer === 'cannot-ask') { io.error(NEEDS_YES); return 1; }
   if (answer === 'no') { io.error(DECLINED); return 1; }
-  const result = updateProvidersFile(path, op, { seed: view.kind === 'missing' ? allTemplateElements() : undefined, expect: expectOf(view) });
+  const result = updateProvidersFile(path, op, { seed: seedOf(view), expect: expectOf(view) });
   if (!result.ok) { io.error(storeFailure(result)); return 1; }
-  written(io, result, `Removed ${providerId} (#${at}) from ${shownPath(result.path)}.`);
+  written(io, view, result, `Removed ${providerId} (#${at}) from ${shownPath(result.path)}.`);
   if (isActive) await afterActiveChange(io, path);
   return 0;
 }
@@ -837,11 +852,10 @@ async function setUrl(io: ProviderIO, path: string, args: readonly string[]): Pr
   if (parsed.positional.length !== 2) { io.error(PROVIDER_USAGE); return 2; }
   const [providerId, url] = parsed.positional;
   if (!ID_SHAPE.test(providerId)) { io.error(BAD_ID); return 1; }
-  if (codeep3Setting(providerId) !== null) { io.error(codeep3Refusal(providerId)); return 1; }
   const urlProblem = addressProblem(url);
   if (urlProblem !== null) { io.error(`${urlProblem} Nothing was written.`); return 1; }
   const protocolArg = one(parsed, '--protocol');
-  const view = readView(path);
+  const view = readView(path, io.env);
   const blocked = unwritable(view);
   if (blocked !== null) { io.error(blocked); return 1; }
   const target = rowFor(view, providerId);
@@ -905,9 +919,9 @@ async function setUrl(io: ProviderIO, path: string, args: readonly string[]): Pr
       if (io.interrupted?.() === true) { io.error(DECLINED); return 1; } // Ctrl-C at the key question stops the command: the file is not written either (review B-1)
     }
   }
-  const result = updateProvidersFile(path, op, { seed: view.kind === 'missing' ? allTemplateElements() : undefined, expect: expectOf(view) });
+  const result = updateProvidersFile(path, op, { seed: seedOf(view), expect: expectOf(view) });
   if (!result.ok) { io.error(storeFailure(result)); return 1; }
-  written(io, result, `Changed the address of ${providerId} (${entry.protocol}) to ${safeText(url, 200)} in ${shownPath(result.path)}.`);
+  written(io, view, result, `Changed the address of ${providerId} (${entry.protocol}) to ${safeText(url, 200)} in ${shownPath(result.path)}.`);
   let code = 0;
   // the key moves only after the file has the new address: a failed write never leaves a key at an address the file does not have
   if (offer && from !== null) {
@@ -920,7 +934,11 @@ async function setUrl(io: ProviderIO, path: string, args: readonly string[]): Pr
     }
   }
   for (const name of cfg.envKey) {
-    if (isSet(io.env, name) && !isEnvApproved(providerId, to, name)) io.log(`${name} is set: approve it for the new address with: ${approveCommand(providerId, to, name)}`);
+    if (!isSet(io.env, name)) continue;
+    // an approval would not make this shell read it (verification VB-5): say why instead
+    const withheld = withheldEnvReason(name, to, io.env);
+    if (withheld !== null) io.log(`${name} is set, but this shell does not read it for the new address (${withheld}).`);
+    else if (!isEnvApproved(providerId, to, name)) io.log(`${name} is set: approve it for the new address with: ${approveCommand(providerId, to, name)}`);
   }
   if (isActive) await afterActiveChange(io, path);
   return code;
@@ -963,7 +981,6 @@ function verdicts(source: ParseResult, view: FileView): Verdict[] {
     if (p.unknownProtocols.length > 0) return reject(`it has a protocol entry this version of Codeep does not know (${p.unknownProtocols.map((n) => safeText(n, 32)).join(', ')}); an import writes only what this version can check and show`);
     const unsafe = unsafeIdentifier(p.config);
     if (unsafe !== null) return reject(unsafe);
-    if (codeep3Setting(p.id) !== null) return reject(`the address of ${p.id} is still decided by a setting of Codeep 3 (${codeep3Setting(p.id)}) until the migration`);
     if (indexOfProvider(view.root, p.id) >= 0) return reject(view.kind === 'missing' ? 'a built-in provider has this id (an import never replaces a provider; remove it first)' : `it is already in the file (an import never replaces a provider; remove it first)`);
     const alone = applyOperation(view.root, { kind: 'add', element: p.raw });
     if (!alone.ok) return reject(alone.message);
@@ -1029,7 +1046,7 @@ async function importFile(io: ProviderIO, path: string, args: readonly string[])
     io.error(`Nothing was imported: the file was written for a newer version of Codeep (schemaVersion ${Number(source.schemaVersion)}); what it means is not known to this version.`);
     return 1;
   }
-  const view = readView(path);
+  const view = readView(path, io.env);
   const blocked = unwritable(view);
   if (blocked !== null) { io.error(blocked); return 1; }
   const all = verdicts(source, view);
@@ -1056,15 +1073,15 @@ async function importFile(io: ProviderIO, path: string, args: readonly string[])
   const op: Operation = { kind: 'batch', operations };
   const dry = applyOperation(view.root, op);
   if (!dry.ok) { io.error(`Nothing was written: ${dry.message}.`); return 1; }
-  const result = updateProvidersFile(path, op, { seed: view.kind === 'missing' ? allTemplateElements() : undefined, expect: expectOf(view) });
+  const result = updateProvidersFile(path, op, { seed: seedOf(view), expect: expectOf(view) });
   if (!result.ok) { io.error(storeFailure(result)); return 1; }
-  written(io, result, `Imported ${accepted.map((v) => v.label).join(', ')} into ${shownPath(result.path)}.`);
+  written(io, view, result, `Imported ${accepted.map((v) => v.label).join(', ')} into ${shownPath(result.path)}.`);
   for (const v of accepted) {
     const cfg = v.loaded.config as ProviderConfig;
     const origins = [...new Set(cfg.protocols.map((e) => originOf(e.baseUrl)).filter((o): o is string => o !== null))];
     for (const name of cfg.envKey) {
       if (!isSet(io.env, name)) continue;
-      for (const o of origins) if (!isEnvApproved(cfg.id, o, name)) io.log(`${name} is set but not approved for ${cfg.id} at ${o}: ${approveCommand(cfg.id, o, name)}`);
+      for (const o of origins) if (withheldEnvReason(name, o, io.env) === null && !isEnvApproved(cfg.id, o, name)) io.log(`${name} is set but not approved for ${cfg.id} at ${o}: ${approveCommand(cfg.id, o, name)}`);
     }
   }
   if (accepted.some((v) => (v.loaded.config as ProviderConfig).protocols.some((e) => effectiveAuth(e, (v.loaded.config as ProviderConfig).kind) !== 'none'))) io.log('Store a key with /login.');

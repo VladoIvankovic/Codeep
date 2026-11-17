@@ -58,6 +58,12 @@ vi.mock('../config/index', async (importOriginal) => ({
 
 import { runAgent, resetAgentToolsNoticeForTests, NO_ANSWER_NUDGE } from './agent';
 import { config } from '../config/index';
+import { sourceOfElements } from '../config/providerFile';
+import { migratedElements } from '../config/providerMigration';
+import { resetProviderSource, setProviderSource } from '../config/providerRegistry';
+
+/** openai behind a LiteLLM proxy, as the providers file holds it (step 3.6a O6: until then OPENAI_BASE_URL did this; the variable is not followed any more). */
+const litellmFile = (): void => setProviderSource(sourceOfElements(migratedElements({ openaiBaseUrl: 'https://litellm.internal/v1' }).elements));
 
 type Item = Record<string, unknown>;
 type Req = { url: string; body: Record<string, unknown> };
@@ -143,6 +149,7 @@ beforeEach(() => {
 
 afterEach(() => {
   global.fetch = originalFetch;
+  resetProviderSource();
   for (const k of KEYS) {
     if (saved[k] === undefined) config.delete(k as never);
     else config.set(k as never, saved[k] as never);
@@ -542,7 +549,7 @@ describe('GPT-6 Astra where its agent turns stay on Chat Completions', () => {
   it('says so once, and runs on the text-tool format from the first request', async () => {
     config.delete('openaiWireApi' as never);
     config.set('model', 'gpt-6-astra');
-    process.env.OPENAI_BASE_URL = 'https://litellm.internal/v1';
+    litellmFile();
     reply = (req) => (req.body.tools ? astraRefusal() : chatAnswer());
     const notices: string[] = [];
 
@@ -557,7 +564,7 @@ describe('GPT-6 Astra where its agent turns stay on Chat Completions', () => {
     expect(toolsNotice(notices)[0]).toMatch(/^⚠ gpt-6-astra cannot call tools over Chat Completions/);
     expect(toolsNotice(notices)[0]).toContain('text tool format');
 
-    delete process.env.OPENAI_BASE_URL;
+    resetProviderSource();
     config.set('openaiWireApi', 'chat');
     await runAgent('Say hello again.', ctx(), { autoVerify: false, maxIterations: 3, onIteration: (_i, m) => notices.push(m) });
     expect(toolsNotice(notices)).toHaveLength(1);
@@ -568,7 +575,7 @@ describe('GPT-6 Astra where its agent turns stay on Chat Completions', () => {
   it('keeps the notice for a run that can show it', async () => {
     config.delete('openaiWireApi' as never);
     config.set('model', 'gpt-6-astra');
-    process.env.OPENAI_BASE_URL = 'https://litellm.internal/v1';
+    litellmFile();
     reply = (req) => (req.body.tools ? astraRefusal() : chatAnswer());
 
     await runAgent('Say hello.', ctx(), { autoVerify: false, maxIterations: 3 });
@@ -620,7 +627,7 @@ describe('GPT-6.1 Sol where its agent turns stay on Chat Completions', () => {
   it('tells a GPT-6.1 Sol run through a proxy once, names gpt-6-sol, and keeps the tier on its (text-tool) request', async () => {
     config.delete('openaiWireApi' as never);
     config.set('model', 'gpt-6.1-sol');
-    process.env.OPENAI_BASE_URL = 'https://litellm.internal/v1';
+    litellmFile();
     reply = (req) => (req.body.tools ? sol61Refusal() : chatAnswer());
     const notices: string[] = [];
 

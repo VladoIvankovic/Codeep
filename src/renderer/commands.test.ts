@@ -87,6 +87,12 @@ import { createCheckpoint } from '../utils/checkpoints';
 import { forgetSessionPermissions, sessionPermissionMemory } from '../utils/permissionScope';
 import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from '../config/providerRegistry';
 import type { ProviderSource } from '../config/providerRegistry';
+import { sourceOfElements } from '../config/providerFile';
+import { migratedElements } from '../config/providerMigration';
+import type { MigrationInputs } from '../config/providerMigration';
+
+/** The registry a migration of these 3.x settings gives (step 3.6a O6: the addresses are in the providers file; the settings themselves are not read any more). */
+const migratedFile = (inputs: MigrationInputs): void => setProviderSource(sourceOfElements(migratedElements(inputs).elements));
 import type { ProviderConfig } from '../providers';
 
 const mockRegister = registerSessionServers as unknown as ReturnType<typeof vi.fn>;
@@ -1121,6 +1127,7 @@ describe('/thinking on GPT-6 Sol over the Responses API', () => {
     else process.env.CODEEP_OPENAI_WIRE_API = envBefore.wire;
     if (envBefore.base === undefined) delete process.env.OPENAI_BASE_URL;
     else process.env.OPENAI_BASE_URL = envBefore.base;
+    resetProviderSource();
   });
 
   // Over Responses the Chat Completions "tools force effort none" rule does
@@ -1132,8 +1139,9 @@ describe('/thinking on GPT-6 Sol over the Responses API', () => {
     expect([...notices, ...messages.map(m => m.content)].join('\n')).not.toContain('Agent turns');
   });
 
-  it('still says it for an OPENAI_BASE_URL proxy, which stays on Chat Completions', async () => {
-    process.env.OPENAI_BASE_URL = 'https://litellm.internal/v1';
+  // Re-pinned in step 3.6a: the proxy is in the providers file (migrated from OPENAI_BASE_URL), not in the variable.
+  it('still says it for a proxy (the file\'s openai-chat address), which stays on Chat Completions', async () => {
+    migratedFile({ openaiBaseUrl: 'https://litellm.internal/v1' });
     const { ctx, notices } = makeCtx(projectDir);
     await handleCommand('thinking', ['max'], ctx);
     expect(notices.join('\n')).toContain('Agent turns on gpt-6-sol send reasoning_effort "none"');
@@ -1711,25 +1719,27 @@ describe('provider identity in the slash commands comes from the registry', () =
       await clearApiKey('modelscope');
     });
 
-    it('the custom endpoint\'s list is asked with the key of (custom, the origin of the CONFIGURED address): the key of the old address does not follow the setting', async () => {
+    // Re-pinned in step 3.6a O6: the address of custom is the one of its entry in the providers file (migrated from customBaseUrl once), not the setting.
+    it('the custom endpoint\'s list is asked with the key of (custom, the origin of the address in the FILE): the key of the old address does not follow it', async () => {
       config.set('provider', 'custom');
       await clearApiKey('custom');
       const savedUrl = config.get('customBaseUrl');
       try {
-        config.set('customBaseUrl', 'http://custom.example.test:8000/v1');
+        migratedFile({ customBaseUrl: 'http://custom.example.test:8000/v1' });
+        config.set('customBaseUrl', 'http://setting-not-read.example.test:1/v1');
         await setApiKey('sk-custom-CONFIGURED-0123456789', 'custom', 'http://custom.example.test:8000');
         let seen = modelRequests();
         await handleCommand('model', [], pickers(projectDir).ctx);
         expect(seen.urls).toEqual(['http://custom.example.test:8000/v1/models']);
         expect(seen.headers[0]?.Authorization).toBe('Bearer sk-custom-CONFIGURED-0123456789');
         // the address is changed: the stored key is for the old one
-        config.set('customBaseUrl', 'http://moved.example.test:9000/v1');
+        migratedFile({ customBaseUrl: 'http://moved.example.test:9000/v1' });
         seen = modelRequests();
         await handleCommand('model', [], pickers(projectDir).ctx);
         expect(seen.urls).toEqual(['http://moved.example.test:9000/v1/models']);
         expect(seen.headers[0]?.Authorization).toBeUndefined();
-        // a blank around the saved address is not part of it (the chat trims it too): the list is fetched with the key of that address (review E-2)
-        config.set('customBaseUrl', '  http://custom.example.test:8000/v1 ');
+        // a blank around the 3.x setting is not part of the address (the migration trims it, as 3.x did): the list is fetched with the key of that address (review E-2)
+        migratedFile({ customBaseUrl: '  http://custom.example.test:8000/v1 ' });
         seen = modelRequests();
         await handleCommand('model', [], pickers(projectDir).ctx);
         expect(seen.urls).toEqual(['http://custom.example.test:8000/v1/models']);
@@ -1830,9 +1840,11 @@ describe('provider identity in the slash commands comes from the registry', () =
       expect(notices).toContain('Fetching models from Ollama...');
     });
 
-    it('the built-in `ollama` is still asked at the setting ollamaUrl (the override is applied by resolveBaseUrl)', async () => {
+    // Re-pinned in step 3.6a O6: the built-in `ollama` is asked at the address of its entry in the file (the migration put ollamaUrl there once); the setting is not read.
+    it('the built-in `ollama` is asked at the address of its entry in the providers file (migrated from ollamaUrl), not at the setting', async () => {
       config.set('provider', 'ollama');
-      config.set('ollamaUrl', 'http://ollama.example.test:11434/');
+      migratedFile({ ollamaUrl: 'http://ollama.example.test:11434/' });
+      config.set('ollamaUrl', 'http://setting-not-read.example.test:1');
       const seen = modelRequests();
       const { ctx } = pickers(projectDir);
       await handleCommand('model', [], ctx);
@@ -1847,7 +1859,7 @@ describe('provider identity in the slash commands comes from the registry', () =
       expect(run.notices).toContain('Fetching ModelScope catalog…');
       expect(seen.urls.at(-1)).toBe('https://api-inference.modelscope.cn/v1/models');
       config.set('provider', 'custom');
-      config.set('customBaseUrl', 'http://custom.example.test/v1');
+      migratedFile({ customBaseUrl: 'http://custom.example.test/v1' }); // step 3.6a: the address of the file, not the setting
       run = pickers(projectDir);
       await handleCommand('model', [], run.ctx);
       expect(run.notices).toContain('Fetching models from http://custom.example.test/v1…');

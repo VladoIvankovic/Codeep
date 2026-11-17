@@ -22,6 +22,11 @@ import { BUILT_IN_SOURCE, listProviders, offeredStoredProtocols, resetProviderSo
 import type { ProviderSource } from './providerRegistry';
 import type { ProviderConfig } from '../providers';
 import { legacyCatalogueForGolden } from './providers';
+import { sourceOfElements } from './providerFile';
+import { migratedElements } from './providerMigration';
+
+/** The registry a migration of this OPENAI_BASE_URL gives (step 3.6a): the address is in the file, the variable itself is not followed. */
+const migratedOpenai = (openaiBaseUrl: string): ProviderSource => sourceOfElements(migratedElements({ openaiBaseUrl }).elements);
 
 let root: string;
 
@@ -554,13 +559,20 @@ describe('agentOpenAIWire: the endpoint an agent turn goes to, decided by the re
     expect(agentOpenAIWire('no-such-provider', 'gpt-6-sol')).toBe('chat');
   });
 
-  it('OPENAI_BASE_URL decides by exact equality with the official address: a proxy, another path and another case stay on chat', () => {
-    process.env.OPENAI_BASE_URL = 'https://api.openai.com/v1/';
+  // Re-pinned in step 3.6a O6: the address that decides is the openai-chat entry of the FILE (the migration wrote OPENAI_BASE_URL there once); the variable itself is not followed.
+  it('the openai-chat address of the file decides by exact equality with the Responses entry: a proxy and another path stay on chat; the variable alone changes nothing', () => {
+    process.env.OPENAI_BASE_URL = 'https://proxy.example.test/v1';
+    expect(agentOpenAIWire('openai', 'gpt-6-sol')).toBe('responses'); // the variable is not followed: the built-in address
+    delete process.env.OPENAI_BASE_URL;
+    setProviderSource(migratedOpenai('https://api.openai.com/v1/'));
     expect(agentOpenAIWire('openai', 'gpt-6-sol')).toBe('responses');
-    for (const base of ['https://proxy.example.test/v1', 'https://api.openai.com/v9', 'HTTPS://API.OPENAI.COM/V1']) {
-      process.env.OPENAI_BASE_URL = base;
+    for (const base of ['https://proxy.example.test/v1', 'https://api.openai.com/v9']) {
+      setProviderSource(migratedOpenai(base));
       expect(agentOpenAIWire('openai', 'gpt-6-sol'), base).toBe('chat');
     }
+    // a value the 4.0 loader refuses (an upper-case scheme) is not migrated: openai keeps the official address (a NAMED difference: 3.14.0 stayed on chat at that address)
+    setProviderSource(migratedOpenai('HTTPS://API.OPENAI.COM/V1'));
+    expect(agentOpenAIWire('openai', 'gpt-6-sol')).toBe('responses');
   });
 
   it('the switch: chat is the kill switch, responses forces it through a proxy and for an unlisted model; the environment beats the config', () => {
@@ -570,9 +582,13 @@ describe('agentOpenAIWire: the endpoint an agent turn goes to, decided by the re
     expect(agentOpenAIWire('openai', 'gpt-6-sol')).toBe('responses');
     delete process.env.CODEEP_OPENAI_WIRE_API;
     config.set('openaiWireApi', 'responses');
-    process.env.OPENAI_BASE_URL = 'https://proxy.example.test/v1';
     expect(agentOpenAIWire('openai', 'gpt-4.1')).toBe('responses');
     expect(agentOpenAIWire('z.ai', 'glm-5.3')).toBe('chat'); // z.ai has no Responses entry
+    // Re-pinned in step 3.6a: through a proxy the force no longer reaches Responses. The migration moves ONLY the openai-chat entry (SCHEMA 19.1), so the Responses entry is at
+    // another address than the chat entry and is never a candidate (3.5a review C-1). 3.14.0 sent a forced Responses turn to <proxy>/responses: a NAMED difference (report).
+    setProviderSource(migratedOpenai('https://proxy.example.test/v1'));
+    expect(agentOpenAIWire('openai', 'gpt-4.1')).toBe('chat');
+    resetProviderSource();
     config.set('openaiWireApi', 'garbage' as never);
     expect(agentOpenAIWire('openai', 'gpt-4.1')).toBe('chat');
   });
@@ -598,7 +614,9 @@ describe('agentOpenAIWire: the endpoint an agent turn goes to, decided by the re
 
 // ─── Step 3.3e: the default address is the registry's, the user's overrides are untouched ───────────────────────────────
 
-describe('resolveBaseUrl: the address of the entry, with the overrides of 3.14.0 on top (step 3.3e, E3)', () => {
+// Re-pinned in step 3.6a O6: until then this describe pinned the three overrides of 3.14.0 on top of the entry (ollamaUrl + /v1, customBaseUrl, OPENAI_BASE_URL). They are gone from
+// the path of a request: the migration wrote them into the file once (config/providerMigration.ts), and resolveBaseUrl is the entry's address for EVERY id.
+describe('resolveBaseUrl: the address of the entry in the providers file, for every id; no setting moves it (step 3.3e E3, step 3.6a O6)', () => {
   const SAVED = ['ollamaUrl', 'customBaseUrl'] as const;
   const saved: Record<string, unknown> = {};
   let savedEnv: string | undefined;
@@ -615,46 +633,39 @@ describe('resolveBaseUrl: the address of the entry, with the overrides of 3.14.0
   });
   const legacy = legacyCatalogueForGolden();
 
-  it('is the address of the entry for all 24 providers on both stored protocols (what getProviderBaseUrl said), where no override applies', () => {
+  it('is the address of the entry for all 24 providers on both stored protocols (what getProviderBaseUrl said), the three of 3.x included', () => {
     for (const id of Object.keys(legacy.providers)) {
       for (const protocol of ['openai', 'anthropic'] as const) {
         const expected = legacy.providers[id].protocols[protocol]?.baseUrl || null;
-        if (id === 'ollama' || id === 'custom' || id === 'openai') continue; // the three overrides are below
         expect(resolveBaseUrl(id, protocol), `${id} ${protocol}`).toBe(expected);
       }
     }
   });
 
-  it('Ollama: ollamaUrl + /v1 with its trailing slashes removed, the default when empty; the Anthropic protocol is not Ollama\'s', () => {
+  it('ollamaUrl, customBaseUrl and OPENAI_BASE_URL are not read: whatever they hold, the address is the entry\'s', () => {
     config.set('ollamaUrl', 'http://h:1/');
-    expect(resolveBaseUrl('ollama', 'openai')).toBe('http://h:1/v1');
-    config.set('ollamaUrl', 'http://h:1/v1');
-    expect(resolveBaseUrl('ollama', 'openai')).toBe('http://h:1/v1/v1');
-    config.set('ollamaUrl', '');
-    expect(resolveBaseUrl('ollama', 'openai')).toBe('http://localhost:11434/v1');
-    expect(resolveBaseUrl('ollama', 'anthropic')).toBeNull();
-  });
-
-  it('custom: customBaseUrl trimmed without trailing slashes, the entry\'s address when blank', () => {
-    config.set('customBaseUrl', 'http://h:1/v1/');
-    expect(resolveBaseUrl('custom', 'openai')).toBe('http://h:1/v1');
-    config.set('customBaseUrl', '   ');
-    expect(resolveBaseUrl('custom', 'openai')).toBe(legacy.providers.custom.protocols.openai?.baseUrl);
-    config.set('customBaseUrl', '');
-    expect(resolveBaseUrl('custom', 'openai')).toBe('http://localhost:8000/v1');
-    expect(resolveBaseUrl('custom', 'anthropic')).toBeNull();
-  });
-
-  it('openai: OPENAI_BASE_URL trimmed without trailing slashes, the entry\'s address when empty or blank; no other provider takes it; the Anthropic protocol never does', () => {
+    config.set('customBaseUrl', 'http://c:1/v1/');
     process.env.OPENAI_BASE_URL = ' http://p/v1// ';
-    expect(resolveBaseUrl('openai', 'openai')).toBe('http://p/v1');
-    for (const id of ['z.ai', 'anthropic', 'openrouter', 'ollama', 'custom']) expect(resolveBaseUrl(id, 'openai')).not.toBe('http://p/v1');
-    expect(resolveBaseUrl('anthropic', 'anthropic')).toBe('https://api.anthropic.com');
+    expect(resolveBaseUrl('ollama', 'openai')).toBe('http://localhost:11434/v1');
+    expect(resolveBaseUrl('custom', 'openai')).toBe('http://localhost:8000/v1');
+    expect(resolveBaseUrl('openai', 'openai')).toBe('https://api.openai.com/v1');
+    expect(resolveBaseUrl('ollama', 'anthropic')).toBeNull();
+    expect(resolveBaseUrl('custom', 'anthropic')).toBeNull();
     expect(resolveBaseUrl('openai', 'anthropic')).toBeNull();
-    for (const empty of ['', '   ']) {
-      process.env.OPENAI_BASE_URL = empty;
-      expect(resolveBaseUrl('openai', 'openai')).toBe('https://api.openai.com/v1');
-    }
+    expect(resolveBaseUrl('anthropic', 'anthropic')).toBe('https://api.anthropic.com');
+  });
+
+  it('after a migration of those settings the file holds them, and that is where the address comes from (the 3.x results: ollamaUrl + /v1, trimmed, no trailing slashes)', () => {
+    setProviderSource(sourceOfElements(migratedElements({ ollamaUrl: 'http://h:1/', customBaseUrl: 'http://c:1/v1/', openaiBaseUrl: ' http://p/v1// ' }).elements));
+    delete process.env.OPENAI_BASE_URL;
+    config.set('ollamaUrl', 'http://localhost:11434');
+    config.set('customBaseUrl', '');
+    expect(resolveBaseUrl('ollama', 'openai')).toBe('http://h:1/v1');
+    expect(resolveBaseUrl('custom', 'openai')).toBe('http://c:1/v1');
+    expect(resolveBaseUrl('openai', 'openai')).toBe('http://p/v1');
+    for (const id of ['z.ai', 'anthropic', 'openrouter']) expect(resolveBaseUrl(id, 'openai'), id).not.toBe('http://p/v1');
+    setProviderSource(sourceOfElements(migratedElements({ ollamaUrl: 'http://h:1/v1' }).elements));
+    expect(resolveBaseUrl('ollama', 'openai')).toBe('http://h:1/v1/v1');
   });
 
   it('is null for an unknown provider, for a protocol that is not a stored protocol, and for a name from Object.prototype, which 3.x threw on (SCHEMA 21 #15)', () => {

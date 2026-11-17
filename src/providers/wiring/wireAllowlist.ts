@@ -18,6 +18,14 @@
  * Step 3.5b1 (O6(d)). One entry:
  *   35b1-fallback-protocol         (3.5b1 O6(d))             the fallback of getCurrentProvider ("the stored provider no longer exists") puts the stored protocol right for the provider it
  *                                                            falls back to: an ABSENT protocol is written as that provider's own start protocol (3.14.0 left it absent)
+ *
+ * Step 3.6a (O11: a cell with OPENAI_BASE_URL runs MIGRATED, wiring/migratedRoute.ts). Two entries, each the same case's own answer WITHOUT the thing it names:
+ *   36a-refused-base               SCHEMA 1 / 3 `baseUrl`, 19.1  an OPENAI_BASE_URL the 4.0 loader refuses (`official-caps`, an upper-case scheme) is not migrated: openai keeps its
+ *                                                            template's address, so the case answers exactly as with no OPENAI_BASE_URL (3.14.0 compared the raw value with the
+ *                                                            official address and stayed on Chat Completions)
+ *   36a-forced-responses-proxy     SCHEMA 19.1, 5 step 4     the switch FORCED to `responses` through a migrated proxy: the migration moves only the openai-chat entry, so the Responses
+ *                                                            entry is at another address and never a candidate (3.5a review C-1); the case answers exactly as without the force
+ *                                                            (3.14.0 sent a forced Responses turn to <proxy>/responses)
  */
 import { flatten } from './wire';
 import type { CellDifference, Cells, Kind, WSpec } from './wire';
@@ -231,7 +239,59 @@ export const ALLOWANCES: readonly Allowance[] = [
     mustHitProviders: ['no-such-provider', 'constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf'],
     mustHitKinds: ['protocol'],
   },
+  {
+    id: '36a-refused-base',
+    schema: '1 / 3 baseUrl, 19.1 (step 3.6a O2)',
+    reason: 'An OPENAI_BASE_URL that the 4.0 loader refuses (the official address in upper case: an upper-case scheme does not match the baseUrl pattern) is not migrated: openai keeps the address of its template, so the case answers exactly as with no OPENAI_BASE_URL; 3.14.0 compared the raw value with the official address and kept the turn on Chat Completions',
+    accepts: acceptsRefusedBase,
+    mustHitProviders: ['openai'],
+    mustHitKinds: ['agentwire'],
+  },
+  {
+    id: '36a-forced-responses-proxy',
+    schema: '19.1, 5 step 4 (step 3.6a O2; review C-1 of 3.5a)',
+    reason: 'The switch forced to responses through a proxy of OPENAI_BASE_URL: the migration writes the proxy into the openai-chat entry only (SCHEMA 19.1), the Responses entry keeps api.openai.com, and a Responses entry at another address than the chat entry is never a candidate (3.5a C-1), so the case answers exactly as without the force; 3.14.0 sent the forced turn to <proxy>/responses',
+    accepts: acceptsForcedResponsesProxy,
+    mustHitProviders: ['openai'],
+    mustHitKinds: ['agentwire', 'thinking'],
+  },
 ];
+
+// ---------------------------------------------------------------- step 3.6a
+
+/** The fields of a situation scenario: `stored|setting|env|base` (agentwire), `<sub>|stored|setting|env|base` (thinking). */
+function situationFields(spec: WSpec): { prefix: string[]; stored: string; setting: string; env: string; base: string } | null {
+  const parts = spec.scenario.split('|');
+  if (spec.kind === 'agentwire' && parts.length === 4) return { prefix: [], stored: parts[0], setting: parts[1], env: parts[2], base: parts[3] };
+  if (spec.kind === 'thinking' && parts.length === 5) return { prefix: [parts[0]], stored: parts[1], setting: parts[2], env: parts[3], base: parts[4] };
+  return null;
+}
+const keyWith = (spec: WSpec, f: { prefix: string[]; stored: string; setting: string; env: string; base: string }): string =>
+  JSON.stringify([spec.kind, spec.provider, spec.model, spec.cls, [...f.prefix, f.stored, f.setting, f.env, f.base].join('|')]);
+const sameCells = (a: Cells | undefined, b: Cells): boolean => a !== undefined && JSON.stringify(a) === JSON.stringify(b);
+
+/** 36a-refused-base: openai, OPENAI_BASE_URL = the official address in upper case (refused by the loader), and the case's whole answer is its answer with OPENAI_BASE_URL unset. */
+export function acceptsRefusedBase(d: CellDifference, live: ReadonlyMap<string, Cells>): boolean {
+  const f = situationFields(d.spec);
+  if (d.spec.provider !== 'openai' || f === null || f.base !== 'official-caps') return false;
+  // a difference that #5 explains (Astra / 6.1 Sol send no native tools on Chat Completions, whatever the address) stays #5's: the baseline has it too
+  if (acceptsToolsOnChat(d)) return false;
+  return sameCells(live.get(keyWith(d.spec, { ...f, base: 'unset' })), d.newCells);
+}
+
+/** The switch is forced to Responses by the setting or by CODEEP_OPENAI_WIRE_API. */
+const forced = (f: { setting: string; env: string }): boolean => f.setting === 'responses' || f.env === 'responses' || f.env === 'padded-responses';
+/** The base labels whose migrated openai-chat address is NOT the address of the Responses entry (the others are the official address, refused, or empty). */
+const PROXY_BASES: readonly string[] = ['foreign', 'sameorigin-path'];
+
+/** 36a-forced-responses-proxy: openai, forced, a proxy base; the case's whole answer is its answer without the force (setting `auto`, env unset). */
+export function acceptsForcedResponsesProxy(d: CellDifference, live: ReadonlyMap<string, Cells>): boolean {
+  const f = situationFields(d.spec);
+  if (d.spec.provider !== 'openai' || f === null || !forced(f) || !PROXY_BASES.includes(f.base)) return false;
+  if (acceptsToolsOnChat(d)) return false;
+  const unforced = { ...f, setting: f.setting === 'responses' ? 'auto' : f.setting, env: f.env === 'responses' || f.env === 'padded-responses' ? 'unset' : f.env };
+  return sameCells(live.get(keyWith(d.spec, unforced)), d.newCells);
+}
 
 /** The id of the one allowance that accepts the difference, or null (none, or more than one). */
 export function classify(d: CellDifference, live: ReadonlyMap<string, Cells>, allowances: readonly Allowance[] = ALLOWANCES): string | null {

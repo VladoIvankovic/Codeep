@@ -400,6 +400,8 @@ async function runStartup(spec: KSpec): Promise<Cells> {
     vi.doUnmock('../../config/index');
     vi.resetModules();
     const fresh = await import('../../config/index');
+    // step 3.6a O9: the replacement of a retired model runs once the source is chosen (reloadProviders), no longer at the import; with no file there, the built-in set
+    await (await import('../../config/providerReload')).reloadProviders(join(dir, 'providers.json'), { reconcile: false });
     return { model: norm(fresh.config.get('model')), provider: norm(fresh.config.get('provider')) };
   } finally {
     if (saved === undefined) delete process.env.CODEEP_CONFIG_DIR;

@@ -11,7 +11,7 @@
  *   - The stored protocol is the 3.x name (`openai`, `anthropic`); anything else is NO protocol, and a protocol the provider does not
  *     offer is no entry either (H3 of 3.3d: never ANOTHER entry). Unknown providers and names from Object.prototype are unknown (E11).
  *   - The address is the `baseUrl` of that entry, as the file has it (trailing `/` already removed on load, `/v1` of an Anthropic entry
- *     too). The user's overrides (`ollamaUrl`, `customBaseUrl`, `OPENAI_BASE_URL`) stay in `resolveBaseUrl` (config/index.ts).
+ *     too). Since step 3.6a no setting moves it (`resolveBaseUrl` of config/index.ts is this address for every id; the migration wrote the 3.x settings into the file).
  *   - The auth mode is the entry's `auth` after the defaults (`effectiveAuth`). A key is REQUIRED iff the mode is not `none` and not
  *     `bearer-optional`: the same predicate as the rate-limiter bypass (`skipsRateLimiter`), so there is one reading of "this provider
  *     needs no key" (E4). No literal stand-in key (SCHEMA 21 #12): `none` sends no auth header at all, `bearer-optional` sends
@@ -62,7 +62,7 @@ export function entryFor(providerId: string, stored: unknown): ProtocolEntry | n
 
 /**
  * The address the file gives the provider for a stored protocol (the entry's `baseUrl`), or null when there is no such entry or the
- * address is empty. The user's overrides are not applied here: `resolveBaseUrl` applies them on top of this.
+ * address is empty. `resolveBaseUrl` (config/index.ts) is this, for every id, since step 3.6a.
  */
 export function defaultBaseUrlFor(providerId: string, stored: unknown): string | null {
   return entryFor(providerId, stored)?.baseUrl || null;

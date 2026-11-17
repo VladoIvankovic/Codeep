@@ -114,16 +114,19 @@ describe('the refusal of a request with no key says which variable is set and no
   const KEY = K('req', 'openai', 'none', 'own', 'oai', 'chat|openai');
   const withEnded = (text: string): Cells => ({ ...predicted(UP, KEY), ended: text });
 
-  it('the model predicts the sentence for exactly this case: openai, OPENAI_API_KEY set, no stored key, the address overridden to a proxy', () => {
-    expect(predicted(UP, KEY).ended).toBe(SENTENCE);
+  // Re-pinned in step 3.6a O5: this case (openai, OPENAI_API_KEY set, no stored key, OPENAI_BASE_URL at a proxy) is MIGRATED, and the migration approves the variable for the proxy,
+  // so the request goes out with it exactly as 3.14.0 sent it: no sentence. The sentence stays for the same address when nothing approved it (a file changed later).
+  it('the model predicts what 3.14.0 did for exactly this case (migrated: the variable is approved at the proxy), and the sentence only without that approval', () => {
+    expect(predicted(UP, KEY)).toEqual(round(oldOf(UP, KEY)));
     expect(noKeyText('openai', 'http://proxy.example.test', { OPENAI_API_KEY: 'x' })).toBe(SENTENCE);
+    expect(noKeyText('openai', 'http://proxy.example.test', { OPENAI_API_KEY: 'x' }, 'oai')).toBe('throw: API key not configured');
   });
 
-  it('accepts the live case that has this sentence, and the old text of 3.14.0 is no longer accepted for it', () => {
+  it('the live case equal to the recording has no difference at all; the sentence of 3.4 is refused for it now', () => {
+    expect(verdicts(UP, KEY, oldOf(UP, KEY)).diffs).toEqual([]);
     const { ids } = verdicts(UP, KEY, withEnded(SENTENCE));
     expect(ids.length).toBeGreaterThan(0);
-    expect(ids.every((id) => id !== null)).toBe(true);
-    expect(verdicts(UP, KEY, withEnded('throw: API key not configured')).ids.some((id) => id === null)).toBe(true);
+    expect(ids.some((id) => id === null)).toBe(true);
   });
 
   it('refuses the same sentence for another variable, another address, another provider, another command, or cut shorter', () => {
