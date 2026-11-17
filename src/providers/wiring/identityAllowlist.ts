@@ -23,10 +23,21 @@
  * Step 3.3e. Entries:
  *   12-target-stand-in-key  SCHEMA 21 #12 (3.3e spec E4)  the snapshot of Ollama and of the custom endpoint carries no stand-in key (`ollama`) any more
  *   3-target-no-entry-auth  (3.3e spec E3/H3)             the OpenAI-protocol snapshot of `anthropic`, which has no such entry, carries the auth mode of the entry it starts on
- * Step 3.6a. Entry:
- *   36a-custom-address-advice (3.6a O6)                   /model for `custom` that cannot list models no longer tells the user to set "the base URL in /settings" (the item left /settings with
- *                                                         the setting customBaseUrl: the address is in providers.json) but names `codeep provider set-url custom <address>`; one sentence, one place
+ * Step 3.6a. Entry, RETIRED in step 3.5c1:
+ *   36a-custom-address-advice (3.6a O6)                   /model for `custom` that could not list models named `codeep provider set-url custom <address>` instead of "/settings". Since 3.5c1 the
+ *                                                         whole /model sentence is the generic one of 35c1-model-menu-fetched, so the entry could accept nothing and went (with its controls)
+ * Step 3.5c1 (O1, O7; the corpus is NOT recorded again: each entry is "the new case is exactly the recorded case with this applied"). Entries:
+ *   35c1-provider-protocols     (3.5c1 O1, review F11)  /provider: an item of a provider that offers two protocols names them (the names of the file), the one in use marked on the active
+ *                                                       provider's item
+ *   35c1-model-menu-static      (3.5c1 O7 (e), texts)   /model over a provider without `models.endpoint`: the title names the provider and the count, an item's description is the model's
+ *                                                       name (when it is not the id) and its description (3.14.0 left it empty)
+ *   35c1-model-menu-fetched     (3.5c1 O7 (a)-(j), texts) /model over the four providers with `models.endpoint`: one set of texts with the provider's name; a failure shows the listed models
+ *                                                       (ModelScope, OpenRouter) or one sentence with the URL, the reason and the two ways out (custom, Ollama); the URLs do not move
+ *   35c1-model-menu-unavailable (3.5c1 O7, review F09)  /model for a stored provider the source does not have: a sentence instead of an empty picker
  */
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { CellDifference, Cells, ISpec, Kind } from './identity';
 import { KEY_SETS } from './identity';
 import { CATALOGUE as BUILT_IN_IDS } from './addressAllowlist';
@@ -243,24 +254,237 @@ export const ALLOWANCES: readonly Allowance[] = [
     mustHitKinds: ['login'],
   },
   {
-    id: '36a-custom-address-advice',
-    schema: '3.6a O6',
-    reason: '/model for the custom endpoint, when the list cannot be fetched, no longer says "Set the base URL in /settings" (step 3.6a took customBaseUrl out of /settings: the address is in providers.json since the migration) but names the command that changes it, codeep provider set-url custom <address>; nothing else of the sentence or the case changes',
-    accepts: (d) => acceptsCustomAdvice(d),
-    mustHitProviders: ['custom'],
+    id: '35c1-provider-protocols',
+    schema: '3.5c1 O1 (review F11)',
+    reason: 'The protocol command left the command set, so /provider shows what it showed: an item of a provider that offers two protocols names them in the order of its file (openai-chat, anthropic), and the item of the active provider marks the one in use. Labels, order, the current value and the writes stay',
+    accepts: (d) => acceptsProviderProtocols(d),
+    mustHitProviders: ['z.ai', 'minimax', 'deepseek', 'anthropic', 'no-such-provider'],
+    mustHitKinds: ['provider'],
+  },
+  {
+    id: '35c1-model-menu-static',
+    schema: '3.5c1 O7 (e) and its texts',
+    reason: '/model over a provider without a model endpoint: the title names the provider and how many models it offers ("Select <name> model (<n>)", one set of texts for every kind), and each item says the model\'s name (when it is not the id) and its description, which 3.14.0 always left empty. The ids, their order and the stored model stay',
+    accepts: (d) => acceptsStaticMenu(d),
+    mustHitProviders: ['z.ai', 'anthropic', 'openai', 'google', 'kimi', 'deepseek'],
+    mustHitKinds: ['modelmenu'],
+  },
+  {
+    id: '35c1-model-menu-fetched',
+    schema: '3.5c1 O7 (a)-(j), SCHEMA 8.3',
+    reason: '/model over a provider with a model endpoint is one way for every kind: one set of texts with the provider\'s name, the list asked at the same URL, and on a failure the models the provider lists (OpenRouter, ModelScope) or, when it lists none (custom, Ollama), one sentence with the URL, the reason, codeep provider set-url <id> <address> and the config key "model" (for Ollama also its address and OLLAMA_HOST). 3.14.0 had four flows with their own texts, and custom and Ollama stopped with a message',
+    accepts: (d) => acceptsFetchedMenu(d),
+    mustHitProviders: ['openrouter', 'modelscope', 'custom', 'ollama'],
+    mustHitKinds: ['modelmenu'],
+  },
+  {
+    id: '35c1-model-menu-unavailable',
+    schema: '3.5c1 O7 (review F09)',
+    reason: '/model for a stored provider that the source does not have says so and points at /provider, instead of opening an empty picker',
+    accepts: (d) => acceptsUnavailableMenu(d),
+    mustHitProviders: ['no-such-provider', '', ' ', 'Z.AI', 'anthropic '],
     mustHitKinds: ['modelmenu'],
   },
 ];
 
-/** The two texts of 36a-custom-address-advice, written out: the old advice and the new one. */
-export const CUSTOM_ADVICE_OLD = 'Set the base URL in /settings, or set the model directly (config key "model").';
-export const CUSTOM_ADVICE_NEW = 'Change the address with: codeep provider set-url custom <address>, or set the model directly (config key "model").';
+// ---------------------------------------------------------------- step 3.5c1: /provider and /model (the facts are written out; nothing is read from a template or from the code under test)
 
-/** 36a-custom-address-advice: a `modelmenu` case of `custom`, one notice text, whose new value is the old one with exactly the advice replaced. */
-export function acceptsCustomAdvice(d: CellDifference): boolean {
-  if (d.spec.kind !== 'modelmenu' || d.spec.provider !== 'custom') return false;
-  if (typeof d.old !== 'string' || typeof d.new !== 'string' || !d.old.endsWith(CUSTOM_ADVICE_OLD)) return false;
-  return d.new === `${d.old.slice(0, d.old.length - CUSTOM_ADVICE_OLD.length)}${CUSTOM_ADVICE_NEW}`;
+/** The separator of the parts of a picker description (U+00B7 with a space on each side). */
+export const PART = ' · ';
+
+/** The names of the 24 built-in providers as the corpus records them (the labels of /provider), written out. */
+export const PROVIDER_NAMES: Readonly<Record<string, string>> = {
+  'z.ai': 'Z.AI (ZhipuAI)',
+  'z.ai-api': 'Z.AI API (pay-per-use)',
+  'z.ai-cn': 'Z.AI China (ZhipuAI)',
+  'z.ai-cn-api': 'Z.AI China API (pay-per-use)',
+  'minimax': 'MiniMax',
+  'minimax-api': 'MiniMax API (pay-per-use)',
+  'minimax-cn': 'MiniMax China',
+  'deepseek': 'DeepSeek',
+  'kimi': 'Kimi (Moonshot) — Coding Plan',
+  'kimi-api': 'Kimi (Moonshot) API (pay-per-use)',
+  'kimi-cn': 'Kimi China (Moonshot)',
+  'grok': 'Grok (xAI)',
+  'qwen': 'Qwen (Alibaba) — Coding Plan',
+  'qwen-api': 'Qwen (Alibaba) API (pay-per-use)',
+  'qwen-token-plan': 'Qwen (Alibaba) — Token Plan',
+  'qwen-cn': 'Qwen China — Coding Plan',
+  'qwen-cn-api': 'Qwen China API (pay-per-use)',
+  'modelscope': 'ModelScope (free Qwen)',
+  'openai': 'OpenAI',
+  'anthropic': 'Anthropic',
+  'google': 'Google AI',
+  'openrouter': 'OpenRouter',
+  'ollama': 'Ollama (local)',
+  'custom': 'Custom (OpenAI-compatible)',
+};
+
+/** The built-in providers that offer two protocols the CLI can store, in the order of their files (the wire corpus' `proto` cells say the same set), written out. */
+export const TWO_PROTOCOLS: Readonly<Record<string, readonly string[]>> = {
+  'z.ai': ['openai-chat', 'anthropic'],
+  'z.ai-cn': ['openai-chat', 'anthropic'],
+  'deepseek': ['openai-chat', 'anthropic'],
+  'minimax': ['anthropic', 'openai-chat'],
+  'minimax-cn': ['anthropic', 'openai-chat'],
+};
+
+/** The protocol every /provider and /model case of identity.ts stores (`protocol: 'openai'`), in the name of the file. */
+const STORED_IN_CORPUS = 'openai-chat';
+
+/** JSON with the keys of every object sorted: how a live cell is compared with the one an entry expects (the corpus cells are canonical). */
+function canonical(value: unknown): string {
+  const sort = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(sort);
+    if (v !== null && typeof v === 'object') return Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, sort((v as Record<string, unknown>)[k])]));
+    return v;
+  };
+  return JSON.stringify(sort(value));
+}
+
+const isList = (value: unknown): value is unknown[] => Array.isArray(value);
+const notPrototype = (d: CellDifference): boolean => d.spec.cls !== 'prototype' && !PROTOTYPE_NAMES.has(d.spec.provider);
+
+/** 35c1-provider-protocols: the description an item of /provider gets, from its recorded description, for the active provider `active`. */
+export function providerItemDescription(id: string, recorded: string, active: string): string {
+  const parts = recorded === '' ? [] : [recorded];
+  const offered = Object.prototype.hasOwnProperty.call(TWO_PROTOCOLS, id) ? TWO_PROTOCOLS[id] : [];
+  if (offered.length > 1) parts.push(`protocols: ${offered.map((p) => (id === active && p === STORED_IN_CORPUS ? `${p} (in use)` : p)).join(', ')}`);
+  return parts.join(PART);
+}
+
+/** 35c1-provider-protocols: a non-prototype /provider case whose whole new case is the recorded one with every item's description as `providerItemDescription` says. */
+export function acceptsProviderProtocols(d: CellDifference): boolean {
+  if (d.spec.kind !== 'provider' || !notPrototype(d)) return false;
+  const calls = d.oldCells.calls;
+  if (!isList(calls) || calls.length !== 1 || !isList(calls[0]) || calls[0].length !== 4) return false;
+  const [what, title, items, active] = calls[0] as [unknown, unknown, unknown, unknown];
+  if (what !== 'showSelect' || title !== 'Select Provider' || !isList(items) || typeof active !== 'string') return false;
+  const expectedItems = items.map((item) => {
+    const it = asRecord(item);
+    return { ...it, description: providerItemDescription(String(it.key), String(it.description), active) };
+  });
+  if (canonical(expectedItems) === canonical(items)) return false; // nothing to excuse
+  return canonical({ ...d.oldCells, calls: [['showSelect', title, expectedItems, active]] }) === canonical(d.newCells);
+}
+
+/** The key of the `models` case of a provider (identity.ts: the registry's picker list, `[id, "name - description"]`), whose RECORDED cells give the items of a menu. */
+const modelsKey = (provider: string): string => JSON.stringify(['models', provider, '', 'catalogue', '']);
+
+let recorded: ReadonlyMap<string, Cells> | null = null;
+/**
+ * The RECORDED cells of identity.json (3.14.0), read once. The menu allowances take the expected items from here, never from the live cells of the code under test, so
+ * a change that moved the registry's model list could not drag the menu expectation along with it (step 3.5c1 review F-1, coverage D16).
+ */
+export function recordedCells(): ReadonlyMap<string, Cells> {
+  if (recorded === null) {
+    const corpus = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'identity.json'), 'utf8')) as { shapes: Cells[]; cases: Record<string, number> };
+    recorded = new Map(Object.entries(corpus.cases).map(([key, shape]) => [key, corpus.shapes[shape]]));
+  }
+  return recorded;
+}
+
+let injected: ReadonlyMap<string, Cells> | null = null;
+/** Tests of this file's predicates only: the `models` cells the menu allowances read instead of the recording (null restores the recording). */
+export function useModelsCellsForTests(cells: ReadonlyMap<string, Cells> | null): void {
+  injected = cells;
+}
+
+/** The static picker items of a provider from its RECORDED `models` case: label = id, description = the name when it is not the id, then the description; null without it. */
+export function staticMenuItems(provider: string, cells: ReadonlyMap<string, Cells> = injected ?? recordedCells()): Array<{ description: string; key: string; label: string }> | null {
+  const cell = cells.get(modelsKey(provider));
+  if (cell === undefined || !isList(cell.ret)) return null;
+  const out: Array<{ description: string; key: string; label: string }> = [];
+  for (const row of cell.ret) {
+    if (!isList(row) || typeof row[0] !== 'string' || typeof row[1] !== 'string') return null;
+    const id = row[0];
+    const at = row[1].indexOf(' - '); // "name - description": no model NAME holds " - " (checked by the predictor of step 3.5c1)
+    if (at < 0) return null;
+    const name = row[1].slice(0, at);
+    const description = row[1].slice(at + 3);
+    out.push({ description: [name !== id ? name : '', description].filter((part) => part !== '').join(PART), key: id, label: id });
+  }
+  return out;
+}
+
+/** The recorded static picker of 3.14.0: one `showSelect` "Select Model" of `[{description: '', key, label: key}]` and the stored model. Its ids, or null. */
+function recordedStaticIds(cells: Cells): string[] | null {
+  const calls = cells.calls;
+  if (!isList(calls) || calls.length !== 1 || !isList(calls[0])) return null;
+  const [what, title, items, current] = calls[0] as [unknown, unknown, unknown, unknown];
+  if (what !== 'showSelect' || title !== 'Select Model' || !isList(items) || current !== 'stored-model') return null;
+  const ids: string[] = [];
+  for (const item of items) {
+    const it = asRecord(item);
+    if (typeof it.key !== 'string' || it.label !== it.key || it.description !== '') return null;
+    ids.push(it.key);
+  }
+  return ids;
+}
+
+const STATIC_WRAP = (calls: unknown[], urls: unknown[] = []): Cells => ({ calls, ended: 'ok', urls, writes: [] });
+const menuTitle = (provider: string, count: number): string => `Select ${PROVIDER_NAMES[provider]} model (${count})`;
+
+/** 35c1-model-menu-static: a catalogue provider without a model endpoint (its recorded answer was the static picker), and the whole new case is the new static picker. */
+export function acceptsStaticMenu(d: CellDifference): boolean {
+  if (d.spec.kind !== 'modelmenu' || d.spec.cls !== 'catalogue' || !Object.prototype.hasOwnProperty.call(PROVIDER_NAMES, d.spec.provider)) return false;
+  if (Object.prototype.hasOwnProperty.call(FETCHED_MENUS, d.spec.provider)) return false;
+  const ids = recordedStaticIds(d.oldCells);
+  const items = staticMenuItems(d.spec.provider);
+  if (ids === null || items === null || canonical(items.map((i) => i.key)) !== canonical(ids)) return false;
+  if (canonical(d.oldCells.urls) !== '[]' || canonical(d.oldCells.writes) !== '[]' || d.oldCells.ended !== 'ok') return false;
+  return canonical(STATIC_WRAP([['showSelect', menuTitle(d.spec.provider, items.length), items, 'stored-model']])) === canonical(d.newCells);
+}
+
+/** The four built-in providers with a model endpoint: what each answers offline, written out (`url` is the recorded one; `listed` = it falls back to its listed models). */
+const FETCHED_MENUS: Readonly<Record<string, { listed: boolean; ollama: boolean }>> = {
+  openrouter: { listed: true, ollama: false },
+  modelscope: { listed: true, ollama: false },
+  custom: { listed: false, ollama: false },
+  ollama: { listed: false, ollama: true },
+};
+/** The address of the ollama entry in the corpus (identity.ts sets ollamaUrl to http://ollama.example.test:11434; the migration writes it with /v1). */
+const CORPUS_OLLAMA_BASE = 'http://ollama.example.test:11434/v1';
+
+/** The whole new case of /model for a provider with a model endpoint (35c1-model-menu-fetched), or null when the case is not one. */
+export function expectedFetchedMenu(provider: string, scenario: string, url: string): Cells | null {
+  if (!Object.prototype.hasOwnProperty.call(FETCHED_MENUS, provider)) return null;
+  const facts = FETCHED_MENUS[provider];
+  const name = PROVIDER_NAMES[provider];
+  const calls: unknown[] = [['notify', `Fetching models from ${name}…`]];
+  if (scenario === 'online') {
+    const id = facts.ollama ? 'llama-live' : 'live-model'; // what identity.ts' fake network answers
+    calls.push(['showSelect', menuTitle(provider, 1), [{ description: '', key: id, label: id }], 'stored-model']);
+    return STATIC_WRAP(calls, [url]);
+  }
+  if (scenario !== 'offline') return null;
+  const clause = facts.ollama ? ` Is Ollama running at ${CORPUS_OLLAMA_BASE}? Codeep asks the provider's address (codeep provider set-url changes it), not OLLAMA_HOST.` : '';
+  if (facts.listed) {
+    const items = staticMenuItems(provider);
+    if (items === null || items.length === 0) return null;
+    calls.push(['notify', `Could not list models from ${url} (no answer); showing the models ${name} lists.${clause}`]);
+    calls.push(['showSelect', menuTitle(provider, items.length), items, 'stored-model']);
+  } else {
+    calls.push(['notify', `Could not list models from ${url} (no answer), and ${name} lists none. Change the address with: codeep provider set-url ${provider} <address>, or set the model directly (config key "model").${clause}`]);
+  }
+  return STATIC_WRAP(calls, [url]);
+}
+
+/** 35c1-model-menu-fetched: one of the four, the recorded case asked ONE URL, and the whole new case is `expectedFetchedMenu` at that same URL. */
+export function acceptsFetchedMenu(d: CellDifference): boolean {
+  if (d.spec.kind !== 'modelmenu' || d.spec.cls !== 'catalogue') return false;
+  const urls = d.oldCells.urls;
+  if (!isList(urls) || urls.length !== 1 || typeof urls[0] !== 'string' || canonical(d.oldCells.writes) !== '[]') return false;
+  const expected = expectedFetchedMenu(d.spec.provider, d.spec.scenario, urls[0]);
+  return expected !== null && canonical(expected) === canonical(d.newCells);
+}
+
+/** 35c1-model-menu-unavailable: a stored provider the source does not have (class unknown; a prototype name is 15-prototype-providers'), recorded as the EMPTY static picker. */
+export function acceptsUnavailableMenu(d: CellDifference): boolean {
+  if (d.spec.kind !== 'modelmenu' || d.spec.cls !== 'unknown' || !notPrototype(d)) return false;
+  const ids = recordedStaticIds(d.oldCells);
+  if (ids === null || ids.length !== 0 || canonical(d.oldCells.urls) !== '[]' || canonical(d.oldCells.writes) !== '[]') return false;
+  return canonical(STATIC_WRAP([['notify', `Provider "${d.spec.provider}" is not available: choose one with /provider.`]])) === canonical(d.newCells);
 }
 
 /** The id of the one allowance that accepts the difference, or null (none, or more than one). */

@@ -187,7 +187,6 @@ export const COMMANDS: CommandDef[] = [
   // ── settings ───────────────────────────────────────────────────────────────
   { name: 'provider', description: 'Change AI provider', category: 'settings' },
   { name: 'model', description: 'Change model', category: 'settings', usage: ['<name>'] },
-  { name: 'protocol', description: 'Switch API protocol', category: 'settings' },
   { name: 'lang', description: 'Set response language', category: 'settings' },
   { name: 'grant', description: 'Grant write permission', category: 'settings' },
   { name: 'login', aliases: ['apikey'], description: 'Login with API key', category: 'settings' },
@@ -424,8 +423,8 @@ export const HELP_LAYOUT: HelpCategorySpec[] = [
     items: [
       { key: '/provider', description: 'Change AI provider' },
       { key: '/model', description: 'Change model' },
+      { key: '/provider use <id> [protocol]', description: 'Switch provider, and its protocol (openai-chat or anthropic) when it offers two' },
       { key: '/model <name>', description: 'Load saved profile (e.g. /model fast)' },
-      { key: '/protocol', description: 'Switch API protocol' },
       { key: '/lang', description: 'Set response language' },
       { key: '/grant', description: 'Grant write permission' },
       { key: '/login', description: 'Login with API key' },
@@ -499,12 +498,12 @@ export const HELP_LAYOUT: HelpCategorySpec[] = [
   {
     title: 'Ollama (Local AI)',
     items: [
-      { key: '/provider', description: 'Select "ollama" for local models' },
-      { key: '/settings > Ollama URL', description: 'Set URL (default: http://localhost:11434)' },
-      { key: '/model', description: 'Pick installed Ollama model dynamically' },
-      { key: '/model pull <model>', description: 'Pull an Ollama model (local Ollama only)' },
-      { key: '/model browse', description: 'Browse recommended local coding models and pull one' },
-      { key: '/model rm <model>', description: 'Remove a locally-installed Ollama model (local only)' },
+      { key: '/provider', description: 'Pick an Ollama provider for local models' },
+      { key: 'codeep provider set-url <id> <address>', description: 'Change the address of a provider (in a terminal)' },
+      { key: '/model', description: 'Pick a model: an Ollama provider lists the installed ones' },
+      { key: '/model pull <model>', description: 'Pull a model with an Ollama provider (local Ollama only)' },
+      { key: '/model browse', description: 'Browse recommended local coding models and pull one (Ollama provider)' },
+      { key: '/model rm <model>', description: 'Remove a model with an Ollama provider (local Ollama only)' },
       { key: 'OLLAMA_HOST=0.0.0.0', description: 'Required env var for remote Ollama access' },
     ],
   },

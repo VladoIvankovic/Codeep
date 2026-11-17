@@ -74,20 +74,7 @@ describe('config utilities', () => {
     });
   });
 
-  describe('protocols', () => {
-    const PROTOCOLS: Record<string, string> = {
-      'openai': 'OpenAI Compatible',
-      'anthropic': 'Anthropic Protocol',
-    };
-
-    it('should support openai protocol', () => {
-      expect(PROTOCOLS['openai']).toBe('OpenAI Compatible');
-    });
-
-    it('should support anthropic protocol', () => {
-      expect(PROTOCOLS['anthropic']).toBe('Anthropic Protocol');
-    });
-  });
+  // (a local copy of the /protocol picker's labels stood here; the table went with /protocol in step 3.5c1, review E-1)
 
   describe('config schema validation', () => {
     it('should have valid default values', () => {

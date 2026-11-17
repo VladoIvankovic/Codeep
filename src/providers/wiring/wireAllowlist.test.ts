@@ -4,7 +4,8 @@
  * exactly one entry.
  */
 import { describe, expect, it } from 'vitest';
-import { ALLOWANCES, acceptsForcedResponsesProxy, acceptsRefusedBase, cannotCallToolsOnChat, classify, oldThrew, sameAsUnknownProvider, unknownProviderKey, PROTOTYPE_NAMES } from './wireAllowlist';
+import { ALLOWANCES, acceptsForcedResponsesProxy, acceptsRefusedBase, cannotCallToolsOnChat, classify, oldThrew, sameAsUnknownProvider, unknownProviderKey, PROTOCOL_REDIRECT, PROTOTYPE_NAMES } from './wireAllowlist';
+import { removedCommandMessage } from '../../renderer/commands/removed';
 import type { Cells, CellDifference, Kind, WSpec } from './wire';
 import { keyOf } from './wire';
 
@@ -19,8 +20,9 @@ const allowance = (id: string) => ALLOWANCES.filter((a) => a.id === id);
 const classifyWith = (id: string, d: CellDifference, map: ReadonlyMap<string, Cells>) => classify(d, map, allowance(id));
 
 describe('the list', () => {
-  it('has the four entries of step 3.3d, the one of 3.3e, the one of 3.5b1 and the two of 3.6a, once each', () => {
-    expect(ALLOWANCES.map((a) => a.id)).toEqual(['15-prototype-wire', '15-prototype-run', '12-validate-ollama-no-auth', '15-prototype-stored-protocol', '5-tools-on-chat', '35b1-fallback-protocol', '36a-refused-base', '36a-forced-responses-proxy']);
+  // re-pinned in step 3.5c1: 35b1-fallback-protocol retired (it could accept nothing once /protocol was removed), 35c1-protocol-removed in its place
+  it('has the four entries of step 3.3d, the one of 3.3e, the one of 3.5c1 and the two of 3.6a, once each', () => {
+    expect(ALLOWANCES.map((a) => a.id)).toEqual(['15-prototype-wire', '15-prototype-run', '12-validate-ollama-no-auth', '15-prototype-stored-protocol', '5-tools-on-chat', '35c1-protocol-removed', '36a-refused-base', '36a-forced-responses-proxy']);
   });
   it('every entry names its reason and at least one provider it must hit', () => {
     for (const a of ALLOWANCES) {
@@ -299,38 +301,48 @@ describe('12-validate-ollama-no-auth: Ollama\'s key check has no Authorization h
   });
 });
 
-describe('35b1-fallback-protocol: the fallback of getCurrentProvider also writes the protocol the fallback provider starts on (O6(d))', () => {
+// Step 3.5c1: 35b1-fallback-protocol was RETIRED (/protocol is a removed command and calls getCurrentProvider no more, so the entry could accept nothing; its cells are
+// 35c1-protocol-removed's). Its negative controls went with it; the controls below are those of the entry that replaced it.
+describe('35c1-protocol-removed: every /protocol case answers with the removed-command sentence and writes nothing (step 3.5c1 O4, O10)', () => {
   const select: unknown[] = [['showSelect', 'Select Protocol', [{ key: 'openai', label: 'OpenAI Compatible' }, { key: 'anthropic', label: 'Anthropic Protocol' }], 'openai']];
-  const oldCells: Cells = { calls: select, ended: 'ok', writes: [['provider', 'z.ai']] };
-  const newCells: Cells = { calls: select, ended: 'ok', writes: [['provider', 'z.ai'], ['protocol', 'openai']] };
-  const s = (provider: string, scenario = 'undefined', cls = 'unknown', kind: Kind = 'protocol'): WSpec => ({ kind, provider, model: '', cls, scenario });
-  const run = (spec_: WSpec, before: Cells = oldCells, after: Cells = newCells, field = 'writes[1][1]') => classifyWith('35b1-fallback-protocol', diff(spec_, field, '<absent>', 'openai', before, after), live([]));
+  const only: unknown[] = [['notify', 'Grok (xAI) only supports OpenAI Compatible protocol']];
+  const newCells: Cells = { calls: [['notify', PROTOCOL_REDIRECT]], ended: 'ok', writes: [] };
+  const s = (provider: string, scenario = 'openai', cls = 'catalogue', kind: Kind = 'protocol'): WSpec => ({ kind, provider, model: '', cls, scenario });
+  const run = (spec_: WSpec, before: Cells, after: Cells = newCells, field = 'calls[0][1]') => classifyWith('35c1-protocol-removed', diff(spec_, field, 'x', 'y', before, after), live([]));
 
-  it('accepts the real shape: a provider that does not exist, no stored protocol, the one extra write', () => {
-    for (const [provider, cls] of [['no-such-provider', 'unknown'], ['', 'unknown'], ['Z.AI', 'unknown'], ['constructor', 'prototype'], ['__proto__', 'prototype']]) {
-      expect(run(s(provider, 'undefined', cls)), provider).toBe('35b1-fallback-protocol');
-      expect(run(s(provider, 'undefined', cls), oldCells, newCells, 'writes[1][0]'), provider).toBe('35b1-fallback-protocol');
-    }
+  it('the sentence written out here is the one of the removed-command table, and it names /provider use with an example', () => {
+    expect(removedCommandMessage('protocol')).toBe(PROTOCOL_REDIRECT);
+    expect(PROTOCOL_REDIRECT).toContain('/provider use <id> <protocol>');
+    expect(PROTOCOL_REDIRECT).toContain('/provider use z.ai anthropic');
   });
-  it('is not about a provider that exists (the catalogue ones have no fallback)', () => {
-    expect(run(s('z.ai', 'undefined', 'catalogue'))).toBeNull();
-    expect(run(s('anthropic', 'undefined', 'catalogue'))).toBeNull();
+  it('accepts the real shapes: the picker or "only supports", with no write or with the fallback write of a provider that does not exist', () => {
+    expect(run(s('z.ai'), { calls: select, ended: 'ok', writes: [] })).toBe('35c1-protocol-removed');
+    expect(run(s('grok'), { calls: only, ended: 'ok', writes: [] })).toBe('35c1-protocol-removed');
+    expect(run(s('no-such-provider', 'undefined', 'unknown'), { calls: select, ended: 'ok', writes: [['provider', 'z.ai']] }, newCells, 'writes[0][1]')).toBe('35c1-protocol-removed');
+    expect(run(s('constructor', 'anthropic', 'prototype'), { calls: select, ended: 'ok', writes: [['provider', 'z.ai']] })).toBe('35c1-protocol-removed');
   });
-  it('is not about a stored protocol that is there (z.ai offers openai and anthropic, so nothing is written for them), nor garbage', () => {
-    for (const scenario of ['openai', 'anthropic', 'garbage', 'constructor', 'responses', 'openai-chat']) expect(run(s('no-such-provider', scenario)), scenario).toBeNull();
+  it('accepts only the exact new case: another sentence, an "Unknown command", a write, an extra call or an error are not excused', () => {
+    const before: Cells = { calls: select, ended: 'ok', writes: [] };
+    expect(run(s('z.ai'), before, { ...newCells, calls: [['notify', 'Unknown command: /protocol']] })).toBeNull();
+    expect(run(s('z.ai'), before, { ...newCells, calls: [['notify', `${PROTOCOL_REDIRECT} `]] })).toBeNull();
+    expect(run(s('z.ai'), before, { ...newCells, calls: [] })).toBeNull();
+    expect(run(s('z.ai'), before, { ...newCells, calls: [['notify', PROTOCOL_REDIRECT], ['notify', PROTOCOL_REDIRECT]] })).toBeNull();
+    expect(run(s('z.ai'), before, { ...newCells, writes: [['provider', 'z.ai']] })).toBeNull();
+    expect(run(s('z.ai'), before, { ...newCells, writes: [['protocol', 'openai']] })).toBeNull();
+    expect(run(s('z.ai'), before, { ...newCells, ended: 'throw: boom' })).toBeNull();
+    expect(run(s('z.ai'), before, { ...newCells, calls: [['showSelect', 'Select Protocol', [], 'openai']] })).toBeNull();
   });
-  it('accepts only this write: another protocol, another fallback provider, a third write or a moved cell are not excused', () => {
-    const other = (writes: unknown[], more: Partial<Cells> = {}): Cells => ({ ...newCells, writes, ...more });
-    expect(run(s('no-such-provider'), oldCells, other([['provider', 'z.ai'], ['protocol', 'anthropic']]))).toBeNull();
-    expect(run(s('no-such-provider'), oldCells, other([['provider', 'kimi'], ['protocol', 'openai']]))).toBeNull();
-    expect(run(s('no-such-provider'), oldCells, other([['provider', 'z.ai'], ['protocol', 'openai'], ['model', 'x']]))).toBeNull();
-    expect(run(s('no-such-provider'), oldCells, other([['protocol', 'openai'], ['provider', 'z.ai']]))).toBeNull();
-    expect(run(s('no-such-provider'), oldCells, other(newCells.writes as unknown[], { ended: 'throw: boom' }))).toBeNull();
-    expect(run(s('no-such-provider'), oldCells, other(newCells.writes as unknown[], { calls: [] }))).toBeNull();
-    expect(run(s('no-such-provider'), { ...oldCells, writes: [['provider', 'z.ai'], ['model', 'm']] })).toBeNull();
+  it('is about recorded /protocol answers only: another recorded shape or another recorded write is not excused', () => {
+    expect(run(s('z.ai'), { calls: [['notify', 'something else']], ended: 'ok', writes: [] })).toBeNull();
+    expect(run(s('z.ai'), { calls: [['showSelect', 'Select Provider', [], 'z.ai']], ended: 'ok', writes: [] })).toBeNull();
+    expect(run(s('z.ai'), { calls: [...select, ...select], ended: 'ok', writes: [] })).toBeNull();
+    expect(run(s('z.ai'), { calls: select, ended: 'ok', writes: [['provider', 'kimi']] })).toBeNull();
+    expect(run(s('z.ai'), { calls: select, ended: 'ok', writes: [['provider', 'z.ai'], ['protocol', 'openai']] })).toBeNull();
+    expect(run(s('z.ai'), { calls: select, ended: 'throw: x', writes: [] })).toBeNull();
   });
-  it('is limited to /protocol: a set, fn or persona case with the same shape is not excused', () => {
-    for (const kind of ['set', 'fn', 'persona', 'delegate', 'validate'] as Kind[]) expect(run(s('no-such-provider', 'undefined', 'unknown', kind)), kind).toBeNull();
+  it('is limited to the kind protocol: a set, fn, thinking or persona case with the same cells is not excused', () => {
+    const before: Cells = { calls: select, ended: 'ok', writes: [] };
+    for (const kind of ['set', 'fn', 'persona', 'delegate', 'validate', 'thinking'] as Kind[]) expect(run(s('z.ai', 'openai', 'catalogue', kind), before), kind).toBeNull();
   });
 });
 

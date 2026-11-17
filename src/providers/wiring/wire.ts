@@ -16,7 +16,7 @@
  *   agentwire  agentOpenAIWire (config/index.ts) and the two inline decisions of runAgent (agent.ts), over env, config, address
  *   thinking   /thinking <tier> and /thinking status: the wire and the agent-turn note in the text
  *   agentchat  agentChat() with a fake network: which URL, with tools or in text format, streamed or not
- *   protocol   /protocol: the items it offers
+ *   protocol   /protocol: the items it offered (3.14.0); since step 3.5c1 a removed command, whose sentence the case waits for
  *   set        setProvider: the stored protocol and the return value
  *   delegate   resolveDelegateModel, persona resolvePersonalityRuntimeModel: the protocol of the runtime
  *   validate   validateApiKey: the protocol of its one request
@@ -424,6 +424,9 @@ export async function runCase(spec: WSpec): Promise<Cells> {
       reset({ provider, model: 'stored-model', protocol: STORED[scenario] });
       const { ctx, calls } = recordingContext();
       const ended = await attemptAsync(async () => { await handleCommand('protocol', [], ctx); return 'ok'; });
+      // Step 3.5c1 (O4, O10; review F01): /protocol is a REMOVED command, and the dispatcher sends a removed name's sentence AFTER handleCommand returned (its `default:`
+      // looks for a skill of that name first and does not await it). The matrix is pinned, so the kind stays; it waits for that sentence, at most 2 s, then records.
+      for (let waited = 0; calls.length === 0 && waited < 2000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
       return { ended, calls, writes: writesCell() };
     }
     case 'set': {

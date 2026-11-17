@@ -15,10 +15,10 @@
  *    `getProviderMcpEndpoints` is KEPT (hosted tools). The table must be exactly equal to the measured numbers.
  * 3. Behaviour is not keyed on a provider's NAME. A comparison of a provider id with the id of a built-in provider (idLiterals.ts has the rule: `providerId === 'ollama'`,
  *    `config.get('provider') !== 'x'`, `case 'x':` over such an expression; not protocols, not kinds, not sub-command names) is counted per file (RESIDUAL_ID_LITERALS),
- *    and what is left is two files: config/index.ts (3: the address overrides of `ollama`, `custom` and `openai`, 3.6; the `z.ai` of the key variables went in
- *    3.4) and renderer/commands.ts (4: the model-list flows of `modelscope` and `custom`, 3.5). The ids come from the registry, not from a list written here.
+ *    and nothing is left: config/index.ts lost its 3 (the address overrides of `ollama`, `custom` and `openai`) in 3.6a, renderer/commands.ts its 4 (the model-list
+ *    flows of `modelscope` and `custom`) in 3.5c1. The ids come from the registry, not from a list written here.
  * 3a. (step 3.5a N10) Nor by a TABLE keyed by names: an object literal with two or more keys that are ids of built-in providers is counted per file (RESIDUAL_ID_TABLES; `buildIdentityLine`
- *    had one until 3.5a). Measured: one, `PROTOCOLS` in config/index.ts, a table of protocol names. NOT seen (written in idLiterals.ts): a Set, array or Map of ids (the order lists of the
+ *    had one until 3.5a). Measured: none since 3.5c1 (`PROTOCOLS` of config/index.ts, a table of protocol names, left with the protocol command). NOT seen (written in idLiterals.ts): a Set, array or Map of ids (the order lists of the
  *    registry, three lists in utils/mcpIntegration.ts for the hosted tools of phases 5 and 6), a table built by code, computed keys.
  * 3b. (step 3.4, keysGuard.ts, its own file and test) Only config/index.ts, config/configStore.ts and utils/telegramCredentials.ts may import utils/keychain, and no
  *    production file names a key variable of the registry (`process.env.OPENAI_API_KEY`...): keys are asked for through the (provider, origin) resolver.
@@ -599,12 +599,9 @@ export interface IdLiteralUse {
  */
 // (step 3.6a) The row of src/config/index.ts went: the three address overrides of resolveBaseUrl (`ollama` <- ollamaUrl, `custom` <- customBaseUrl, `openai` <- OPENAI_BASE_URL)
 // left the path of a request; the migration (config/providerMigration.ts) writes them into the providers file once.
-export const RESIDUAL_ID_LITERALS: Readonly<Record<string, IdLiteralUse>> = {
-  'src/renderer/commands.ts': {
-    uses: 4,
-    reason: 'the model-list flows of `modelscope` and `custom` in /provider and /model: `hasOwnFlow` (2 comparisons), the modelscope flow, the custom flow (step 3.5: `models.endpoint` of the provider file)',
-  },
-};
+// (step 3.5c1 O7, O11) The row of src/renderer/commands.ts went: /model fetches every list from `models.endpoint` by kind (renderer/commands/modelMenu.ts), so its four comparisons
+// with `modelscope` and `custom` are gone. The table is EMPTY: any comparison of a provider id with a built-in id in production code fails the test.
+export const RESIDUAL_ID_LITERALS: Readonly<Record<string, IdLiteralUse>> = {};
 
 /** What differs between the id-literal counts measured in the tree and the table (empty when exactly equal). Pure, so the test can attack it with made-up numbers. */
 export function idLiteralMismatches(measured: Readonly<Record<string, number>>, table: Readonly<Record<string, IdLiteralUse>> = RESIDUAL_ID_LITERALS): string[] {
@@ -631,12 +628,8 @@ export interface IdTableUse {
  * The table of step 3.5a (N10): object literals keyed by provider ids (idLiterals.ts `scanIdTables`), per file, with the reason. Measured on the tree at 3.5a: one, and it is not a table of
  * providers (see the reason). `buildIdentityLine`'s `known` table, which the comparison rule could not see, went in 3.5a.
  */
-export const RESIDUAL_ID_TABLES: Readonly<Record<string, IdTableUse>> = {
-  'src/config/index.ts': {
-    tables: 1,
-    reason: '`PROTOCOLS`, the display names of the two STORED PROTOCOLS (`openai`, `anthropic`), which are also ids of two built-in providers; a table of protocols, not of providers',
-  },
-};
+// (step 3.5c1 O4, O11) The row of src/config/index.ts went with `PROTOCOLS` (the labels of the protocol command, which was removed). The table is EMPTY.
+export const RESIDUAL_ID_TABLES: Readonly<Record<string, IdTableUse>> = {};
 
 /** What differs between the id-table counts measured in the tree and the table (empty when exactly equal). Pure, so the test can attack it with made-up numbers. */
 export function idTableMismatches(measured: Readonly<Record<string, number>>, table: Readonly<Record<string, IdTableUse>> = RESIDUAL_ID_TABLES): string[] {

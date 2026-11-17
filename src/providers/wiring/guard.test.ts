@@ -536,7 +536,7 @@ describe('3.3d: the table of residual uses of the old identity names is updated 
       'src/utils/mcpIntegration.ts': 4,
     });
   });
-  it('the four files that used getProvider for the wire no longer do: setProvider, resolveDelegateModel, resolvePersonalityRuntimeModel, /protocol', () => {
+  it('the four files that used getProvider for the wire no longer do: setProvider, resolveDelegateModel, resolvePersonalityRuntimeModel, and the protocol picker of renderer/commands.ts (a removed command since step 3.5c1)', () => {
     const { residual } = scanTree(root);
     for (const file of ['src/renderer/commands.ts', 'src/utils/agent.ts', 'src/utils/personalities.ts', 'src/config/index.ts']) expect(residual, file).not.toHaveProperty([file]);
     expect(residual).toEqual({ 'src/utils/mcpIntegration.ts': 4 });
@@ -615,15 +615,15 @@ describe('3.3f: the allowed lists, the id-literal table and the single-argument 
     expect(real.violations).toEqual([]);
   });
 
-  // Re-pinned in step 3.6a: config/index.ts had 3 (the overrides of resolveBaseUrl), which the step removed; only renderer/commands.ts is left.
-  it('the id literals that are left are exactly the table: renderer/commands.ts 4 (config/index.ts lost its 3 in step 3.6a), and nothing in api, agentChat, agentStream, agent, main', () => {
-    expect(real.idLiterals).toEqual({ 'src/renderer/commands.ts': 4 });
+  // Re-pinned in step 3.6a: config/index.ts had 3 (the overrides of resolveBaseUrl), which the step removed.
+  // Re-pinned in step 3.5c1 (O11): renderer/commands.ts lost its 4 (the model-list flows of modelscope and custom; /model fetches by kind from models.endpoint), so NOTHING is left
+  // and the table is empty; the renderer modules of /provider and /model (commands/providerMenu.ts, commands/modelMenu.ts) have none either.
+  it('no id literal is left anywhere in production code: the table is empty (renderer/commands.ts lost its 4 in step 3.5c1, config/index.ts its 3 in step 3.6a)', () => {
+    expect(real.idLiterals).toEqual({});
+    expect(real.idHits).toEqual([]);
     expect(idLiteralMismatches(real.idLiterals)).toEqual([]);
-    expect(Object.fromEntries(Object.entries(RESIDUAL_ID_LITERALS).map(([file, entry]) => [file, entry.uses]))).toEqual({ 'src/renderer/commands.ts': 4 });
-    // the hits behind the numbers: the ids the SPEC names
-    expect(real.idHits.filter((h) => h.file === 'src/config/index.ts')).toEqual([]);
-    expect(real.idHits.filter((h) => h.file === 'src/renderer/commands.ts').map((h) => h.id).sort()).toEqual(['custom', 'modelscope', 'modelscope', 'custom'].sort());
-    for (const file of ['src/api/index.ts', 'src/utils/agentChat.ts', 'src/utils/agentStream.ts', 'src/utils/agent.ts', 'src/renderer/main.ts']) expect(real.idLiterals, file).not.toHaveProperty([file]);
+    expect(RESIDUAL_ID_LITERALS).toEqual({});
+    for (const file of ['src/renderer/commands.ts', 'src/renderer/commands/modelMenu.ts', 'src/renderer/commands/providerMenu.ts', 'src/config/modelList.ts', 'src/api/index.ts', 'src/utils/agentChat.ts', 'src/utils/agentStream.ts', 'src/utils/agent.ts', 'src/renderer/main.ts']) expect(real.idLiterals, file).not.toHaveProperty([file]);
   });
 
   it('the ids the rule looks for come from the registry: all 24 built-in providers', () => {
@@ -783,11 +783,11 @@ describe('3.3f: attempts to get round the guard, on COPIES of the source (a scra
     try {
       const scan = scanTree(dir, WATCHED, new Set(['ollama', 'z.ai', 'custom', 'openai', 'google']));
       expect(scan.idLiterals).toEqual({ 'src/api/a.ts': 1, 'src/config/index.ts': 5 });
-      // re-pinned in step 3.6a: config/index.ts has no entry in the table any more (its 3 comparisons went), so 5 there is 5 with no entry
+      // re-pinned in step 3.6a: config/index.ts has no entry in the table any more (its 3 comparisons went), so 5 there is 5 with no entry;
+      // re-pinned in step 3.5c1: the table is empty, so there is no stale excuse of renderer/commands.ts to report either
       expect(idLiteralMismatches(scan.idLiterals)).toEqual([
         'src/api/a.ts: 1 comparison(s) of a provider id with a built-in id and no entry in the table',
         'src/config/index.ts: 5 comparison(s) of a provider id with a built-in id and no entry in the table',
-        'src/renderer/commands.ts: no comparison left, the table still excuses 4 (remove the entry)',
       ]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -804,14 +804,20 @@ describe('3.3f: attempts to get round the guard, on COPIES of the source (a scra
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  // re-pinned in step 3.6a: the table holds renderer/commands.ts only (4); the same four kinds of mismatch, said about it
-  it('the table still excuses a use that went away: an entry with no measured comparison is reported (a stale excuse)', () => {
-    expect(idLiteralMismatches({})).toEqual(['src/renderer/commands.ts: no comparison left, the table still excuses 4 (remove the entry)']);
-    expect(idLiteralMismatches({ 'src/renderer/commands.ts': 3 })).toEqual(['src/renderer/commands.ts: 3 comparison(s), the table still excuses 4 (update the table)']);
-    expect(idLiteralMismatches({ 'src/renderer/commands.ts': 5 })).toEqual(['src/renderer/commands.ts: 5 comparison(s), the table excuses 4']);
-    expect(idLiteralMismatches({ 'src/renderer/commands.ts': 4 })).toEqual([]);
-    expect(idLiteralMismatches({ 'src/config/index.ts': 3, 'src/renderer/commands.ts': 4 })).toEqual(['src/config/index.ts: 3 comparison(s) of a provider id with a built-in id and no entry in the table']);
+  // re-pinned in step 3.6a: the table held renderer/commands.ts only (4). Re-pinned in step 3.5c1: the REAL table is empty, so the four kinds of mismatch are said
+  // against an explicit table of the same shape (the 3.6a one), and the empty table itself is checked: it excuses nothing and reports nothing when nothing is measured.
+  it('the table still excuses a use that went away: an entry with no measured comparison is reported (a stale excuse); the empty table excuses nothing', () => {
+    const old = { 'src/renderer/commands.ts': { uses: 4, reason: 'the model-list flows of modelscope and custom (until step 3.5c1)' } };
+    expect(idLiteralMismatches({}, old)).toEqual(['src/renderer/commands.ts: no comparison left, the table still excuses 4 (remove the entry)']);
+    expect(idLiteralMismatches({ 'src/renderer/commands.ts': 3 }, old)).toEqual(['src/renderer/commands.ts: 3 comparison(s), the table still excuses 4 (update the table)']);
+    expect(idLiteralMismatches({ 'src/renderer/commands.ts': 5 }, old)).toEqual(['src/renderer/commands.ts: 5 comparison(s), the table excuses 4']);
+    expect(idLiteralMismatches({ 'src/renderer/commands.ts': 4 }, old)).toEqual([]);
+    expect(idLiteralMismatches({ 'src/config/index.ts': 3, 'src/renderer/commands.ts': 4 }, old)).toEqual(['src/config/index.ts: 3 comparison(s) of a provider id with a built-in id and no entry in the table']);
     expect(idLiteralMismatches({ a: 1 }, { a: { uses: 1, reason: ' ' } })).toEqual(['a: an entry needs at least one comparison and a reason']);
+    // the real, empty table: nothing measured is nothing to say; any comparison anywhere is one with no entry
+    expect(idLiteralMismatches({})).toEqual([]);
+    expect(idLiteralMismatches({ 'src/renderer/commands.ts': 4 })).toEqual(['src/renderer/commands.ts: 4 comparison(s) of a provider id with a built-in id and no entry in the table']);
+    expect(idLiteralMismatches({ 'src/renderer/commands/modelMenu.ts': 1 })).toEqual(['src/renderer/commands/modelMenu.ts: 1 comparison(s) of a provider id with a built-in id and no entry in the table']);
   });
 
   it('the guard is for production only: the same attempts in an ORACLE file or in a test are not scanned for uses (an oracle file is scanned for re-exports)', () => {
@@ -841,14 +847,14 @@ describe('3.5a N10: object literals keyed by provider ids', () => {
   };
   const BASE = { 'src/config/providers.ts': 'export function getProvider() {}\nexport const PROVIDERS = {};\n', 'src/utils/tokenTracker.ts': 'export function recordTokenUsage() {}\n' };
 
-  it('on the real tree there is exactly one: `PROTOCOLS` of config/index.ts, a table of the two protocol names that are also provider ids; the table of display names of api/index.ts is gone', () => {
-    expect(real.idTables).toEqual({ 'src/config/index.ts': 1 });
+  // Re-pinned in step 3.5c1 (O4, O11): `PROTOCOLS` of config/index.ts, the one table there was, left with the protocol command; the table is empty.
+  it('on the real tree there is none: `PROTOCOLS` of config/index.ts went with the protocol command (step 3.5c1); the table of display names of api/index.ts is gone', () => {
+    expect(real.idTables).toEqual({});
+    expect(real.idTableHits).toEqual([]);
     expect(idTableMismatches(real.idTables)).toEqual([]);
-    expect(real.idTableHits).toHaveLength(1);
-    expect(real.idTableHits[0].ids).toEqual(['openai', 'anthropic']);
-    expect(real.idTableHits[0].text).toContain("'OpenAI Compatible'");
-    expect(Object.fromEntries(Object.entries(RESIDUAL_ID_TABLES).map(([file, entry]) => [file, entry.tables]))).toEqual({ 'src/config/index.ts': 1 });
+    expect(RESIDUAL_ID_TABLES).toEqual({});
     expect(real.idTables).not.toHaveProperty(['src/api/index.ts']);
+    expect(real.idTables).not.toHaveProperty(['src/config/index.ts']);
   });
 
   it('a table ADDED to a new file or to an old one is counted and fails the comparison with the table; one that went leaves a stale entry', () => {
@@ -860,13 +866,20 @@ describe('3.5a N10: object literals keyed by provider ids', () => {
     try {
       const scan = scanTree(dir, WATCHED, new Set(['ollama', 'z.ai', 'custom', 'openai', 'google', 'anthropic']));
       expect(scan.idTables).toEqual({ 'src/api/a.ts': 1, 'src/config/index.ts': 2 });
+      // re-pinned in step 3.5c1: the real table is empty, so both files are tables with no entry; the other kinds of mismatch are said against the 3.5a table (explicit)
       expect(idTableMismatches(scan.idTables)).toEqual([
+        'src/api/a.ts: 1 object literal(s) keyed by built-in provider ids and no entry in the table',
+        'src/config/index.ts: 2 object literal(s) keyed by built-in provider ids and no entry in the table',
+      ]);
+      const old = { 'src/config/index.ts': { tables: 1, reason: '`PROTOCOLS` (until step 3.5c1)' } };
+      expect(idTableMismatches(scan.idTables, old)).toEqual([
         'src/api/a.ts: 1 object literal(s) keyed by built-in provider ids and no entry in the table',
         'src/config/index.ts: 2 table(s), the table excuses 1',
       ]);
+      expect(idTableMismatches({}, old)).toEqual(['src/config/index.ts: no table left, the table still excuses 1 (remove the entry)']);
+      expect(idTableMismatches({ 'src/config/index.ts': 0 }, old)).toEqual(['src/config/index.ts: 0 table(s), the table still excuses 1 (update the table)']);
     } finally { rmSync(dir, { recursive: true, force: true }); }
-    expect(idTableMismatches({})).toEqual(['src/config/index.ts: no table left, the table still excuses 1 (remove the entry)']);
-    expect(idTableMismatches({ 'src/config/index.ts': 0 })).toEqual(['src/config/index.ts: 0 table(s), the table still excuses 1 (update the table)']);
+    expect(idTableMismatches({})).toEqual([]);
   });
 
   it('an entry needs a reason and at least one table', () => {

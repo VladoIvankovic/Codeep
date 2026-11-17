@@ -4,7 +4,7 @@
  * matching widening mutant (evidence/mutate33c.py). Written together with the entries, not after them.
  */
 import { describe, expect, it } from 'vitest';
-import { acceptsCustomAdvice, ALLOWANCES, classify, CUSTOM_ADVICE_NEW, CUSTOM_ADVICE_OLD, isQueryStripped, PROTOTYPE_NAMES, sameAsUnknownProvider, unknownProviderKey } from './identityAllowlist';
+import { ALLOWANCES, classify, expectedFetchedMenu, isQueryStripped, PART, PROTOTYPE_NAMES, providerItemDescription, recordedCells, sameAsUnknownProvider, staticMenuItems, TWO_PROTOCOLS, unknownProviderKey, useModelsCellsForTests } from './identityAllowlist';
 import type { Allowance } from './identityAllowlist';
 import { differences, keyOf, specOf } from './identity';
 import type { CellDifference, Cells, ISpec, Kind } from './identity';
@@ -335,22 +335,183 @@ describe('34-pull-bound-records: the writes of a key sync lose the 3.x index, a 
   });
 });
 
-describe('36a-custom-address-advice (step 3.6a): the advice of /model for custom, and nothing else', () => {
-  const s: ISpec = { kind: 'modelmenu', provider: 'custom', model: '', cls: 'catalogue', scenario: 'offline' };
-  const head = 'Could not list models from http://custom.example.test/v1. ';
-  const d = (spec: ISpec, old: unknown, now: unknown): CellDifference => ({ key: keyOf(spec), spec, field: 'calls[1][1]', old, new: now, oldCells: {}, newCells: {} });
+// Step 3.5c1: 36a-custom-address-advice was RETIRED (the /model sentence for custom is now the generic one of 35c1-model-menu-fetched; the entry could accept nothing).
+// Its controls went with it. Below: the controls of the four entries of step 3.5c1, each attacked with the ways a predicate could be widened.
 
-  it('accepts the real example (before -> after)', () => {
-    expect(acceptsCustomAdvice(d(s, head + CUSTOM_ADVICE_OLD, head + CUSTOM_ADVICE_NEW))).toBe(true);
-    expect(classify(d(s, head + CUSTOM_ADVICE_OLD, head + CUSTOM_ADVICE_NEW), new Map())).toBe('36a-custom-address-advice');
+const SEL = 'Select Provider';
+const providerItem = (key: string, description: string, label = `Name ${key}`) => ({ description, key, label });
+
+describe('35c1-provider-protocols: /provider names the two protocols of a provider, the one in use on the active item, nothing else', () => {
+  const s = (provider = 'z.ai', cls = 'catalogue', kind: Kind = 'provider'): ISpec => ({ kind, provider, model: '', cls, scenario: '' });
+  const oldItems = [providerItem('anthropic', 'Claude AI models'), providerItem('z.ai', 'GLM Coding Plan'), providerItem('minimax', 'MiniMax Coding Plan'), providerItem('grok', '')];
+  const oldCells = (active = 'z.ai', writes: unknown[] = []): Cells => ({ calls: [['showSelect', SEL, oldItems, active]], ended: 'ok', urls: [], writes });
+  const newItems = (active = 'z.ai') => [
+    providerItem('anthropic', 'Claude AI models'),
+    providerItem('z.ai', `GLM Coding Plan${PART}protocols: openai-chat${active === 'z.ai' ? ' (in use)' : ''}, anthropic`),
+    providerItem('minimax', `MiniMax Coding Plan${PART}protocols: anthropic, openai-chat${active === 'minimax' ? ' (in use)' : ''}`),
+    providerItem('grok', ''),
+  ];
+  const newCells = (active = 'z.ai', items = newItems(active), writes: unknown[] = []): Cells => ({ calls: [['showSelect', SEL, items, active]], ended: 'ok', urls: [], writes });
+  const run = (spec_: ISpec, before: Cells, after: Cells) => classify(diff(spec_, 'calls[0][2][1].description', 'x', 'y', before, after), new Map(), [allowance('35c1-provider-protocols')]);
+
+  it('accepts the real shape, for the active provider and for a probe id whose fallback is z.ai (with its write kept)', () => {
+    expect(run(s(), oldCells(), newCells())).toBe('35c1-provider-protocols');
+    expect(run(s('minimax'), oldCells('minimax'), newCells('minimax'))).toBe('35c1-provider-protocols');
+    expect(run(s('no-such-provider', 'unknown'), oldCells('z.ai', [['provider', 'z.ai']]), newCells('z.ai', newItems('z.ai'), [['provider', 'z.ai']]))).toBe('35c1-provider-protocols');
+  });
+  it('does not accept a protocol list on a provider with one protocol, a wrong order, a missing or misplaced "(in use)", or another separator', () => {
+    const items = newItems();
+    const withGrok = items.map((i) => (i.key === 'grok' ? { ...i, description: 'protocols: openai-chat' } : i));
+    expect(run(s(), oldCells(), newCells('z.ai', withGrok))).toBeNull();
+    const reordered = items.map((i) => (i.key === 'minimax' ? { ...i, description: `MiniMax Coding Plan${PART}protocols: openai-chat, anthropic` } : i));
+    expect(run(s(), oldCells(), newCells('z.ai', reordered))).toBeNull();
+    const notInUse = items.map((i) => (i.key === 'z.ai' ? { ...i, description: `GLM Coding Plan${PART}protocols: openai-chat, anthropic` } : i));
+    expect(run(s(), oldCells(), newCells('z.ai', notInUse))).toBeNull();
+    const elsewhere = items.map((i) => (i.key === 'minimax' ? { ...i, description: `MiniMax Coding Plan${PART}protocols: anthropic, openai-chat (in use)` } : i));
+    expect(run(s(), oldCells(), newCells('z.ai', elsewhere))).toBeNull();
+    const dash = items.map((i) => (i.key === 'z.ai' ? { ...i, description: 'GLM Coding Plan - protocols: openai-chat (in use), anthropic' } : i));
+    expect(run(s(), oldCells(), newCells('z.ai', dash))).toBeNull();
+  });
+  it('does not accept anything else of the case moving: a label, the current value, a write, an extra call, the title', () => {
+    const items = newItems();
+    expect(run(s(), oldCells(), newCells('z.ai', items.map((i) => ({ ...i, label: `${i.label}!` }))))).toBeNull();
+    expect(run(s(), oldCells(), { ...newCells(), calls: [['showSelect', SEL, items, 'anthropic']] })).toBeNull();
+    expect(run(s(), oldCells(), newCells('z.ai', items, [['provider', 'z.ai']]))).toBeNull();
+    expect(run(s(), oldCells(), { ...newCells(), calls: [['showSelect', SEL, items, 'z.ai'], ['notify', 'x']] })).toBeNull();
+    expect(run(s(), oldCells(), { ...newCells(), calls: [['showSelect', 'Select provider', items, 'z.ai']] })).toBeNull();
+    expect(run(s(), oldCells(), oldCells())).toBeNull(); // nothing to excuse
+  });
+  it('is about /provider cases of a provider that is not prototype-named (those are 15-prototype-providers\')', () => {
+    expect(run(s('constructor', 'prototype'), oldCells(), newCells())).toBeNull();
+    expect(run(s('toString', 'unknown'), oldCells(), newCells())).toBeNull();
+    expect(run(s('z.ai', 'catalogue', 'login'), oldCells(), newCells())).toBeNull();
+    expect(run(s('z.ai', 'catalogue', 'modelmenu'), oldCells(), newCells())).toBeNull();
+  });
+  it('providerItemDescription: the two-protocol providers are exactly the five of the templates; the stored protocol of the corpus is openai-chat', () => {
+    expect(Object.keys(TWO_PROTOCOLS).sort()).toEqual(['deepseek', 'minimax', 'minimax-cn', 'z.ai', 'z.ai-cn']);
+    expect(providerItemDescription('deepseek', 'D', 'deepseek')).toBe(`D${PART}protocols: openai-chat (in use), anthropic`);
+    expect(providerItemDescription('deepseek', '', 'z.ai')).toBe('protocols: openai-chat, anthropic');
+    expect(providerItemDescription('openai', 'GPT models', 'openai')).toBe('GPT models');
+    expect(providerItemDescription('constructor', 'x', 'constructor')).toBe('x');
+  });
+});
+
+describe('35c1-model-menu-static, -fetched and -unavailable: /model, one case shape each, nothing else', () => {
+  const s = (provider: string, scenario = 'offline', cls = 'catalogue'): ISpec => ({ kind: 'modelmenu', provider, model: '', cls, scenario });
+  const models = (provider: string, rows: Array<[string, string]>): [ISpec, Cells] => [{ kind: 'models', provider, model: '', cls: 'catalogue', scenario: '' }, { ret: rows }];
+  const recordedStatic = (ids: string[]): Cells => ({ calls: [['showSelect', 'Select Model', ids.map((id) => ({ description: '', key: id, label: id })), 'stored-model']], ended: 'ok', urls: [], writes: [] });
+  const wrap = (calls: unknown[], urls: unknown[] = []): Cells => ({ calls, ended: 'ok', urls, writes: [] });
+  const zaiRows: Array<[string, string]> = [['glm-5.3', 'GLM-5.3 - Flagship'], ['glm-x', 'glm-x - ']];
+  const zaiItems = [{ description: `GLM-5.3${PART}Flagship`, key: 'glm-5.3', label: 'glm-5.3' }, { description: '', key: 'glm-x', label: 'glm-x' }];
+  const zaiNew = wrap([['showSelect', 'Select Z.AI (ZhipuAI) model (2)', zaiItems, 'stored-model']]);
+  // the menu allowances read the RECORDED models cells (review F-1); these predicate tests give them their own rows instead, and restore the recording after
+  const run = (id: string, spec_: ISpec, before: Cells, after: Cells, map: Map<string, Cells> = live(models('z.ai', zaiRows))) => {
+    useModelsCellsForTests(map);
+    try {
+      return classify(diff(spec_, 'calls[0][1]', 'x', 'y', before, after), new Map(), [allowance(id)]);
+    } finally {
+      useModelsCellsForTests(null);
+    }
+  };
+
+  it('static: accepts the title with the name and the count and the descriptions from the live models case', () => {
+    expect(run('35c1-model-menu-static', s('z.ai'), recordedStatic(['glm-5.3', 'glm-x']), zaiNew)).toBe('35c1-model-menu-static');
+    expect(staticMenuItems('z.ai', live(models('z.ai', zaiRows)))).toEqual(zaiItems);
+  });
+  it('static: refuses another count, another name, a description that is not the model\'s, other ids, a moved order, an extra call, a fetch, a write', () => {
+    const recorded = recordedStatic(['glm-5.3', 'glm-x']);
+    expect(run('35c1-model-menu-static', s('z.ai'), recorded, wrap([['showSelect', 'Select Z.AI (ZhipuAI) model (3)', zaiItems, 'stored-model']]))).toBeNull();
+    expect(run('35c1-model-menu-static', s('z.ai'), recorded, wrap([['showSelect', 'Select Z.AI model (2)', zaiItems, 'stored-model']]))).toBeNull();
+    expect(run('35c1-model-menu-static', s('z.ai'), recorded, wrap([['showSelect', 'Select Z.AI (ZhipuAI) model (2)', [{ ...zaiItems[0], description: 'evil' }, zaiItems[1]], 'stored-model']]))).toBeNull();
+    expect(run('35c1-model-menu-static', s('z.ai'), recordedStatic(['glm-x', 'glm-5.3']), zaiNew)).toBeNull();
+    expect(run('35c1-model-menu-static', s('z.ai'), recordedStatic(['glm-5.3']), zaiNew)).toBeNull();
+    expect(run('35c1-model-menu-static', s('z.ai'), recorded, wrap([['notify', 'x'], ['showSelect', 'Select Z.AI (ZhipuAI) model (2)', zaiItems, 'stored-model']]))).toBeNull();
+    expect(run('35c1-model-menu-static', s('z.ai'), recorded, wrap([['showSelect', 'Select Z.AI (ZhipuAI) model (2)', zaiItems, 'stored-model']], ['http://x/models']))).toBeNull();
+    expect(run('35c1-model-menu-static', s('z.ai'), recorded, { ...zaiNew, writes: [['model', 'glm-5.3']] })).toBeNull();
+    expect(run('35c1-model-menu-static', s('z.ai'), recorded, zaiNew, new Map())).toBeNull(); // no live models case: no baseline
+  });
+  it('static: is not about a provider with a model endpoint, an unknown id or a prototype name', () => {
+    expect(run('35c1-model-menu-static', s('openrouter'), recordedStatic(['glm-5.3', 'glm-x']), zaiNew, live(models('openrouter', zaiRows)))).toBeNull();
+    expect(run('35c1-model-menu-static', s('no-such-provider', 'offline', 'unknown'), recordedStatic(['glm-5.3', 'glm-x']), zaiNew)).toBeNull();
+    expect(run('35c1-model-menu-static', s('constructor', 'offline', 'prototype'), recordedStatic(['glm-5.3', 'glm-x']), zaiNew)).toBeNull();
   });
 
-  it('refuses another provider, another kind, another address in the sentence, an extra word, the advice gone', () => {
-    expect(acceptsCustomAdvice(d({ ...s, provider: 'ollama' }, head + CUSTOM_ADVICE_OLD, head + CUSTOM_ADVICE_NEW))).toBe(false);
-    expect(acceptsCustomAdvice(d({ ...s, kind: 'login' as Kind }, head + CUSTOM_ADVICE_OLD, head + CUSTOM_ADVICE_NEW))).toBe(false);
-    expect(acceptsCustomAdvice(d(s, head + CUSTOM_ADVICE_OLD, head.replace('custom.example.test', 'evil.example') + CUSTOM_ADVICE_NEW))).toBe(false);
-    expect(acceptsCustomAdvice(d(s, head + CUSTOM_ADVICE_OLD, head + CUSTOM_ADVICE_NEW + ' x'))).toBe(false);
-    expect(acceptsCustomAdvice(d(s, head + CUSTOM_ADVICE_OLD, head))).toBe(false);
-    expect(acceptsCustomAdvice(d(s, 'something else', head + CUSTOM_ADVICE_NEW))).toBe(false);
+  const CUSTOM_URL = 'http://custom.example.test/v1/models';
+  const customOld: Cells = wrap([['notify', 'Fetching models from http://custom.example.test/v1\u2026'], ['notify', 'Could not list models ...']], [CUSTOM_URL]);
+  const customNew: Cells = wrap([
+    ['notify', 'Fetching models from Custom (OpenAI-compatible)\u2026'],
+    ['notify', `Could not list models from ${CUSTOM_URL} (no answer), and Custom (OpenAI-compatible) lists none. Change the address with: codeep provider set-url custom <address>, or set the model directly (config key "model").`],
+  ], [CUSTOM_URL]);
+  it('fetched: accepts the custom sentence at the recorded URL, the online list, and the OpenRouter fallback to its listed models', () => {
+    expect(run('35c1-model-menu-fetched', s('custom'), customOld, customNew)).toBe('35c1-model-menu-fetched');
+    const online = wrap([['notify', 'Fetching models from Custom (OpenAI-compatible)\u2026'], ['showSelect', 'Select Custom (OpenAI-compatible) model (1)', [{ description: '', key: 'live-model', label: 'live-model' }], 'stored-model']], [CUSTOM_URL]);
+    expect(run('35c1-model-menu-fetched', s('custom', 'online'), customOld, online)).toBe('35c1-model-menu-fetched');
+    const OR = 'https://openrouter.ai/api/v1/models';
+    const orRows: Array<[string, string]> = [['openrouter/auto', 'Auto-route - picks']];
+    const orNew = wrap([
+      ['notify', 'Fetching models from OpenRouter\u2026'],
+      ['notify', `Could not list models from ${OR} (no answer); showing the models OpenRouter lists.`],
+      ['showSelect', 'Select OpenRouter model (1)', [{ description: `Auto-route${PART}picks`, key: 'openrouter/auto', label: 'openrouter/auto' }], 'stored-model'],
+    ], [OR]);
+    expect(run('35c1-model-menu-fetched', s('openrouter'), wrap([['notify', 'old']], [OR]), orNew, live(models('openrouter', orRows)))).toBe('35c1-model-menu-fetched');
+  });
+  it('fetched: refuses another URL, a second URL, another reason, a sentence without the ways out, a key or a write, and a provider that is not one of the four', () => {
+    expect(run('35c1-model-menu-fetched', s('custom'), customOld, { ...customNew, urls: ['http://evil.example/models'] })).toBeNull();
+    expect(run('35c1-model-menu-fetched', s('custom'), customOld, { ...customNew, urls: [CUSTOM_URL, CUSTOM_URL] })).toBeNull();
+    expect(run('35c1-model-menu-fetched', s('custom'), { ...customOld, urls: [CUSTOM_URL, CUSTOM_URL] }, customNew)).toBeNull();
+    const calls = customNew.calls as unknown[][];
+    expect(run('35c1-model-menu-fetched', s('custom'), customOld, { ...customNew, calls: [calls[0], ['notify', String(calls[1][1]).replace('(no answer)', '(HTTP 401)')]] })).toBeNull();
+    expect(run('35c1-model-menu-fetched', s('custom'), customOld, { ...customNew, calls: [calls[0], ['notify', String(calls[1][1]).split(' Change the address')[0]]] })).toBeNull();
+    expect(run('35c1-model-menu-fetched', s('custom'), customOld, { ...customNew, calls: [calls[0]] })).toBeNull();
+    expect(run('35c1-model-menu-fetched', s('custom'), customOld, { ...customNew, writes: [['model', 'x']] })).toBeNull();
+    expect(run('35c1-model-menu-fetched', s('modelscope'), customOld, customNew)).toBeNull();
+    expect(run('35c1-model-menu-fetched', s('z.ai'), customOld, customNew)).toBeNull();
+    expect(run('35c1-model-menu-fetched', s('custom', 'offline', 'unknown'), customOld, customNew)).toBeNull();
+  });
+  it('fetched: the Ollama sentence names its address and OLLAMA_HOST', () => {
+    const URL = 'http://ollama.example.test:11434/api/tags';
+    const expected = expectedFetchedMenu('ollama', 'offline', URL);
+    expect(JSON.stringify(expected)).toContain('Is Ollama running at http://ollama.example.test:11434/v1?');
+    expect(JSON.stringify(expected)).toContain('not OLLAMA_HOST');
+    expect(expectedFetchedMenu('z.ai', 'offline', URL)).toBeNull();
+    expect(expectedFetchedMenu('ollama', 'elsewhere', URL)).toBeNull();
+  });
+
+  it('static and fetched take the expected items from the RECORDED models case, not from the live one: a live list that moved cannot drag them along (review F-1)', () => {
+    const items = staticMenuItems('z.ai', recordedCells());
+    expect(items !== null && items.length > 0).toBe(true);
+    const fromRecording = wrap([['showSelect', `Select Z.AI (ZhipuAI) model (${items!.length})`, items, 'stored-model']]);
+    const recordedIds = recordedStatic(items!.map((i) => i.key));
+    const fakeLive = live(models('z.ai', zaiRows));
+    // no injection: the recording decides, whatever the live map holds
+    expect(classify(diff(s('z.ai'), 'calls[0][1]', 'x', 'y', recordedIds, fromRecording), fakeLive, [allowance('35c1-model-menu-static')])).toBe('35c1-model-menu-static');
+    expect(classify(diff(s('z.ai'), 'calls[0][1]', 'x', 'y', recordedIds, zaiNew), fakeLive, [allowance('35c1-model-menu-static')])).toBeNull();
+  });
+
+  it('static: refuses a recorded case that asked a URL, wrote, or did not end ok, even when the new case is the expected picker (review J-2)', () => {
+    const recorded = recordedStatic(['glm-5.3', 'glm-x']);
+    expect(run('35c1-model-menu-static', s('z.ai'), { ...recorded, urls: ['http://x/models'] }, zaiNew)).toBeNull();
+    expect(run('35c1-model-menu-static', s('z.ai'), { ...recorded, writes: [['model', 'glm-5.3']] }, zaiNew)).toBeNull();
+    expect(run('35c1-model-menu-static', s('z.ai'), { ...recorded, ended: 'threw' }, zaiNew)).toBeNull();
+  });
+
+  const emptyOld = recordedStatic([]);
+  const unavailable = (id: string): Cells => wrap([['notify', `Provider "${id}" is not available: choose one with /provider.`]]);
+  it('unavailable: accepts the sentence for an unknown id, with that id', () => {
+    for (const id of ['no-such-provider', '', ' ', 'Z.AI', 'anthropic ']) expect(run('35c1-model-menu-unavailable', s(id, 'offline', 'unknown'), emptyOld, unavailable(id)), id).toBe('35c1-model-menu-unavailable');
+  });
+  it('unavailable: refuses another id in the sentence, a catalogue or prototype case, a recorded picker that was not empty, an extra call', () => {
+    expect(run('35c1-model-menu-unavailable', s('no-such-provider', 'offline', 'unknown'), emptyOld, unavailable('z.ai'))).toBeNull();
+    expect(run('35c1-model-menu-unavailable', s('z.ai', 'offline', 'catalogue'), emptyOld, unavailable('z.ai'))).toBeNull();
+    expect(run('35c1-model-menu-unavailable', s('constructor', 'offline', 'prototype'), emptyOld, unavailable('constructor'))).toBeNull();
+    expect(run('35c1-model-menu-unavailable', s('valueOf', 'offline', 'unknown'), emptyOld, unavailable('valueOf'))).toBeNull();
+    expect(run('35c1-model-menu-unavailable', s('no-such-provider', 'offline', 'unknown'), recordedStatic(['a']), unavailable('no-such-provider'))).toBeNull();
+    const two = unavailable('no-such-provider');
+    expect(run('35c1-model-menu-unavailable', s('no-such-provider', 'offline', 'unknown'), emptyOld, { ...two, calls: [...(two.calls as unknown[]), ['notify', 'x']] })).toBeNull();
+  });
+  it('the four entries and 15-prototype-providers never accept the same difference', () => {
+    const d = diff(s('constructor', 'offline', 'prototype'), 'calls[0][1]', 'x', 'y', emptyOld, unavailable('constructor'));
+    const map = live([s('no-such-provider', 'offline', 'unknown'), unavailable('no-such-provider')]);
+    expect(ALLOWANCES.filter((a) => a.accepts(d, map)).map((a) => a.id)).toEqual(['15-prototype-providers']);
   });
 });

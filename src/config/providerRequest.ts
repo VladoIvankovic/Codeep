@@ -144,6 +144,15 @@ export function requestHeadersFor(providerId: string, stored: unknown, apiKey: s
 }
 
 /**
+ * The headers of one request signed by THIS entry of THIS provider (step 3.5c1 O7): for a caller that has picked the entry itself, the model list of SCHEMA 8.3, whose
+ * auth scheme and headers are those of the entry whose `baseUrl` has the endpoint's origin (config/modelList.ts decides which). `signEntry` with nothing added: the auth
+ * header of the entry, its `headers`, `request.headers`, `anthropic-version` for an Anthropic entry. The key, the origin, the environment and the approver are the caller's.
+ */
+export function requestHeadersForEntry(provider: ProviderConfig, entry: ProtocolEntry, apiKey: string | null | undefined, context: KeyContext): SignedRequest {
+  return signEntry(provider, entry, apiKey, context);
+}
+
+/**
  * The same request signed by the provider's `openai-responses` entry (step 3.5a N1), or null when the provider has none. A request that goes over the Responses
  * API is signed with THIS entry's `auth` and `headers`, never with those of the chat entry the snapshot was taken for: a file may give the two different ones.
  * The key, the origin, the environment and the approver are those of the snapshot (a Responses entry is an upgrade only at the address of the chat entry: providerWire.ts `chooseEntry`, review C-1 of 3.5a, so it is the snapshot's origin).

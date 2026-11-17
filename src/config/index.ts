@@ -728,11 +728,6 @@ export const LANGUAGES: Record<string, string> = {
   'hr': 'Croatian',
 };
 
-export const PROTOCOLS: Record<string, string> = {
-  'openai': 'OpenAI Compatible',
-  'anthropic': 'Anthropic Protocol',
-};
-
 /**
  * The origin the provider sends its requests to today: the address of its entry for the stored protocol (for the active provider; else the
  * protocol the provider starts on), as the providers file gives it (resolveBaseUrl; since step 3.6a no setting moves it). The one answer to
@@ -1070,65 +1065,7 @@ export function getModelsForCurrentProvider(): Record<string, string> {
   return models;
 }
 
-/**
- * Fetch the full OpenRouter model catalog (100+ entries) including pricing.
- * Cached for 5 minutes per process — the catalog changes daily-ish, not
- * per-keystroke. Returns null on network / parse failure so callers fall
- * back to the hardcoded shortlist in `providers.ts`.
- */
-interface OpenRouterModelEntry {
-  id: string;
-  name?: string;
-  description?: string;
-  pricing?: { prompt?: string; completion?: string };
-  context_length?: number;
-}
-let openRouterCache: { fetchedAt: number; models: { id: string; name: string; description: string }[] } | null = null;
-const OPENROUTER_CACHE_TTL_MS = 5 * 60 * 1000;
-
-/** The address the OpenRouter catalogue is fetched from: the key sent with it is the key of THIS origin (commands.ts asks `getApiKeyForAddress`). */
-export const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
-
-export async function fetchOpenRouterModels(apiKey?: string): Promise<{ id: string; name: string; description: string }[] | null> {
-  if (openRouterCache && Date.now() - openRouterCache.fetchedAt < OPENROUTER_CACHE_TTL_MS) {
-    return openRouterCache.models;
-  }
-  try {
-    const headers: Record<string, string> = { 'Accept': 'application/json' };
-    if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
-    const res = await fetch(OPENROUTER_MODELS_URL, {
-      headers,
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!res.ok) return null;
-    const data = await res.json() as { data?: OpenRouterModelEntry[] };
-    if (!Array.isArray(data.data)) return null;
-
-    // Format pricing for the dropdown description so users can pick cheap
-    // models without leaving the picker. OpenRouter returns USD-per-token
-    // as strings like "0.000003" — multiply by 1M for the per-1M figure
-    // most users think in.
-    const models = data.data
-      .filter(m => typeof m.id === 'string')
-      .map(m => {
-        const inPrice = m.pricing?.prompt ? Number(m.pricing.prompt) * 1_000_000 : null;
-        const outPrice = m.pricing?.completion ? Number(m.pricing.completion) * 1_000_000 : null;
-        const priceStr = inPrice !== null && outPrice !== null
-          ? ` · $${inPrice.toFixed(2)} in / $${outPrice.toFixed(2)} out per 1M`
-          : '';
-        const ctxStr = m.context_length ? ` · ${Math.round(m.context_length / 1000)}K ctx` : '';
-        return {
-          id: m.id,
-          name: m.name ?? m.id,
-          description: (m.description?.slice(0, 80) ?? 'OpenRouter model') + priceStr + ctxStr,
-        };
-      });
-    openRouterCache = { fetchedAt: Date.now(), models };
-    return models;
-  } catch {
-    return null;
-  }
-}
+// (step 3.5c1 O7) fetchOpenRouterModels, its global cache and OPENROUTER_MODELS_URL went: `/model` fetches every model list through config/modelList.ts.
 
 /**
  * The address of Ollama's own API (no `/v1`) for a provider of kind `ollama` (step 3.5a N5): the address of ITS entry in the providers file (`resolveBaseUrl`; since step 3.6a the
@@ -1147,7 +1084,8 @@ export function ollamaAddressFor(providerId: string): string | null {
 export const DEFAULT_OLLAMA_ADDRESS = 'http://localhost:11434';
 
 /**
- * The address Ollama is asked at when no caller names one: the ACTIVE provider's own when it is of kind `ollama` (the health check, `/model`, `/model pull|browse|rm`),
+ * The address Ollama is asked at when no caller names one: the ACTIVE provider's own when it is of kind `ollama` (the health check of main.ts; since step 3.5c1 `/model`
+ * and `/model pull|browse|rm` take the native root of the provider's SELECTED entry themselves, renderer/commands/modelMenu.ts),
  * else the address of the `ollama` provider of the providers file, else the default local daemon. Step 3.6a O6: the setting `ollamaUrl` is NOT read (the migration put it into the
  * entry of `ollama` once).
  */
@@ -1183,26 +1121,7 @@ export async function fetchOllamaModels(baseUrl?: string): Promise<{ id: string;
   }
 }
 
-/**
- * Fetch the model list from an OpenAI-compatible server's `/models`
- * endpoint (vLLM, LiteLLM, LM Studio, etc.). `baseUrl` is the full base
- * (e.g. http://host:8000/v1). Returns null on error.
- */
-export async function fetchOpenAiCompatibleModels(baseUrl: string, apiKey?: string): Promise<{ id: string; name: string; description: string }[] | null> {
-  const base = (baseUrl || '').trim().replace(/\/+$/, '');
-  if (!base) return null;
-  try {
-    const headers: Record<string, string> = {};
-    if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
-    const res = await fetch(`${base}/models`, { headers, signal: AbortSignal.timeout(5000) });
-    if (!res.ok) return null;
-    const data = await res.json() as { data?: { id: string }[] };
-    if (!Array.isArray(data.data)) return null;
-    return data.data.map(m => ({ id: m.id, name: m.id, description: '' }));
-  } catch {
-    return null;
-  }
-}
+// (step 3.5c1 O7) fetchOpenAiCompatibleModels went: config/modelList.ts asks `models.endpoint` of the provider, signed by its entry.
 
 /**
  * The base URL a request of this provider over a stored protocol goes to: the address of the provider's entry for that protocol in the providers file (the registry,

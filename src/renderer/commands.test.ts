@@ -1674,32 +1674,38 @@ describe('provider identity in the slash commands comes from the registry', () =
       return seen;
     };
 
-    it('a provider of kind openrouter takes the OpenRouter flow under ANY id; its key goes to the catalogue request only when that key is bound to the catalogue\'s origin (step 3.4, L14)', async () => {
+    // Re-pinned in step 3.5c1 O7: one way for every kind and one set of texts with the provider's name; the fallback list is labelled by id with the name as description.
+    it('a provider of kind openrouter is asked at its endpoint with the key of that origin (step 3.4, L14); a failure shows its listed models', async () => {
       // a provider of this kind whose own address IS the catalogue's origin: its key is the key for that origin and goes along
       setProviderSource(sourceWith([bare('router-x', { kind: 'openrouter', protocols: [{ protocol: 'openai-chat', baseUrl: 'https://openrouter.ai/api/v1' }], models: { list: [{ id: 'r/a', name: 'A' }], endpoint: '/models' } })]));
       await giveKey('sk-router-0123456789', 'router-x');
       config.set('provider', 'router-x');
+      config.set('protocol', 'openai');
       const seen = modelRequests();
       const { ctx, notices, shown } = pickers(projectDir);
       await handleCommand('model', [], ctx);
-      expect(notices).toContain('Fetching OpenRouter catalog…');
+      expect(notices).toContain('Fetching models from Name of router-x\u2026');
       expect(seen.urls).toEqual(['https://openrouter.ai/api/v1/models']);
       expect(seen.headers[0]?.Authorization).toBe('Bearer sk-router-0123456789');
-      // the fetch failed: the shortlist is the registry's picker list of THIS provider
-      expect(shown[0].args[0]).toBe('Select OpenRouter Model');
-      expect(shown[0].args[1]).toEqual([{ key: 'r/a', label: 'A - ', description: '' }]);
+      // the fetch failed: the list is the registry's picker list of THIS provider
+      expect(notices).toContain('Could not list models from https://openrouter.ai/api/v1/models (no answer); showing the models Name of router-x lists.');
+      expect(shown[0].args[0]).toBe('Select Name of router-x model (1)');
+      expect(shown[0].args[1]).toEqual([{ key: 'r/a', label: 'r/a', description: 'A' }]);
     });
 
-    it('... and a provider of that kind at ANOTHER address does not send its key to the catalogue: the request goes without Authorization', async () => {
+    // Re-pinned in step 3.5c1 O7 (b): a provider of kind openrouter at ANOTHER address asks ITS OWN endpoint (SCHEMA 8.3), not the OpenRouter constant, with the key of that
+    // origin; nothing goes to openrouter.ai.
+    it('... and a provider of that kind at ANOTHER address asks its own endpoint with the key of ITS origin, and nothing goes to openrouter.ai', async () => {
       setProviderSource(sourceWith([bare('router-y', { kind: 'openrouter', models: { list: [{ id: 'r/a', name: 'A' }], endpoint: '/models' } })]));
       await giveKey('sk-router-ELSEWHERE-0123', 'router-y'); // bound to https://x.example.test
       config.set('provider', 'router-y');
+      config.set('protocol', 'openai');
       const seen = modelRequests();
       const { ctx } = pickers(projectDir);
       await handleCommand('model', [], ctx);
-      expect(seen.urls).toEqual(['https://openrouter.ai/api/v1/models']);
-      expect(seen.headers[0]?.Authorization).toBeUndefined();
-      expect(JSON.stringify(seen.headers)).not.toContain('sk-router-ELSEWHERE-0123');
+      expect(seen.urls).toEqual(['https://x.example.test/v1/models']);
+      expect(seen.headers[0]?.Authorization).toBe('Bearer sk-router-ELSEWHERE-0123');
+      expect(seen.urls.join(' ')).not.toContain('openrouter.ai');
     });
 
     it('the ModelScope list is asked with the key of (modelscope, the origin of ITS address); a key bound to another origin is not sent (L14)', async () => {
@@ -1791,6 +1797,7 @@ describe('provider identity in the slash commands comes from the registry', () =
       expect(notices).not.toContain('Logged in successfully');
     });
 
+    // Re-pinned in step 3.5c1: the static picker's title names the provider and the count ("Select <name> model (<n>)", one set of texts).
     it('openrouter itself no longer needs its id for this: a source that makes it a plain generic provider takes the static picker', async () => {
       const plain = BUILT_IN_SOURCE.get('openrouter')!;
       setProviderSource(sourceWith([{ ...plain, kind: 'generic', models: { ...plain.models, endpoint: null } } as ProviderConfig]));
@@ -1799,11 +1806,12 @@ describe('provider identity in the slash commands comes from the registry', () =
       const { ctx, notices, shown } = pickers(projectDir);
       await handleCommand('model', [], ctx);
       expect(seen.urls).toEqual([]);
-      expect(notices).not.toContain('Fetching OpenRouter catalog…');
-      expect(shown[0].args[0]).toBe('Select Model');
+      expect(notices.some((n) => n.startsWith('Fetching models'))).toBe(false);
+      expect(shown[0].args[0]).toMatch(/^Select OpenRouter model \(\d+\)$/);
     });
 
-    it('a provider that is not dynamic in the registry gets the picker of its visible models, though the old catalogue called it dynamic', async () => {
+    // Re-pinned in step 3.5c1 O7 (e): the static picker shows the model's name and description (3.14.0 always left the description empty).
+    it('a provider that is not dynamic in the registry gets the picker of its visible models, with their names and descriptions, though the old catalogue called it dynamic', async () => {
       const ollama = BUILT_IN_SOURCE.get('ollama')!;
       setProviderSource(sourceWith([{ ...ollama, models: { list: [{ id: 'only-one', name: 'Only', description: 'x' }], endpoint: null } } as ProviderConfig]));
       config.set('provider', 'ollama');
@@ -1811,33 +1819,41 @@ describe('provider identity in the slash commands comes from the registry', () =
       const { ctx, shown } = pickers(projectDir);
       await handleCommand('model', [], ctx);
       expect(seen.urls).toEqual([]);
-      expect(shown[0].args[0]).toBe('Select Model');
-      expect((shown[0].args[1] as Array<{ key: string }>).map((i) => i.key)).toEqual(['only-one']);
+      expect(shown[0].args[0]).toBe('Select Ollama (local) model (1)');
+      expect(shown[0].args[1]).toEqual([{ key: 'only-one', label: 'only-one', description: 'Only \u00b7 x' }]);
     });
 
-    it('a generic provider the registry makes dynamic has no flow of its own yet: the static picker, NOT Ollama\'s /api/tags (3.3c review, R3c-3)', async () => {
+    // Re-pinned in step 3.5c1 O7 (c): a generic provider with a model endpoint IS fetched now (SCHEMA 8.3), at the endpoint of its SELECTED entry, signed by that entry
+    // (here the Anthropic one: x-api-key and anthropic-version); still never Ollama's /api/tags (3.3c review, R3c-3).
+    it('a generic provider the registry makes dynamic is asked at ITS endpoint, signed by its selected entry, never at Ollama\'s /api/tags (3.3c review, R3c-3)', async () => {
       const anthropic = BUILT_IN_SOURCE.get('anthropic')!;
       setProviderSource(sourceWith([{ ...anthropic, models: { ...anthropic.models, endpoint: '/models' } } as ProviderConfig]));
       config.set('provider', 'anthropic');
+      config.set('protocol', 'anthropic');
       config.set('ollamaUrl', 'http://ollama.example.test:11434');
+      await giveKey('sk-ant-0123456789', 'anthropic');
       const seen = modelRequests();
       const { ctx, notices, shown } = pickers(projectDir);
       await handleCommand('model', [], ctx);
-      expect(seen.urls).toEqual([]);
+      expect(seen.urls).toEqual(['https://api.anthropic.com/models']);
+      expect(seen.headers[0]).toEqual({ 'x-api-key': 'sk-ant-0123456789', 'anthropic-version': '2023-06-01' });
       expect(notices.join('\n')).not.toContain('Ollama');
-      expect(shown[0].args[0]).toBe('Select Model');
+      expect(shown[0].args[0]).toMatch(/^Select Anthropic model \(\d+\)$/);
+      await clearApiKey('anthropic');
     });
 
-    it('a provider of kind ollama is the one that takes Ollama\'s flow, whatever its id is, and it is asked at the address of ITS entry (step 3.5a N5), not at the setting ollamaUrl', async () => {
+    // Re-pinned in step 3.5c1: the texts are the generic ones (the provider's name).
+    it('a provider of kind ollama is asked at the native root of ITS entry, whatever its id is (step 3.5a N5), not at the setting ollamaUrl', async () => {
       const ollama = BUILT_IN_SOURCE.get('ollama')!;
       setProviderSource(sourceWith([{ ...ollama, id: 'my-ollama', protocols: ollama.protocols.map((p) => ({ ...p, baseUrl: 'http://my-ollama.example.test:11434/v1' })) } as ProviderConfig]));
       config.set('provider', 'my-ollama');
+      config.set('protocol', 'openai');
       config.set('ollamaUrl', 'http://ollama.example.test:11434'); // the address of the BUILT-IN ollama: not this provider's
       const seen = modelRequests();
       const { ctx, notices } = pickers(projectDir);
       await handleCommand('model', [], ctx);
       expect(seen.urls).toEqual(['http://my-ollama.example.test:11434/api/tags']);
-      expect(notices).toContain('Fetching models from Ollama...');
+      expect(notices).toContain('Fetching models from Ollama (local)\u2026');
     });
 
     // Re-pinned in step 3.6a O6: the built-in `ollama` is asked at the address of its entry in the file (the migration put ollamaUrl there once); the setting is not read.
@@ -1851,28 +1867,35 @@ describe('provider identity in the slash commands comes from the registry', () =
       expect(seen.urls).toEqual(['http://ollama.example.test:11434/api/tags']);
     });
 
-    it('ModelScope and custom stay on their ids: their own texts and addresses', async () => {
+    // Re-pinned in step 3.5c1 O7: ModelScope and custom no longer have flows of their own (by id); they are generic providers with a model endpoint, asked at the
+    // endpoint of their entry with the one set of texts. A failure shows ModelScope's listed model; custom lists none, so one sentence says how to go on.
+    it('ModelScope and custom are generic providers with a model endpoint: the generic texts, the addresses of their entries', async () => {
       const seen = modelRequests();
       config.set('provider', 'modelscope');
+      config.set('protocol', 'openai');
       let run = pickers(projectDir);
       await handleCommand('model', [], run.ctx);
-      expect(run.notices).toContain('Fetching ModelScope catalog…');
+      expect(run.notices).toContain('Fetching models from ModelScope (free Qwen)\u2026');
       expect(seen.urls.at(-1)).toBe('https://api-inference.modelscope.cn/v1/models');
+      expect(run.shown[0].args[0]).toBe('Select ModelScope (free Qwen) model (1)');
       config.set('provider', 'custom');
       migratedFile({ customBaseUrl: 'http://custom.example.test/v1' }); // step 3.6a: the address of the file, not the setting
       run = pickers(projectDir);
       await handleCommand('model', [], run.ctx);
-      expect(run.notices).toContain('Fetching models from http://custom.example.test/v1…');
+      expect(run.notices).toContain('Fetching models from Custom (OpenAI-compatible)\u2026');
       expect(seen.urls.at(-1)).toBe('http://custom.example.test/v1/models');
+      expect(run.notices.at(-1)).toBe('Could not list models from http://custom.example.test/v1/models (no answer), and Custom (OpenAI-compatible) lists none. Change the address with: codeep provider set-url custom <address>, or set the model directly (config key "model").');
+      expect(run.shown).toEqual([]);
     });
 
-    it('an unknown stored provider (a name of Object.prototype too) gets the empty static picker, not an error', async () => {
+    // Re-pinned in step 3.5c1 O7 (review F09): a sentence instead of the empty picker.
+    it('an unknown stored provider (a name of Object.prototype too) gets a sentence that points at /provider, not an empty picker and not an error', async () => {
       for (const stored of ['no-such-provider', 'constructor']) {
         config.set('provider', stored);
-        const { ctx, shown } = pickers(projectDir);
+        const { ctx, shown, notices } = pickers(projectDir);
         await expect(handleCommand('model', [], ctx)).resolves.not.toThrow();
-        expect(shown[0].args[0], stored).toBe('Select Model');
-        expect(shown[0].args[1], stored).toEqual([]);
+        expect(shown, stored).toEqual([]);
+        expect(notices, stored).toEqual([`Provider "${stored}" is not available: choose one with /provider.`]);
       }
     });
   });
@@ -1881,7 +1904,7 @@ describe('provider identity in the slash commands comes from the registry', () =
 
 // ─── the protocol and the notes come from the registry (step 3.3d) ───────────
 
-describe('/protocol, /thinking, /login and /rewind ask the registry for the protocol and the notes (step 3.3d)', () => {
+describe('/thinking, /login and /rewind ask the registry for the protocol and the notes (step 3.3d; the protocol picker left in 3.5c1)', () => {
   const SAVED = ['provider', 'model', 'protocol', 'openaiWireApi', 'reasoningEffort'] as const;
   const saved: Record<string, unknown> = {};
   beforeEach(() => {
@@ -1898,7 +1921,6 @@ describe('/protocol, /thinking, /login and /rewind ask the registry for the prot
   });
 
   const chatEntry = { protocol: 'openai-chat', baseUrl: 'https://x.example.test/v1' };
-  const claudeEntry = { protocol: 'anthropic', baseUrl: 'https://x.example.test' };
   /** A provider only the registry knows: the `openai` template's models and families (Sol: offWithTools, Astra: toolsOnChat false) with these entries. */
   const providerOnly = (id: string, protocols: unknown[]): ProviderConfig => ({ ...(BUILT_IN_SOURCE.get('openai') as ProviderConfig), id, name: `Name of ${id}`, protocols } as unknown as ProviderConfig);
   const sourceWith = (extra: ProviderConfig[]): ProviderSource => {
@@ -1913,43 +1935,18 @@ describe('/protocol, /thinking, /login and /rewind ask the registry for the prot
     return { ...base, shown };
   }
 
-  describe('/protocol', () => {
-    it('lists the protocols the registry says a provider offers, in the order of its own table (OpenAI first), whatever the order of the file', async () => {
-      setProviderSource(sourceWith([providerOnly('claude-first', [claudeEntry, chatEntry])]));
-      config.set('provider', 'claude-first');
-      config.set('protocol', 'anthropic');
-      const { ctx, shown } = pickers(projectDir);
+  // Step 3.5c1 O4: the protocol picker left the command set (the protocol is chosen with /provider use <id> <protocol>; commands.provider.test.ts). Its four tests
+  // (the order of its own table, MiniMax, "only supports", Responses and Gemini not storable) went with it; what the last one pinned is now pinned on /provider use there.
+  describe('the removed protocol command', () => {
+    it('answers with the removed-command sentence that points at /provider use, and writes nothing', async () => {
+      config.set('provider', 'z.ai');
+      config.set('protocol', 'openai');
+      const { ctx, notices, shown } = pickers(projectDir);
       await handleCommand('protocol', [], ctx);
-      expect(shown).toHaveLength(1);
-      expect(shown[0].args[0]).toBe('Select Protocol');
-      expect(shown[0].args[1]).toEqual([{ key: 'openai', label: 'OpenAI Compatible' }, { key: 'anthropic', label: 'Anthropic Protocol' }]);
-      expect(shown[0].args[2]).toBe('anthropic');
-    });
-
-    it('MiniMax (whose file lists anthropic first) still lists OpenAI first', async () => {
-      config.set('provider', 'minimax');
-      const { ctx, shown } = pickers(projectDir);
-      await handleCommand('protocol', [], ctx);
-      expect((shown[0].args[1] as Array<{ key: string }>).map((i) => i.key)).toEqual(['openai', 'anthropic']);
-    });
-
-    it('says a provider only supports one protocol when it offers one, and names it', async () => {
-      setProviderSource(sourceWith([providerOnly('chat-only', [chatEntry])]));
-      for (const [id, label] of [['chat-only', 'OpenAI Compatible'], ['anthropic', 'Anthropic Protocol'], ['openai', 'OpenAI Compatible']] as const) {
-        config.set('provider', id);
-        const { ctx, notices, shown } = pickers(projectDir);
-        await handleCommand('protocol', [], ctx);
-        expect(shown, id).toHaveLength(0);
-        expect(notices.at(-1), id).toMatch(new RegExp(`only supports ${label} protocol$`));
-      }
-    });
-
-    it('Responses and Gemini are not protocols a user can store: a provider with them offers only what has a stored name', async () => {
-      setProviderSource(sourceWith([providerOnly('resp-chat', [chatEntry, { protocol: 'openai-responses', baseUrl: 'https://x.example.test/v1' }, { protocol: 'gemini', baseUrl: 'https://x.example.test/g' }])]));
-      config.set('provider', 'resp-chat');
-      const { ctx, notices } = pickers(projectDir);
-      await handleCommand('protocol', [], ctx);
-      expect(notices.at(-1)).toBe('Name of resp-chat only supports OpenAI Compatible protocol');
+      await vi.waitFor(() => expect(notices).toEqual(['/protocol was removed in Codeep 4.0: the protocol is part of the provider. Run /provider use <id> <protocol>, for example /provider use z.ai anthropic.']));
+      expect(shown).toEqual([]);
+      expect(config.get('provider')).toBe('z.ai');
+      expect(config.get('protocol')).toBe('openai');
     });
   });
 

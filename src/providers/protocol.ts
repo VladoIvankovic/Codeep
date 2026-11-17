@@ -78,7 +78,7 @@ export function implementedProtocols(
 export interface SelectContext {
   /** The request carries tool definitions (agent turns). */
   carriesTools: boolean;
-  /** The user's stored protocol choice (CLI `/protocol` replacement, Mac setting). */
+  /** The user's stored protocol choice (CLI: the `protocol` setting that `/provider use <id> <protocol>` writes; Mac setting). */
   userChoice?: string;
   /** Client kill switch for Responses (CLI `openaiWireApi=chat`, Mac `OpenAIWireAPI=chat`). */
   noResponses?: boolean;

@@ -1020,7 +1020,6 @@ Tasks are loaded into the agent context so the AI sees them automatically on the
 | `/provider` | Switch AI provider |
 | `/model` | Switch AI model |
 | `/model <name>` | Load a saved provider+model profile (e.g. `/model fast`) |
-| `/protocol` | Switch API protocol (OpenAI/Anthropic) |
 | `/lang` | Set response language (12 languages supported) |
 | `/settings` | Adjust temperature, max tokens, timeout, rate limits |
 

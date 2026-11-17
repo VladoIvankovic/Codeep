@@ -66,10 +66,9 @@
  * (config/selection.ts); a provider that has ONLY a Responses entry is `ProviderInfo.unusable`. The file is an untrusted source: nothing that decides what a key may be sent to
  * reads it (config/adoptionOrigin.ts, config/keyApproval.ts).
  *
- * STILL TO COME. Step 3.5b2: `codeep provider list|show|add|import|remove` (the writer, src/providers/storeFs.ts, exists and nothing calls it yet), the import review, the key that moves
- * with an address; `provider add|import` refuse or warn about the ids `ollama`, `custom` and `openai` until 3.6 moves their address overrides into files. 3.6: the migration that writes
- * the file from the built-in templates. 3.5c: `/provider`, `/model` from `models.endpoint`. 3.5d: the wizard and the question "use the key of <other origin>?" / "move the key to the new
- * address?" (SCHEMA 16.1): until then a key does not move.
+ * DONE SINCE: `codeep provider list|show|add|import|remove|set-url` (3.5b2), the migration that writes the file (3.6a), `/provider` with `use <id> [protocol]` and `/model` from
+ * `models.endpoint` (3.5c1). STILL TO COME: a running TUI that reads the file again (3.5c2); the wizard and the question "use the key of <other origin>?" / "move the key to the
+ * new address?" (SCHEMA 16.1, step 3.5d): until then a key does not move.
  */
 
 import { getApiKey, isEnvReadable, keyMissingMessage, withheldEnvReason } from '../config/index';

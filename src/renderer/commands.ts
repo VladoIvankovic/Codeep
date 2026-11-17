@@ -7,21 +7,16 @@
  */
 
 import { KeyNotStoredError } from '../config/configStore';
-import { isLocalOllamaAddress } from '../config/ollamaAddress';
 import { Message } from './App';
 import {
   config,
   getCurrentProvider,
-  getModelsForCurrentProvider,
-  PROTOCOLS,
   LANGUAGES,
   setProvider,
   setApiKey,
   clearApiKey,
   getApiKey,
   keyOriginOf,
-  ollamaAddressForActive,
-  resolveBaseUrl,
   storedKeyOrigins,
   saveSession,
   startNewSession,
@@ -46,12 +41,14 @@ import { getCurrentVersion } from '../utils/update';
 import { REASONING_TIERS, type ReasoningTier } from '../config/reasoningTiers';
 import type { OpenAIWire } from '../config/openaiWire';
 import { agentTurnReasoningNoteFor } from '../config/providerWire';
-import { listProviders, offeredStoredProtocols, protocolIdOf, providerInfo, replacementFor, resolveFor } from '../config/providerRegistry';
+import { listProviders, protocolIdOf, providerInfo, replacementFor, resolveFor } from '../config/providerRegistry';
+import { resetModelListCache } from '../config/modelList';
 import { availableTiers, displayTier, reasoningFields, selectableTiers } from '../providers/index';
 import { setProjectContext } from '../api/index';
 import { AppExecutionContext, runSkill, runCommandChain } from './agentExecution';
 import { loadProjectIntelligence, saveProjectIntelligence, INTELLIGENCE_NOT_SAVED } from '../utils/projectIntelligence';
-import { ollamaModelHint } from './ollamaHint';
+import { ollamaSubcommand, showModelMenu } from './commands/modelMenu';
+import { providerCommand } from './commands/providerMenu';
 import { parseKeepRecent, joinSessionName, parseTaskAddArgs, formatTaskList, formatMemoryList, formatStatsReport, parsePromptArgs, formatMcpReloadReport, formatMcpResourcesList, formatMcpResourceRead, formatMcpPromptsList, formatMcpPromptResult, formatMcpServerList, formatCloudSessionLabel, formatMeSyncReport, formatUndoAllReport, formatMeLearnResult, formatMeInitResult, formatSkillsShow, formatSkillsBrowseEmpty, formatSkillsPublishResult } from './commands/helpers';
 import { resolveCommand } from './commands/registry';
 import { removedCommandMessage } from './commands/removed';
@@ -132,24 +129,17 @@ export async function handleCommand(
     }
 
     case 'provider': {
-      const providers = listProviders();
-      const providerItems = providers.map(p => ({
-        key: p.id,
-        label: p.name,
-        description: p.description || '',
-      }));
-      const currentProvider = getCurrentProvider();
-      ctx.app.showSelect('Select Provider', providerItems, currentProvider.id, (item) => {
-        if (setProvider(item.key)) {
-          ctx.app.notify(`Provider: ${item.label}`);
-        }
-      });
+      // the list, `use <id> [protocol]` and the sentences of the sub-commands that live in the terminal (step 3.5c1 O1, O2): commands/providerMenu.ts
+      await providerCommand(args, ctx);
       break;
     }
 
     case 'model': {
+      // /model pull|browse|rm|remove|delete: the `ollama` program, for a provider of kind ollama only; checked BEFORE a profile name (step 3.5c1 O8, Q6)
+      if (await ollamaSubcommand(args, ctx)) break;
+
       // /model <profile-name> — load a saved profile as a shortcut
-      if (args[0] && args[0] !== 'pull') {
+      if (args[0]) {
         const profileMatch = loadProfile(args[0]);
         if (profileMatch) {
           applyProfileForThisRun(profileMatch);
@@ -158,170 +148,8 @@ export async function handleCommand(
         }
       }
 
-      // /model pull <name> — pull an Ollama model (local only)
-      if (args[0] === 'pull') {
-        const modelName = args[1];
-        if (!modelName) { ctx.app.notify('Usage: /model pull <model-name>'); break; }
-        const ollamaUrl = ollamaAddressForActive();
-        if (!isLocalOllamaAddress(ollamaUrl)) {
-          ctx.app.notify(`Ollama is on a remote server (${ollamaUrl}).\nSSH into that machine and run: ollama pull ${modelName}`);
-          break;
-        }
-        ctx.app.notify(`Pulling ${modelName}... (this may take a while)`);
-        const { execFile } = await import('child_process');
-        execFile('ollama', ['pull', modelName], { timeout: 600_000 }, (err) => {
-          if (err) ctx.app.notify(`Pull failed: ${err.message}`);
-          else ctx.app.notify(`✓ ${modelName} ready — use /model to select it`);
-        });
-        break;
-      }
-
-      // /model browse — curated catalog of recommended local coding models.
-      if (args[0] === 'browse') {
-        const isLocal = isLocalOllamaAddress(ollamaAddressForActive());
-        const { OLLAMA_CODING_MODELS, catalogAgentHint } = await import('../utils/ollamaCatalog');
-        const items = OLLAMA_CODING_MODELS.map(m => ({
-          key: m.pull,
-          label: m.name,
-          description: `${m.pull} · ${m.vram} · ${catalogAgentHint(m.params)} — ${m.description}`,
-        }));
-        ctx.app.showSelect('Recommended coding models (pull)', items, '', (item) => {
-          if (!isLocal) {
-            ctx.app.notify(`Ollama is on a remote server. SSH in and run: ollama pull ${item.key}`);
-            return;
-          }
-          ctx.app.notify(`Pulling ${item.key}... (this may take a while)`);
-          import('child_process').then(({ execFile }) => {
-            execFile('ollama', ['pull', item.key], { timeout: 1_200_000 }, (err) => {
-              if (err) ctx.app.notify(`Pull failed: ${err.message}`);
-              else ctx.app.notify(`✓ ${item.key} ready — use /model to select it`);
-            });
-          });
-        });
-        break;
-      }
-
-      // /model rm <name> — delete a locally-installed Ollama model.
-      if (args[0] === 'rm' || args[0] === 'remove' || args[0] === 'delete') {
-        const modelName = args[1];
-        if (!modelName) { ctx.app.notify('Usage: /model rm <model-name>'); break; }
-        if (!isLocalOllamaAddress(ollamaAddressForActive())) {
-          ctx.app.notify(`Ollama is on a remote server. SSH in and run: ollama rm ${modelName}`);
-          break;
-        }
-        ctx.app.notify(`Removing ${modelName}…`);
-        const { execFile } = await import('child_process');
-        execFile('ollama', ['rm', modelName], { timeout: 60_000 }, (err) => {
-          if (err) ctx.app.notify(`Remove failed: ${err.message}`);
-          else ctx.app.notify(`✓ Removed ${modelName}`);
-        });
-        break;
-      }
-
-      const providerId = config.get('provider');
-      const identity = providerInfo(providerId);
-      // The four flows below are the ones that exist: OpenRouter (by kind), ModelScope and custom (by id, see the comment inside), Ollama
-      // (by kind). A generic provider with a model endpoint that is none of them has no flow of its own yet (the fetch of SCHEMA 8.3
-      // is `modelsRequest`, step 3.5), so it gets the static picker instead of being sent to Ollama's /api/tags (3.3c review, R3c-3).
-      const hasOwnFlow = identity?.dynamicModels && (identity.kind === 'openrouter' || identity.kind === 'ollama' || providerId === 'modelscope' || providerId === 'custom');
-      if (identity && hasOwnFlow) {
-        // OpenRouter is a KIND (its own catalogue shape, SCHEMA 8.3); ModelScope and custom are both generic providers with a
-        // model endpoint and stay on their id below: they print different texts and take their address from different places
-        // (a fixed base here, the entry of `custom` in the providers file there: step 3.6a, no longer the setting `customBaseUrl`), which is the model-list request (3.5c).
-        if (identity.kind === 'openrouter') {
-          ctx.app.notify('Fetching OpenRouter catalog…');
-          const { fetchOpenRouterModels } = await import('../config/index');
-          const { getApiKeyForAddress, OPENROUTER_MODELS_URL } = await import('../config/index');
-          const apiKey = getApiKeyForAddress(providerId, OPENROUTER_MODELS_URL);
-          const models = await fetchOpenRouterModels(apiKey || undefined);
-          if (!models || models.length === 0) {
-            ctx.app.notify('Could not fetch OpenRouter models (network? key?). Using built-in shortlist.');
-            const fallback = getModelsForCurrentProvider();
-            const currentModel = config.get('model');
-            const modelItems = Object.keys(fallback).map(id => ({ key: id, label: fallback[id], description: '' }));
-            ctx.app.showSelect('Select OpenRouter Model', modelItems, currentModel, (item) => {
-              config.set('model', item.key);
-              ctx.app.notify(`Model: ${item.key}`);
-            });
-            break;
-          }
-          const modelItems = models.map(m => ({ key: m.id, label: m.id, description: m.description }));
-          const currentModel = config.get('model');
-          ctx.app.showSelect(`Select OpenRouter Model (${models.length})`, modelItems, currentModel, (item) => {
-            config.set('model', item.key);
-            ctx.app.notify(`Model: ${item.key}`);
-          });
-          break;
-        }
-        if (providerId === 'modelscope') {
-          ctx.app.notify('Fetching ModelScope catalog…');
-          const { fetchOpenAiCompatibleModels, getApiKeyForAddress } = await import('../config/index');
-          const base = 'https://api-inference.modelscope.cn/v1';
-          const models = await fetchOpenAiCompatibleModels(base, getApiKeyForAddress('modelscope', base) || undefined);
-          const fallback = getModelsForCurrentProvider();
-          const available = models && models.length > 0
-            ? models
-            : Object.keys(fallback).map(id => ({ id, name: id, description: 'Built-in fallback' }));
-          if (!models || models.length === 0) {
-            ctx.app.notify('Could not fetch the ModelScope catalog. Using the built-in fallback model.');
-          }
-          const modelItems = available.map(m => ({ key: m.id, label: m.name, description: m.description }));
-          const currentModel = config.get('model');
-          ctx.app.showSelect(`Select ModelScope Model (${available.length})`, modelItems, currentModel, (item) => {
-            config.set('model', item.key);
-            ctx.app.notify(`Model: ${item.key}`);
-          });
-          break;
-        }
-        if (providerId === 'custom') {
-          // the address the chat itself uses: the entry of `custom` in the providers file (step 3.6a O6; the migration put the setting `customBaseUrl` there once)
-          const base = resolveBaseUrl('custom', 'openai') || 'http://localhost:8000/v1';
-          ctx.app.notify(`Fetching models from ${base}…`);
-          const { fetchOpenAiCompatibleModels, getApiKeyForAddress } = await import('../config/index');
-          const models = await fetchOpenAiCompatibleModels(base, getApiKeyForAddress('custom', base) || undefined);
-          if (!models || models.length === 0) {
-            ctx.app.notify(`Could not list models from ${base}. Change the address with: codeep provider set-url custom <address>, or set the model directly (config key "model").`);
-            break;
-          }
-          const modelItems = models.map(m => ({ key: m.id, label: m.name, description: '' }));
-          const currentModel = config.get('model');
-          ctx.app.showSelect(`Select Model (${models.length})`, modelItems, currentModel, (item) => {
-            config.set('model', item.key);
-            ctx.app.notify(`Model: ${item.key}`);
-          });
-          break;
-        }
-        // What is left is Ollama's flow (kind `ollama`; `hasOwnFlow` sent nothing else here)
-        const { fetchOllamaModels } = await import('../config/index');
-        ctx.app.notify('Fetching models from Ollama...');
-        const ollamaModels = await fetchOllamaModels();
-        if (!ollamaModels || ollamaModels.length === 0) {
-          ctx.app.notify(`Could not reach Ollama at ${ollamaAddressForActive()}. Is it running?`);
-          break;
-        }
-        const modelItems = ollamaModels.map(m => ({
-          key: m.id,
-          label: m.name,
-          description: ollamaModelHint(m.id),
-        }));
-        const currentModel = config.get('model');
-        ctx.app.showSelect('Select Ollama Model', modelItems, currentModel, (item) => {
-          config.set('model', item.key);
-          ctx.app.notify(`Model: ${item.label}`);
-        });
-      } else {
-        const models = getModelsForCurrentProvider();
-        const modelItems = Object.entries(models).map(([name, info]) => ({
-          key: name,
-          label: name,
-          description: typeof info === 'object' && info !== null ? (info as { description?: string }).description || '' : '',
-        }));
-        const currentModel = config.get('model');
-        ctx.app.showSelect('Select Model', modelItems, currentModel, (item) => {
-          config.set('model', item.key);
-          ctx.app.notify(`Model: ${item.label}`);
-        });
-      }
+      // the models of the active provider: its list, or its `models.endpoint` fetched by kind (step 3.5c1 O7): commands/modelMenu.ts
+      await showModelMenu(ctx);
       break;
     }
 
@@ -1139,25 +967,6 @@ Format: use headers per category, only include categories where you found issues
       break;
     }
 
-    case 'protocol': {
-      const currentProvider = getCurrentProvider();
-      // the protocols the provider offers are the registry's answer (step 3.3d); the list keeps the order and the labels of PROTOCOLS
-      const offered = offeredStoredProtocols(currentProvider.id);
-      const protocols = Object.entries(PROTOCOLS)
-        .filter(([key]) => offered.includes(key as 'openai' | 'anthropic'))
-        .map(([key, name]) => ({ key, label: name }));
-      if (protocols.length <= 1) {
-        ctx.app.notify(`${currentProvider.name} only supports ${protocols[0]?.label || 'one'} protocol`);
-        break;
-      }
-      const currentProtocol = config.get('protocol') || 'openai';
-      ctx.app.showSelect('Select Protocol', protocols, currentProtocol, (item) => {
-        config.set('protocol', item.key as 'openai' | 'anthropic');
-        ctx.app.notify(`Protocol: ${item.label}`);
-      });
-      break;
-    }
-
     case 'lang': {
       const languages = Object.entries(LANGUAGES).map(([key, name]) => ({ key, label: name }));
       const currentLang = config.get('language') || 'auto';
@@ -1208,13 +1017,17 @@ Format: use headers per category, only include categories where you found issues
       const providers = listProviders();
       ctx.app.showLogin(providers.map(p => ({ id: p.id, name: p.name, description: p.description, subscribeUrl: p.keyUrl, noApiKey: p.noApiKey })), async (result) => {
         if (result) {
+          // The ACTIVE provider keeps its stored protocol and model (step 3.5c1 O2, review F02): the key is bound to keyOriginOf, which follows the stored protocol,
+          // so the advice "/login" after `/provider use <id> <protocol>` fills the origin it names. Another provider is selected as before.
+          const keepsChoice = result.providerId === config.get('provider') && providerInfo(result.providerId)?.unusable === null;
           // a provider the CLI cannot select leaves the active one in place: the typed key must not be saved under it
-          if (!setProvider(result.providerId)) {
+          if (!keepsChoice && !setProvider(result.providerId)) {
             ctx.app.notify(`Could not switch to ${result.providerId}: the CLI cannot use that provider. Nothing was saved.`);
             return;
           }
           try {
             await setApiKey(result.apiKey, result.providerId, keyOriginOf(result.providerId));
+            resetModelListCache(); // a list fetched without this key (or with another one) is not served from the cache (O7)
             ctx.app.notify('Logged in successfully');
           } catch (error) {
             ctx.app.notify(error instanceof KeyNotStoredError ? error.message : 'Could not save the API key (secure storage unavailable).');
@@ -1242,6 +1055,7 @@ Format: use headers per category, only include categories where you found issues
           if (await clearApiKey(p.id)) removed.push(p);
           else kept.push(p.name);
         }
+        resetModelListCache(); // a list fetched with a key that is gone now is not served from the cache (O7)
         if (kept.length > 0) {
           ctx.app.notify(`Could not remove the stored key for ${kept.join(', ')} — still logged in. Delete the "codeep" item from your system keychain, then run /logout again.`);
         }

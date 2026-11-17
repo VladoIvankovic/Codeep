@@ -59,6 +59,11 @@ export interface ProviderFileState {
    * would hold, used for this session only. The reason, in a few words (no value from a file). Absent otherwise.
    */
   readonly unwritten?: string;
+  /**
+   * Step 3.5c1: the id of every element of the file by position (null when it has no valid id), so that `/provider` can name the provider a loader warning under
+   * `/providers/N/` is about. Display only (through safeText). Absent for the built-in set and an unreadable file.
+   */
+  readonly providerIds?: readonly (string | null)[];
 }
 
 /** Where the file is: `$CODEEP_CONFIG_DIR/providers.json`, else `~/.codeep/providers.json` (SCHEMA 1). */
@@ -188,6 +193,7 @@ export function selectProviderSource(
           stat: null,
           sha256: null,
           unwritten: pending.reason,
+          providerIds: result.providers.map((p) => p.id),
         },
       };
     }
@@ -213,6 +219,7 @@ export function selectProviderSource(
         .map((p) => (p.disabled !== null ? disabledInfo(p) : { index: p.index, id: p.id, name: p.name, reason: unsafe.get(p.index) as string })),
       stat: loaded.stat,
       sha256,
+      providerIds: loaded.result.providers.map((p) => p.id),
     },
   };
 }
@@ -265,6 +272,29 @@ function installedFileState(): ProviderFileState | null {
   return state.kind === 'built-in' ? null : state;
 }
 
+/** The same, for `/provider` (step 3.5c1 O1): the disabled providers and the loader's warnings it shows belong to the file the registry reads NOW, never to a stale state. */
+export function installedProviderFileState(): ProviderFileState | null {
+  return installedFileState();
+}
+
+/** The sentence of providers.json that cannot be read (`why` is the loader's error). */
+const unreadableSentence = (where: string, why: string): string =>
+  `Codeep could not read ${where}: ${safeText(why, 200)}. No providers were loaded, so there is no provider to send this to. Fix the file and start Codeep again.`;
+/** The sentence of providers.json that holds no provider the CLI can use. */
+const noneUsableSentence = (where: string): string => `${where} lists no provider that Codeep can use. Add one to the file and start Codeep again.`;
+
+/**
+ * Why the registry offers no provider at all (step 3.5c1 O1, O2, O7: `/provider` and `/model` say this instead of an empty picker): the two sentences of a request whose
+ * provider the file does not give (`unavailableProviderSentence`), or, when the registry is not the file's, that nothing is loaded.
+ */
+export function emptyRegistrySentence(): string {
+  const state = installedFileState();
+  if (state === null) return 'No providers are loaded, so there is no provider to choose.';
+  const where = safeText(state.path, 300);
+  if (state.kind === 'unreadable') return unreadableSentence(where, state.diagnostics.find((d) => d.level === 'error')?.message ?? 'the file cannot be read');
+  return noneUsableSentence(where);
+}
+
 /** Why the loader disabled a provider that the file HAS. */
 export interface DisabledInFile {
   readonly reason: string;
@@ -297,8 +327,7 @@ export function unavailableProviderSentence(providerId: string): string | null {
   const id = safeText(String(providerId), 60);
   const again = 'Fix the file and start Codeep again.';
   if (state.kind === 'unreadable') {
-    const why = state.diagnostics.find((d) => d.level === 'error')?.message ?? 'the file cannot be read';
-    return `Codeep could not read ${where}: ${safeText(why, 200)}. No providers were loaded, so there is no provider to send this to. ${again}`;
+    return unreadableSentence(where, state.diagnostics.find((d) => d.level === 'error')?.message ?? 'the file cannot be read');
   }
   const off = state.disabled.find((p) => p.id === providerId);
   if (off !== undefined) return `Provider ${id} is disabled in ${where}: ${safeText(off.reason, 120)}. ${again}`;
@@ -306,7 +335,7 @@ export function unavailableProviderSentence(providerId: string): string | null {
   const any = typeof source.ids === 'function' && source.ids().length > 0;
   return any
     ? `Provider ${id} is not in ${where}. Choose one that is with /login, or add it to the file and start Codeep again.`
-    : `${where} lists no provider that Codeep can use. Add one to the file and start Codeep again.`;
+    : noneUsableSentence(where);
 }
 
 /** What the saved choice was and became when the provider of the choice had to be replaced (config/providerReload.ts). */

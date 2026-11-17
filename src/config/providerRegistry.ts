@@ -262,20 +262,30 @@ export function storedProtocolId(stored: unknown): ProtocolId | null {
   return stored === 'openai' || stored === 'anthropic' ? protocolIdOf(stored) : null;
 }
 
-/** The inverse of `storedProtocolId`: the stored name of an entry, or null for the entries that are not stored protocols (Responses, Gemini). */
-function storedNameOf(protocol: ProtocolId): StoredProtocol | null {
+/**
+ * The inverse of `storedProtocolId`: the stored name of an entry, or null for the entries that are not stored protocols (Responses, Gemini). Exported in step 3.5c1 for
+ * `/provider use <id> <protocol>`, which takes the names of the file (`openai-chat`, `anthropic`) and stores the 3.x name.
+ */
+export function storedNameOf(protocol: ProtocolId): StoredProtocol | null {
   return STORED_PROTOCOLS.find((name) => protocolIdOf(name) === protocol) ?? null;
 }
 
 /**
  * The stored protocols the CLI offers for a provider, in the order of its file: the entries the CLI implements that have a stored
  * name (Responses and Gemini have none), each name once. Empty for a provider the source does not know (and for `constructor`).
- * The order is the file's, which is not always the order of the 3.x catalogue's keys (MiniMax lists `anthropic` first because the
- * first entry is what the CLI starts on); `/protocol` lists in the order of its own table, so nobody reads this one.
+ * The order is the file's, which is not always the order of the 3.x catalogue's keys (MiniMax lists `anthropic` first).
  */
 export function offeredStoredProtocols(providerId: string): readonly StoredProtocol[] {
   const provider = providerFor(providerId);
   return provider ? offeredFrom(provider) : [];
+}
+
+/**
+ * The same protocols in the names of the FILE (`openai-chat`, `anthropic`), in the order of the file (step 3.5c1): what `/provider` shows for a provider with more than one
+ * and what `/provider use <id> <protocol>` accepts. Empty for a provider the source does not know.
+ */
+export function offeredProtocolIds(providerId: string): readonly ProtocolId[] {
+  return offeredStoredProtocols(providerId).map((stored) => protocolIdOf(stored));
 }
 
 /** The stored protocols of a provider's own protocol list (what `offeredStoredProtocols` answers for its id). */
@@ -288,9 +298,25 @@ function offeredFrom(provider: ProviderConfig): StoredProtocol[] {
   return out;
 }
 
-/** The stored protocol a provider starts on (the first it offers), or undefined when it offers none the CLI can store. */
+/**
+ * The entry the CLI starts on when the user chose none (SCHEMA 5 step 3 without (a)): (b) the first entry whose `preferredBy` names the client `cli`, else (c) the first entry,
+ * among the entries the CLI implements other than the Responses API (`selectProtocol` of a plain request). ONE reading for the stored protocol a provider starts on
+ * (`defaultStoredProtocol`) and for whether it needs a key (`ProviderInfo.noApiKey`): until step 3.5c1 the first ignored (b) and the second honoured it (B section 3 of the 3.5c facts).
+ */
+function startEntryOf(config: ProviderConfig): ReturnType<typeof selectProtocol> {
+  return selectProtocol(config, { supports: DEFAULT_SUPPORTS }, 'cli', { carriesTools: false });
+}
+
+/**
+ * The stored protocol a provider starts on: the stored name of its start entry (SCHEMA 5 step 3 (b), then (c); step 3.5c1 O3), or undefined when that entry has no stored
+ * name (a provider that offers only the Responses API) or the source does not know the provider. For the 24 built-in templates this is the first entry, as before
+ * (their `preferredBy` names only `mac`).
+ */
 export function defaultStoredProtocol(providerId: string): StoredProtocol | undefined {
-  return offeredStoredProtocols(providerId)[0];
+  const provider = providerFor(providerId);
+  if (provider === null) return undefined;
+  const start = startEntryOf(provider);
+  return start === null ? undefined : storedNameOf(start.protocol) ?? undefined;
 }
 
 /**
@@ -377,7 +403,7 @@ export interface ProviderInfo {
   /**
    * Why this CLI cannot use the provider, or null when it can (step 3.5b1 O7). A provider that offers NO protocol the CLI can store (`openai` or `anthropic`; the Responses API is an
    * upgrade on top of the chat entry, not a stored protocol) exists in the file and in the lists, but cannot be selected: `setProvider` refuses it and the fallback never picks it.
-   * The pickers decide what to show for it (3.5c). None of the 24 built-in providers is like that.
+   * `/provider` lists it with this sentence and refuses it with the same one (step 3.5c1 O1). None of the 24 built-in providers is like that.
    */
   readonly unusable: string | null;
 }
@@ -393,8 +419,8 @@ function infoOf(config: ProviderConfig): ProviderInfo {
   const models = config.models.list
     .filter((entry) => !isHiddenEntry(entry))
     .map((entry): ProviderModelInfo => ({ id: entry.id, name: oneLine(entry.name ?? entry.id, 80), description: oneLine(entry.description ?? '', 200) }));
-  // the protocol the CLI starts on decides whether a key is needed (the same reading the golden test proved equal to the 3.14.0 flag)
-  const first = selectProtocol(config, { supports: DEFAULT_SUPPORTS }, 'cli', { carriesTools: false });
+  // the protocol the CLI starts on decides whether a key is needed (the same reading the golden test proved equal to the 3.14.0 flag, and the one `defaultStoredProtocol` makes)
+  const first = startEntryOf(config);
   const info: ProviderInfo = deepFreeze({
     id: config.id,
     // DISPLAY text of a file that anybody can write (O11): the loader keeps it as written and says so (src/providers/util.ts `safeText`), so it is put on one line here, once, for every

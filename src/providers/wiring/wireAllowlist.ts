@@ -15,9 +15,14 @@
  *   15-prototype-stored-protocol   SCHEMA 21 #15 (H10)       a STORED PROTOCOL named like a member of Object.prototype is no protocol the provider has
  *   5-tools-on-chat                SCHEMA 21 #5  (H6)        GPT-6 Astra and 6.1 Sol on Chat Completions send no native tools from the first request
  *
- * Step 3.5b1 (O6(d)). One entry:
- *   35b1-fallback-protocol         (3.5b1 O6(d))             the fallback of getCurrentProvider ("the stored provider no longer exists") puts the stored protocol right for the provider it
- *                                                            falls back to: an ABSENT protocol is written as that provider's own start protocol (3.14.0 left it absent)
+ * Step 3.5b1 (O6(d)). One entry, RETIRED in step 3.5c1:
+ *   35b1-fallback-protocol         (3.5b1 O6(d))             the fallback of getCurrentProvider wrote the protocol of the provider it fell back to when /protocol ran for a stored provider that
+ *                                                            does not exist. /protocol is a removed command since 3.5c1: it calls getCurrentProvider no more, so nothing is written and
+ *                                                            every difference of those cells is 35c1-protocol-removed's; the entry could accept nothing and went.
+ *
+ * Step 3.5c1 (O4, O10). One entry:
+ *   35c1-protocol-removed          (3.5c1 O4)                /protocol left the command set (the protocol is part of the provider, `/provider use <id> <protocol>`): every case of the kind
+ *                                                            answers with the one sentence of the removed-command table and writes nothing
  *
  * Step 3.6a (O11: a cell with OPENAI_BASE_URL runs MIGRATED, wiring/migratedRoute.ts). Two entries, each the same case's own answer WITHOUT the thing it names:
  *   36a-refused-base               SCHEMA 1 / 3 `baseUrl`, 19.1  an OPENAI_BASE_URL the 4.0 loader refuses (`official-caps`, an upper-case scheme) is not migrated: openai keeps its
@@ -171,22 +176,31 @@ function acceptsToolsOnChat(d: CellDifference): boolean {
   return false;
 }
 
-// ---- step 3.5b1 O6(d): the fallback of getCurrentProvider corrects the stored protocol too
+// ---- step 3.5c1 O4, O10: /protocol is a removed command
+
+/** The sentence of the removed /protocol, WRITTEN OUT (renderer/commands/removed.ts `REDIRECTS.protocol` is the thing under test). */
+export const PROTOCOL_REDIRECT = '/protocol was removed in Codeep 4.0: the protocol is part of the provider. Run /provider use <id> <protocol>, for example /provider use z.ai anthropic.';
+
+const isRecordList = (value: unknown): value is unknown[] => Array.isArray(value);
+
+/** What 3.14.0 answered in a `protocol` case: the picker "Select Protocol", or the one sentence "<name> only supports <label> protocol". */
+function recordedProtocolAnswer(calls: unknown): boolean {
+  if (!isRecordList(calls) || calls.length !== 1 || !isRecordList(calls[0])) return false;
+  const [what, text] = calls[0] as unknown[];
+  if (what === 'showSelect') return text === 'Select Protocol';
+  return what === 'notify' && typeof text === 'string' && / only supports .+ protocol$/.test(text);
+}
 
 /**
- * `/protocol` (kind `protocol`) starts with getCurrentProvider(). When the stored provider does not exist it falls back to the first provider the registry holds that the CLI can use:
- * `z.ai` (WRITTEN OUT, as the first one declared) and, since step 3.5b1, also writes the protocol that provider starts on (`openai`, the first entry of z.ai) when the stored one is
- * not one it offers. Only the case where the stored protocol is ABSENT (`undefined`) shows it in this corpus: a stored `openai` or `anthropic` is offered by z.ai and is left alone. A real
- * configuration always holds a protocol (the default is `openai`), so this is the repair of a hand-edited file made visible; the extra write is the only thing that moved.
+ * 35c1-protocol-removed: a `protocol` case whose recorded answer was /protocol's (the picker, or "only supports"), whose recorded writes were nothing or the fallback of a
+ * stored provider that does not exist (`[["provider","z.ai"]]`, wire.json shapes 289 and 290), and whose WHOLE new case is exactly the removed-command sentence and no write.
  */
-function acceptsFallbackProtocol(d: CellDifference): boolean {
-  if (d.spec.kind !== 'protocol' || d.spec.scenario !== 'undefined') return false;
-  if (d.spec.cls !== 'unknown' && d.spec.cls !== 'prototype') return false; // the stored provider does not exist
-  if (!Array.isArray(d.oldCells.writes) || !Array.isArray(d.newCells.writes)) return false;
-  if (JSON.stringify(d.oldCells.writes) !== '[["provider","z.ai"]]') return false;
-  if (JSON.stringify(d.newCells.writes) !== '[["provider","z.ai"],["protocol","openai"]]') return false;
-  // nothing else moved: the same select, the same ending
-  return JSON.stringify({ ...d.oldCells, writes: null }) === JSON.stringify({ ...d.newCells, writes: null });
+export function acceptsProtocolRemoved(d: CellDifference): boolean {
+  if (d.spec.kind !== 'protocol') return false;
+  if (!recordedProtocolAnswer(d.oldCells.calls) || d.oldCells.ended !== 'ok') return false;
+  const writes = JSON.stringify(d.oldCells.writes);
+  if (writes !== '[]' && writes !== '[["provider","z.ai"]]') return false;
+  return JSON.stringify(d.newCells) === JSON.stringify({ calls: [['notify', PROTOCOL_REDIRECT]], ended: 'ok', writes: [] });
 }
 
 export const ALLOWANCES: readonly Allowance[] = [
@@ -232,11 +246,11 @@ export const ALLOWANCES: readonly Allowance[] = [
     mustHitKinds: ['fn', 'agentwire', 'agentchat'],
   },
   {
-    id: '35b1-fallback-protocol',
-    schema: '3.5b1 O6(d)',
-    reason: 'When the stored provider no longer exists, getCurrentProvider falls back to the first provider the CLI can use (z.ai) and now also writes the protocol that provider starts on if the stored one is not offered by it; an absent stored protocol (a hand-edited configuration) was left absent by 3.14.0, so /protocol then showed a protocol nobody had stored',
-    accepts: acceptsFallbackProtocol,
-    mustHitProviders: ['no-such-provider', 'constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf'],
+    id: '35c1-protocol-removed',
+    schema: '3.5c1 O4 (PHASE-3 section 5: /protocol leaves; the protocol is a field of the provider)',
+    reason: '/protocol is a removed command: the protocol is chosen with /provider use <id> <protocol> (SCHEMA 5 `userChoice`). Every case of the kind, whatever provider and stored protocol, answers with the one sentence of the removed-command table, which names /provider use with an example, and writes nothing (3.14.0 showed the picker or "only supports", and wrote the fallback provider for a stored provider that does not exist)',
+    accepts: (d) => acceptsProtocolRemoved(d),
+    mustHitProviders: ['z.ai', 'minimax', 'anthropic', 'openai', 'no-such-provider', '', 'constructor'],
     mustHitKinds: ['protocol'],
   },
   {
