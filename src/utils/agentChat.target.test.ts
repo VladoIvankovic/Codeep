@@ -16,13 +16,19 @@ const cfg = vi.hoisted(() => ({
   urls: {} as Record<string, string | null>,
 }));
 
-vi.mock('../config/index', () => ({
-  config: { get: vi.fn((k: string) => cfg.values[k]) },
+vi.mock('../config/index', async () => {
+  const { validTemperature } = await import('../config/temperature');
+  const config = { get: vi.fn((k: string) => cfg.values[k]) };
+  return {
+  config,
+  // step 3.6b: the one reader of the temperature, the real rule (config/temperature.ts) over this mock's own config.get
+  userTemperature: () => validTemperature(config.get('temperature')),
   getApiKey: vi.fn((id?: string) => cfg.keys[id ?? String(cfg.values.provider)] ?? ''),
   // a plain object: an own address or nothing (a name like `constructor` finds Object's function otherwise)
   resolveBaseUrl: vi.fn((id: string) => (Object.prototype.hasOwnProperty.call(cfg.urls, id) ? cfg.urls[id] ?? null : null)),
   Message: {},
-}));
+  };
+});
 vi.mock('./ratelimit', () => ({ checkApiRateLimit: vi.fn(() => ({ allowed: true })) }));
 vi.mock('./openrouterPrefs', () => ({ readOpenRouterPreferences: vi.fn(() => null) }));
 vi.mock('./projectIntelligence', () => ({

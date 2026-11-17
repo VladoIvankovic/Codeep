@@ -37,7 +37,8 @@ import { trackRun } from '../config/runTracker';
 import { unavailableProviderSentence } from '../config/providerFile';
 import { ApiError } from '../api/index';
 import { snapshotRequestTarget, ollamaNativeBase, requestHeaders, targetForEntry, type RequestTarget } from '../api/requestTarget';
-import { bodyForRetry, learnedOmissions, newCorrectionRun } from '../api/selfCorrection';
+import { bodyForRetry, newCorrectionRun } from '../api/selfCorrection';
+import { requestSampling } from '../api/sampling';
 import { anthropicText, anthropicRefusalNotice, isAnthropicRefusalNotice } from '../api/anthropicContent';
 import { handleStream, handleOpenAIAgentStream, handleAnthropicAgentStream } from './agentStream';
 import type { AgentChatResponse } from './agentStream';
@@ -550,14 +551,14 @@ async function agentChatTurn(
     // branch below still emits the content via onChunk). Other providers stream.
     const useStreaming = Boolean(onChunk) && !noStreamWithToolsFor(providerId);
 
-    // The provider's entry and the model's rules (src/config/providerRegistry.ts). Sampling: the provider-level
-    // guard (OpenAI's `*` family) and the model-level one (Anthropic's Fable 5 / Opus 4.7+ reject temperature
-    // with a 400) are both `supports.temperature: false`; omission is safe.
+    // The provider's entry and the model's rules (src/config/providerRegistry.ts). Sampling (api/sampling.ts, step 3.6b): the temperature the
+    // user set (none by default), at most the maximum of the stored protocol (Chat Completions 2.0, Anthropic 1.0), and none where the entry
+    // says `supports.temperature: false` (the provider-level guard, OpenAI's `*` family, and the model-level one, Anthropic's Fable 5 /
+    // Opus 4.7+, which reject a temperature with a 400) or a 400 once told this (provider, origin, model) it does not take one. The same
+    // fields go to Ollama's own API below. The Responses API takes its own (agentChatResponses).
     const resolution = resolveFor(providerId, model);
     const resolved = resolution.model;
-    // ... or a 400 once told this (provider, origin, model) that it does not take one (src/api/selfCorrection.ts).
-    const tempParam = !resolved.supports.temperature || learnedOmissions(providerId, baseUrl, model).has('temperature')
-      ? {} : { temperature: config.get('temperature') };
+    const sampling = requestSampling({ providerId, baseUrl, model, resolved, protocol: protocolIdOf(protocol) });
     const tier = config.get('reasoningEffort') as TierRequest;
     if (wire === 'responses') {
       // Returns or throws — never falls through to Chat Completions, and the
@@ -611,7 +612,8 @@ async function agentChatTurn(
           tools: getOpenAITools(additionalTools, allowedTools) as unknown[],
           numCtx,
           keepAlive: (config.get('ollamaKeepAlive') as string) || undefined,
-          temperature: !resolved.supports.temperature ? undefined : Number(config.get('temperature')),
+          // since 3.6b also left out where a 400 taught it (3.14.0 read the setting raw here)
+          temperature: sampling.temperature,
           timeoutMs,
           onChunk: useStreaming ? onChunk : undefined,
           // Carries the user's Stop as well as this request's own timeout.
@@ -634,7 +636,7 @@ async function agentChatTurn(
       body = {
         model, messages: [{ role: 'system', content: systemPrompt }, ...messages],
         tools: openAITools, tool_choice: 'auto', stream: useStreaming,
-        ...tempParam, ...tokParam, ...openAIReasoning,
+        ...sampling, ...tokParam, ...openAIReasoning,
         // Ask ALL OpenAI-compatible providers to emit a usage block in the
         // stream — without this most (DeepSeek/Kimi/Grok/Qwen/GLM/…) send no
         // usage on streamed responses and the whole turn records zero tokens.
@@ -665,7 +667,7 @@ async function agentChatTurn(
         system: [{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' as const } }],
         messages,
         tools: cachedTools, stream: useStreaming,
-        ...tempParam, ...reasoningFields(resolved, protocolIdOf('anthropic'), resolution.provider.kind, tier, false),
+        ...sampling, ...reasoningFields(resolved, protocolIdOf('anthropic'), resolution.provider.kind, tier, false),
         max_tokens: outputTokens,
       };
     }
@@ -817,11 +819,12 @@ async function agentChatResponses(a: ResponsesCallArgs): Promise<AgentChatRespon
   });
   const input = buildResponsesInput(a.messages, a.runtime?.responsesState, { providerId: a.providerId, model: a.model, dialect });
   const stream = Boolean(a.onChunk);
-  // OpenAI rejects sampling params whenever effort is not "none"
-  // (dialect `openai` sends none); xAI keeps the configured value.
-  const temperature = dialect === 'xai' && a.resolution.model.supports.temperature
-    ? Number(config.get('temperature'))
-    : undefined;
+  // OpenAI rejects sampling params whenever effort is not "none" (dialect `openai` sends none); the xAI dialect sends the temperature the
+  // user set, as every other request does (api/sampling.ts, step 3.6b: none by default, none for `supports.temperature: false` or where a 400
+  // taught it; 3.14.0 sent the setting raw here).
+  const { temperature } = requestSampling({
+    providerId: a.providerId, baseUrl: a.baseUrl, model: a.model, resolved: a.resolution.model, protocol: protocolIdOf('responses'), dialect,
+  });
   const body = withRequestBody(a.resolution.provider, buildResponsesBody({
     model: a.model, instructions: a.systemPrompt, input, tools, dialect, reasoning,
     maxOutputTokens, stream, temperature,
@@ -934,12 +937,12 @@ async function agentChatFallbackTurn(
     let endpoint: string;
     let body: Record<string, unknown>;
 
-    // Provider-level guard (OpenAI GPT-5+) OR model-level guard — Anthropic's
-    // Fable 5 / Opus 4.7+ reject temperature with a 400; omission is safe.
+    // Sampling as on every request (api/sampling.ts, step 3.6b): the user's temperature or none, at most the stored protocol's maximum, none
+    // for the provider-level guard (OpenAI GPT-5+) or the model-level one (Anthropic's Fable 5 / Opus 4.7+ reject temperature with a 400),
+    // none where a 400 taught it.
     const resolution = resolveFor(providerId, model);
     const resolved = resolution.model;
-    const tempParam = !resolved.supports.temperature || learnedOmissions(providerId, baseUrl, model).has('temperature')
-      ? {} : { temperature: config.get('temperature') };
+    const sampling = requestSampling({ providerId, baseUrl, model, resolved, protocol: protocolIdOf(protocol) });
     const tier = config.get('reasoningEffort') as TierRequest;
     // Thinking-effort tier → provider-shaped param ({} for 'auto'/unsupported).
     // No `tools` array goes out on this path — the tools are text in the
@@ -953,7 +956,7 @@ async function agentChatFallbackTurn(
       endpoint = `${baseUrl}/chat/completions`;
       body = {
         model, messages: [{ role: 'system', content: fallbackPrompt }, ...messages],
-        stream: Boolean(onChunk), ...tempParam, ...tokParam, ...reasoningParam,
+        stream: Boolean(onChunk), ...sampling, ...tokParam, ...reasoningParam,
       };
     } else {
       endpoint = `${baseUrl}/v1/messages`;
@@ -969,7 +972,7 @@ async function agentChatFallbackTurn(
           { role: 'assistant', content: 'Understood. I will use the tools as specified.' },
           ...messages,
         ],
-        stream: Boolean(onChunk), ...tempParam, ...reasoningParam,
+        stream: Boolean(onChunk), ...sampling, ...reasoningParam,
         max_tokens: outputTokens,
       };
     }

@@ -2,7 +2,7 @@
  * Settings screen component
  */
 
-import { config, type ConfigSchema } from '../../config/index';
+import { config, userTemperature, type ConfigSchema } from '../../config/index';
 import { updateRateLimits } from '../../utils/ratelimit';
 import { pinAgentConfirmation, pinAgentInteractive } from '../agentConfirmation';
 import { isOmarchy, reapplyOmarchyTheme } from '../omarchyTheme';
@@ -19,12 +19,42 @@ export interface SettingItem {
    *  no-op. */
   key: keyof ConfigSchema;
   label: string;
-  getValue: () => string | number | boolean;
+  /** null only for a number setting with `unset` (the value is not set). */
+  getValue: () => string | number | boolean | null;
   type: 'number' | 'select' | 'text';
   min?: number;
   max?: number;
   step?: number;
   options?: { value: string | number | boolean; label: string }[];
+  /**
+   * A number setting that may also be NOT SET (stored as null), step 3.6b O5: the step below `min`. The row shows `label`; Left at `min` goes
+   * to it, Right from it goes to `min`, Left on it stays; Enter edits it from an empty field, and an empty field + Enter chooses it again
+   * (the notice is "<label of the row>: <notice>").
+   */
+  unset?: { label: string; notice: string };
+}
+
+/** What the row shows for the setting's current value (the value being edited is the caller's). */
+export function settingValueText(setting: SettingItem): string {
+  const value = setting.getValue();
+  if (value === null && setting.unset) return setting.unset.label;
+  if (setting.type === 'select' && setting.options) {
+    const option = setting.options.find(o => o.value === value);
+    return option ? option.label : String(value);
+  }
+  return String(value);
+}
+
+/** The value one step from `current` (null = not set) on a number row: Left at `min` is "not set" when the row has `unset`, Right from "not set" is `min`. */
+function steppedNumber(setting: SettingItem, current: number | null, key: 'left' | 'right'): number | null {
+  const min = setting.min || 0;
+  if (current === null) return key === 'right' ? min : null;
+  if (setting.unset && key === 'left' && current <= min) return null;
+  const step = setting.step || 1;
+  const next = Math.max(min, Math.min(setting.max || Infinity, current + (key === 'left' ? -step : step)));
+  // A fractional step lands on its own grid (0.1 + 0.2 is 0.30000000000000004 in floating point): rounded to the step's decimals.
+  const decimals = (String(step).split('.')[1] ?? '').length;
+  return decimals > 0 ? Number(next.toFixed(decimals)) : next;
 }
 
 /**
@@ -42,7 +72,7 @@ export interface SettingItem {
  * instead of seven. (Per-key value safety would need a generic `SettingItem<K>`
  * authored via a `defineSetting<K>` helper — tracked as a follow-up.)
  */
-function writeSetting(setting: SettingItem, value: string | number | boolean): void {
+function writeSetting(setting: SettingItem, value: string | number | boolean | null): void {
   config.set(setting.key, value as ConfigSchema[typeof setting.key]);
   // A value chosen here is a decision about this run too, so it ends what
   // `codeep --yolo` pinned for it (agentConfirmation.ts). Otherwise the row
@@ -134,11 +164,13 @@ export const SETTINGS: SettingItem[] = [
   {
     key: 'temperature',
     label: 'Temperature',
-    getValue: () => config.get('temperature'),
+    // The one reader (config/index.ts): a value that is not a valid temperature shows as Default, which is what the requests do with it
+    getValue: () => userTemperature(),
     type: 'number',
     min: 0,
     max: 2,
     step: 0.1,
+    unset: { label: 'Default (not sent)', notice: 'default (not sent)' },
   },
   {
     key: 'maxTokens',
@@ -503,6 +535,12 @@ export function handleSettingsKey(
     // Editing mode
     if (key === 'enter') {
       const setting = SETTINGS[state.selectedIndex];
+      if (setting.type === 'number' && setting.unset && state.editValue.trim() === '') {
+        writeSetting(setting, null);
+        newState.editing = false;
+        newState.editValue = '';
+        return { handled: true, close: false, notify: `${setting.label}: ${setting.unset.notice}`, newState };
+      }
       if (setting.type === 'number') {
         const num = parseFloat(state.editValue);
         if (!isNaN(num)) {
@@ -561,10 +599,8 @@ export function handleSettingsKey(
     const setting = SETTINGS[state.selectedIndex];
     
     if (setting.type === 'number') {
-      const current = setting.getValue() as number;
-      const step = setting.step || 1;
-      const delta = key === 'left' ? -step : step;
-      const newValue = Math.max(setting.min || 0, Math.min(setting.max || Infinity, current + delta));
+      const value = setting.getValue();
+      const newValue = steppedNumber(setting, value === null && setting.unset ? null : Number(value), key);
       writeSetting(setting, newValue);
       
       if (setting.key === 'rateLimitApi' || setting.key === 'rateLimitCommands') {
@@ -591,8 +627,10 @@ export function handleSettingsKey(
     const setting = SETTINGS[state.selectedIndex];
     
     if (setting.type === 'number' || setting.type === 'text') {
+      const value = setting.getValue();
       newState.editing = true;
-      newState.editValue = String(setting.getValue());
+      // a row that is not set opens an empty field (an empty field + Enter keeps it not set)
+      newState.editValue = value === null ? '' : String(value);
       return { handled: true, close: false, newState };
     }
 

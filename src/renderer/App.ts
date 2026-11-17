@@ -49,7 +49,7 @@ import { COMMAND_DESCRIPTIONS } from './commands/registry';
 import { helpCategories, keyboardShortcuts } from './components/Help';
 import { StatusInfo } from './components/Status';
 
-import { handleSettingsKey, SettingsState, SETTINGS } from './components/Settings';
+import { handleSettingsKey, settingValueText, SettingsState, SETTINGS } from './components/Settings';
 import { SelectItem } from './components/SelectScreen';
 import { renderExportPanel, handleExportKey as handleExportKeyComponent, ExportState } from './components/Export';
 import { renderLogoutPanel, handleLogoutKey as handleLogoutKeyComponent, LogoutState } from './components/Logout';
@@ -2410,13 +2410,8 @@ export class App {
       if (this.settingsState.editing && isSelected) {
         valueStr = this.settingsState.editValue + '█';
       } else {
-        const value = setting.getValue();
-        if (setting.type === 'select' && setting.options) {
-          const option = setting.options.find(o => o.value === value);
-          valueStr = option ? option.label : String(value);
-        } else {
-          valueStr = String(value);
-        }
+        // the option's label, the number, or the label of a row that is not set ("Default (not sent)", step 3.6b)
+        valueStr = settingValueText(setting);
       }
       
       const labelStyle = isSelected ? PRIMARY_COLOR + style.bold : fg.white;

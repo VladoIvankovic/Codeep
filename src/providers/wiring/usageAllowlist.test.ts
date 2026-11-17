@@ -25,7 +25,7 @@ const useCells = (costs: unknown[], extra: Cells = {}): Cells => ({
 
 describe('the list', () => {
   it('has the entries of step 3.3f and the identity name of step 3.5a in order, once each, each with a reason and the providers it must hit', () => {
-    expect(ALLOWANCES.map((a) => a.id)).toEqual(['N6-identity-name', '6-native-system', '19-system-history', '19-leading-user', '3-nonfinite-cost']);
+    expect(ALLOWANCES.map((a) => a.id)).toEqual(['8-default-temperature', '8-default-temperature-native', 'N6-identity-name', '6-native-system', '19-system-history', '19-leading-user', '3-nonfinite-cost']);
     for (const a of ALLOWANCES) {
       expect(a.reason.length, a.id).toBeGreaterThan(60);
       expect(a.mustHitProviders.length, a.id).toBeGreaterThan(0);
@@ -241,5 +241,67 @@ describe('19-leading-user: a neutral user turn in front of an assistant-first co
   it('exactly one entry accepts the real difference (classify)', () => {
     expect(classify(diff(s('deepseek'), fakeOld, good), new Map())).toBe('19-leading-user');
     expect(classify(diff(s('anthropic'), nativeOld, good), new Map())).toBe('19-leading-user');
+  });
+});
+
+// ---- step 3.6b: SCHEMA 21 #8 (the temperature only when the user set one), with the controls written WITH the two entries
+describe('#8: the 3.x default temperature is gone, field by field, and the whole-case entries neither accept nor are blocked by it (negative controls)', () => {
+  const req = (body: Record<string, unknown>, url = 'https://x.test/v1/chat/completions', via = 'fetch') => ({ via, url, body });
+  const at = (s: USpec, oldCells: Cells, newCells: Cells, field: string, old: unknown, now: unknown): CellDifference => ({ key: keyOf(s), spec: s, field, old, new: now, oldCells, newCells });
+  const body = spec('body', 'z.ai', 'chat|openai|none');
+  const withT = { ended: 'ok', ret: 'ok', calls: [], requests: [req({ model: 'm', temperature: 0.7 })] };
+  const without = { ended: 'ok', ret: 'ok', calls: [], requests: [req({ model: 'm' })] };
+  const nativeCell = (temperature: unknown, call = 'stream') => ({ ended: 'ok', ret: 'ok', native: [{ call: 'ctx', model: 'm' }, { call, model: 'm', temperature }], calls: [], requests: [] });
+  const ollama = spec('ollama', 'ollama', 'chat|on|up|none|default');
+
+  it('8-default-temperature accepts requests[i].body.temperature 0.7 -> absent in the same request, on every kind of case and path', () => {
+    for (const [kind, scenario] of [['body', 'chat|openai|none'], ['body', 'agentS|anthropic|set'], ['anth', 'chat|anthropic|empty'], ['ollama', 'agent|off|up|none|default']] as const) {
+      expect(classify(at(spec(kind, 'deepseek', scenario), withT, without, 'requests[0].body.temperature', 0.7, '<absent>'), new Map()), scenario).toBe('8-default-temperature');
+    }
+  });
+  it('8-default-temperature does not accept another value, a temperature that appears or stays, another field, another request or another transport', () => {
+    const t = (o: unknown, n: unknown, field = 'requests[0].body.temperature', a: Cells = withT, b: Cells = without) => classify(at(body, a, b, field, o, n), new Map());
+    expect(t(0.5, '<absent>')).toBeNull();
+    expect(t(0.7, 0.5)).toBeNull();
+    expect(t('<absent>', 0.7, 'requests[0].body.temperature', without, withT)).toBeNull();
+    expect(t(0.7, '<absent>', 'requests[0].body.top_p')).toBeNull();
+    expect(t(0.7, '<absent>', 'requests[0].body.options.temperature')).toBeNull();
+    expect(t(0.7, '<absent>', 'requests[1].body.temperature')).toBeNull(); // no such request
+    expect(t(0.7, '<absent>', 'requests[0].body.temperature', withT, { ...without, requests: [req({ model: 'm' }, 'https://x.test/v1/messages')] })).toBeNull();
+    expect(t(0.7, '<absent>', 'requests[0].body.temperature', withT, { ...without, requests: [req({ model: 'm' }, 'https://x.test/v1/chat/completions', 'http')] })).toBeNull();
+  });
+  it('8-default-temperature-native accepts native[i].temperature 0.7 -> not passed in the same streamed call of Ollama, and nothing near it', () => {
+    expect(classify(at(ollama, nativeCell(0.7), nativeCell('<undefined>'), 'native[1].temperature', 0.7, '<undefined>'), new Map())).toBe('8-default-temperature-native');
+    expect(classify(at(ollama, nativeCell(0.7), nativeCell(0.5), 'native[1].temperature', 0.7, 0.5), new Map())).toBeNull();
+    expect(classify(at(ollama, nativeCell(0.9), nativeCell('<undefined>'), 'native[1].temperature', 0.9, '<undefined>'), new Map())).toBeNull();
+    expect(classify(at(spec('ollama', 'custom', 'chat|on|up|none|default'), nativeCell(0.7), nativeCell('<undefined>'), 'native[1].temperature', 0.7, '<undefined>'), new Map())).toBeNull();
+    expect(classify(at(ollama, nativeCell(0.7, 'other'), nativeCell('<undefined>', 'other'), 'native[1].temperature', 0.7, '<undefined>'), new Map())).toBeNull();
+    expect(classify(at(ollama, nativeCell(0.7), nativeCell('<undefined>'), 'native[0].temperature', 0.7, '<undefined>'), new Map())).toBeNull(); // the ctx call has none
+    expect(classify(at(ollama, nativeCell(0.7), nativeCell('<undefined>'), 'native[1].numCtx', 0.7, '<undefined>'), new Map())).toBeNull();
+  });
+  it('the whole-case entries never accept a temperature field, and accept their own change in a case where #8 happened too (one entry per field)', () => {
+    // N6 (the name in the identity sentence) and #8 in ONE case: the name field is N6's, the temperature field is #8's
+    const named = (name: string, temperature?: number) => ({ ended: 'ok', ret: 'ok', calls: [], requests: [req({ model: 'm', messages: [{ role: 'system', content: name }], ...(temperature === undefined ? {} : { temperature }) })] });
+    const all = new Map<string, Cells>();
+    const nameOnly = at(body, named('<old>', 0.7), named('<old>'), 'requests[0].body.temperature', 0.7, '<absent>');
+    expect(classify(nameOnly, all)).toBe('8-default-temperature');
+    for (const a of ALLOWANCES.filter((x) => !x.id.startsWith('8-'))) expect(a.accepts(nameOnly, all), a.id).toBe(false);
+  });
+  it('the expectation of a whole-case entry is taken through #8, the live cells are not: a temperature the live cells still carry, or one they gained, is a change no entry accepts', () => {
+    const s = spec('anth', 'deepseek', 'chat|anthropic|empty');
+    const PROMPT = '<708:da428460>';
+    const oldCells = (t: Record<string, unknown>) => ({ ended: 'ok', ret: 'ok', calls: [], requests: [req({ model: 'm', messages: [{ content: PROMPT, role: 'user' }, { content: 'Understood.', role: 'assistant' }, { content: 'hello', role: 'user' }], ...t }, 'https://x.test/v1/messages')], facts: [{ system: 'absent', cacheControls: 0, roles: 'user,assistant,user', messages: 3 }] });
+    const newCells = (t: Record<string, unknown>) => ({ ended: 'ok', ret: 'ok', calls: [], requests: [req({ model: 'm', messages: [{ content: 'hello', role: 'user' }], system: [{ cache_control: { type: 'ephemeral' }, text: PROMPT, type: 'text' }], ...t }, 'https://x.test/v1/messages')], facts: [{ system: 'blocks:1', cacheControls: 1, roles: 'user', messages: 1 }] });
+    const sys = (a: Cells, b: Cells) => classify(at(s, a, b, 'requests[0].body.system[0].text', '<absent>', PROMPT), new Map());
+    expect(sys(oldCells({ temperature: 0.7 }), newCells({}))).toBe('6-native-system'); // #6 and #8 in one case
+    expect(sys(oldCells({}), newCells({}))).toBe('6-native-system'); // #6 alone
+    expect(sys(oldCells({ temperature: 0.7 }), newCells({ temperature: 0.7 }))).toBeNull(); // the 0.7 is still sent: #8 did not happen, the case is not #6's expectation
+    expect(sys(oldCells({}), newCells({ temperature: 0.7 }))).toBeNull(); // a temperature appeared
+    expect(sys(oldCells({ temperature: 0.7 }), newCells({ temperature: 1 }))).toBeNull();
+  });
+  it('the two entries name the places they must reach', () => {
+    const pairs = (id: string) => ALLOWANCES.find((a) => a.id === id)!.mustHitPairs;
+    expect(pairs('8-default-temperature')).toEqual(expect.arrayContaining(['deepseek|chat', 'deepseek|chatS', 'deepseek|agent', 'deepseek|agentS', 'deepseek|fallback', 'ollama|chat', 'ollama|agent']));
+    expect(pairs('8-default-temperature-native')).toEqual(['ollama|chat', 'ollama|chatS', 'ollama|agent', 'ollama|agentS']);
   });
 });

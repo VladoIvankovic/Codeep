@@ -18,7 +18,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { handleSettingsKey, SETTINGS, type SettingsState } from './Settings';
+import { handleSettingsKey, SETTINGS, settingValueText, type SettingsState } from './Settings';
 import { config } from '../../config/index';
 import {
   agentConfirmationMode,
@@ -452,5 +452,98 @@ describe('the settings of Codeep 3 addresses (step 3.6a O6)', () => {
     expect(SETTINGS.map((s) => s.key)).not.toContain('ollamaUrl');
     expect(SETTINGS.map((s) => s.key)).not.toContain('customBaseUrl');
     expect(SETTINGS.map((s) => s.key)).toContain('ollamaNativeApi');
+  });
+});
+
+// Step 3.6b O5 (owner decision Q3): the temperature may be NOT SET (null = Default: no temperature is sent). Default is the step below 0.0: Left at 0.0
+// goes to it, Right from it to 0.0, Left on it stays; Enter edits from an empty field, and an empty field + Enter chooses Default again.
+describe('the temperature row and its Default (step 3.6b O5)', () => {
+  const idx = () => indexOf('temperature');
+  const row = () => SETTINGS[idx()];
+  const press = (key: string) => handleSettingsKey(key, false, initialState({ selectedIndex: idx() }));
+  afterEach(() => { config.set('temperature', null); });
+
+  it('shows Default (not sent) for null, and for a stored value that is not a valid temperature', () => {
+    config.set('temperature', null);
+    expect(row().getValue()).toBeNull();
+    expect(settingValueText(row())).toBe('Default (not sent)');
+    for (const junk of ['hot', -1, 3]) {
+      config.set('temperature', junk as unknown as number);
+      expect(settingValueText(row()), String(junk)).toBe('Default (not sent)');
+    }
+    config.set('temperature', 0);
+    expect(settingValueText(row())).toBe('0');
+    config.set('temperature', 1.3);
+    expect(settingValueText(row())).toBe('1.3');
+  });
+
+  it('Right from Default is 0.0, Left from 0.0 is Default, Left on Default stays Default', () => {
+    config.set('temperature', null);
+    press('right');
+    expect(config.get('temperature')).toBe(0);
+    press('left');
+    expect(config.get('temperature')).toBeNull();
+    press('left');
+    expect(config.get('temperature')).toBeNull();
+    press('right');
+    press('right');
+    expect(config.get('temperature')).toBe(0.1);
+  });
+
+  it('steps on the 0.1 grid all the way up to 2.0 and back down to Default, and stays at 2.0', () => {
+    config.set('temperature', null);
+    const seen: unknown[] = [];
+    for (let i = 0; i < 21; i++) { press('right'); seen.push(config.get('temperature')); }
+    expect(seen).toEqual([0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2]);
+    press('right');
+    expect(config.get('temperature')).toBe(2);
+    for (let i = 0; i < 20; i++) press('left');
+    expect(config.get('temperature')).toBe(0);
+    press('left');
+    expect(config.get('temperature')).toBeNull();
+  });
+
+  it('Right from a junk stored value starts at 0.0 (the row showed Default)', () => {
+    config.set('temperature', 'hot' as unknown as number);
+    press('right');
+    expect(config.get('temperature')).toBe(0);
+  });
+
+  it('Enter on Default opens an empty field; an empty field + Enter is Default with the notice; a typed 0 is 0, not Default', () => {
+    config.set('temperature', null);
+    const open = press('enter');
+    expect(open.newState.editing).toBe(true);
+    expect(open.newState.editValue).toBe('');
+    const chosen = handleSettingsKey('enter', false, open.newState);
+    expect(chosen.newState.editing).toBe(false);
+    expect(chosen.notify).toBe('Temperature: default (not sent)');
+    expect(config.get('temperature')).toBeNull();
+
+    config.set('temperature', 1.2);
+    let state = press('enter').newState;
+    expect(state.editValue).toBe('1.2');
+    for (let i = 0; i < 3; i++) state = handleSettingsKey('backspace', false, state).newState;
+    expect(state.editValue).toBe('');
+    const back = handleSettingsKey('enter', false, state);
+    expect(back.notify).toBe('Temperature: default (not sent)');
+    expect(config.get('temperature')).toBeNull();
+
+    state = handleSettingsKey('0', false, press('enter').newState).newState;
+    const zero = handleSettingsKey('enter', false, state);
+    expect(zero.notify).toBe('Temperature: 0');
+    expect(config.get('temperature')).toBe(0);
+  });
+
+  it('only the temperature row has a Default: an empty Max Tokens field + Enter writes nothing', () => {
+    expect(SETTINGS.filter((s) => s.unset !== undefined).map((s) => s.key)).toEqual(['temperature']);
+    const tokens = indexOf('maxTokens');
+    config.set('maxTokens', 4096);
+    const r = handleSettingsKey('enter', false, initialState({ selectedIndex: tokens, editing: true, editValue: '' }));
+    expect(r.notify).toBeUndefined();
+    expect(config.get('maxTokens')).toBe(4096);
+    // and Left at its minimum stays at the minimum
+    config.set('maxTokens', 256);
+    handleSettingsKey('left', false, initialState({ selectedIndex: tokens }));
+    expect(config.get('maxTokens')).toBe(256);
   });
 });

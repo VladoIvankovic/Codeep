@@ -6,12 +6,18 @@ const plannerMocks = vi.hoisted(() => ({
   resolveBaseUrl: vi.fn(),
 }));
 
-vi.mock('../config/index', () => ({
+vi.mock('../config/index', async () => {
+  const { validTemperature } = await import('../config/temperature');
+  return {
   config: { get: plannerMocks.configGet },
+  // step 3.6b: the one reader of the temperature, the real rule (config/temperature.ts) over this mock's own config.get
+  userTemperature: () => validTemperature(plannerMocks.configGet('temperature')),
   getApiKey: plannerMocks.getApiKey,
   resolveBaseUrl: plannerMocks.resolveBaseUrl,
-}));
-import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from '../config/providerRegistry';
+  };
+});
+import { BUILT_IN_SOURCE, outputLimitFor, resetProviderSource, resolveFor, setProviderSource } from '../config/providerRegistry';
+import { bodyForRetry, forgetLearned, newCorrectionRun } from '../api/selfCorrection';
 import { activeRunCount, applyWhenIdle, resetRunTracker } from '../config/runTracker';
 import {
   canStartTask,
@@ -205,7 +211,8 @@ describe('planTasks runtime', () => {
     // the key of the provider the bot names, at the ORIGIN of the address the request goes to, once (step 3.4)
     expect(plannerMocks.getApiKey.mock.calls).toEqual([['z.ai', 'https://bot-provider.invalid']]);
     expect(plannerMocks.resolveBaseUrl).toHaveBeenCalledWith('z.ai', 'openai');
-    expect(plannerMocks.configGet).not.toHaveBeenCalled();
+    // the bot's provider, model and protocol, never the configuration's; the one setting read is the user's temperature (step 3.6b O6, as chat() and the agent turn)
+    expect(plannerMocks.configGet.mock.calls).toEqual([['temperature']]);
     expect(global.fetch).toHaveBeenCalledTimes(1);
     const [url, init] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
     expect(url).toBe('https://bot-provider.invalid/v1/chat/completions');
@@ -303,11 +310,15 @@ describe('planTasks request budget and sampling', () => {
     expect(body().max_tokens).toBe(32_768);
     expect(body()).not.toHaveProperty('temperature');
 
-    // The other Gemini keep the planner's 2048, and 3.6 Flash its temperature.
+    // The other Gemini keep the planner's 2048, and 3.6 Flash takes a temperature: the user's (step 3.6b O6; 3.14.0 sent its own 0.3), none by default.
     answer('openai');
     await planTasks('Build the feature', project, { providerId: 'google', model: 'gemini-3.6-flash', protocol: 'openai' });
     expect(body().max_tokens).toBe(2048);
-    expect(body().temperature).toBe(0.3);
+    expect(body()).not.toHaveProperty('temperature');
+    plannerMocks.configGet.mockImplementation((key: string) => (key === 'temperature' ? 1.5 : undefined));
+    answer('openai');
+    await planTasks('Build the feature', project, { providerId: 'google', model: 'gemini-3.6-flash', protocol: 'openai' });
+    expect(body().temperature).toBe(1.5);
   });
 
   // The plan used to be read from content[0], which is the thinking block on a
@@ -333,8 +344,9 @@ describe('planTasks request budget and sampling', () => {
   });
 
   // The temperature used to be gated on the provider alone, so OpenRouter sent
-  // 0.3 to models that reject any non-default value.
+  // 0.3 to models that reject any non-default value. Since step 3.6b the value is the user's (here 1.5), never the planner's own.
   it('sends no temperature to a model that rejects it, on any provider', async () => {
+    plannerMocks.configGet.mockImplementation((key: string) => (key === 'temperature' ? 1.5 : undefined));
     answer('openai');
     await planTasks('Build the feature', project, { providerId: 'openrouter', model: 'anthropic/claude-opus-5.5', protocol: 'openai' });
     expect(body()).not.toHaveProperty('temperature');
@@ -345,7 +357,7 @@ describe('planTasks request budget and sampling', () => {
 
     answer('openai');
     await planTasks('Build the feature', project, { providerId: 'z.ai', model: 'glm-5.3', protocol: 'openai' });
-    expect(body().temperature).toBe(0.3);
+    expect(body().temperature).toBe(1.5);
   });
 });
 
@@ -500,5 +512,114 @@ describe('planTasks is a tracked run (step 3.5b1 O5)', () => {
     expect(activeRunCount()).toBe(1);
     await run.catch(() => undefined);
     expect(activeRunCount()).toBe(0);
+  });
+});
+
+// Step 3.6b O6 (owner decision Q4): the planner's sampling is the one rule of every request (api/sampling.ts), on BOTH branches: the user's temperature or
+// none, at most 1.0 on the Anthropic protocol, none for `supports.temperature: false` or where a 400 taught it; 3.14.0 sent its own 0.3 on the Chat
+// Completions branch and nothing on the Anthropic one. The Chat Completions branch names its limit as the provider asks (`quirks.useMaxCompletionTokens`).
+describe('planTasks sampling and the name of its limit (step 3.6b O6)', () => {
+  const project = { name: 'Codeep', type: 'typescript', structure: 'src/' };
+  const ADDRESS = 'https://planner.invalid';
+  let bodies: Record<string, unknown>[] = [];
+  const answer = () => {
+    global.fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return { ok: true, json: async () => ({ choices: [{ message: { content: '{"tasks":[]}' } }], content: [{ type: 'text', text: '{"tasks":[]}' }] }) } as Response;
+    }) as typeof fetch;
+  };
+  const plan = async (providerId: string, model: string, protocol: 'openai' | 'anthropic'): Promise<Record<string, unknown>> => {
+    bodies = [];
+    answer();
+    await planTasks('Build', project, { providerId, model, protocol });
+    expect(bodies, `${providerId} ${model} ${protocol}`).toHaveLength(1);
+    return bodies[0];
+  };
+  const userSets = (value: unknown) => plannerMocks.configGet.mockImplementation((key: string) => (key === 'temperature' ? value : undefined));
+
+  beforeEach(() => {
+    plannerMocks.getApiKey.mockReturnValue('key');
+    plannerMocks.resolveBaseUrl.mockReturnValue(ADDRESS);
+    forgetLearned();
+  });
+  afterEach(() => { forgetLearned(); resetProviderSource(); });
+
+  it('sends no temperature by default on either branch (no 0.3, no 0.7)', async () => {
+    for (const [id, model, protocol] of [['z.ai', 'glm-5.3', 'openai'], ['deepseek', 'deepseek-v4', 'openai'], ['grok', 'grok-4.6', 'openai'], ['z.ai', 'glm-5.3', 'anthropic'], ['anthropic', 'claude-sonnet-4-6', 'anthropic']] as const) {
+      expect(await plan(id, model, protocol), `${id} ${protocol}`).not.toHaveProperty('temperature');
+    }
+  });
+
+  it('sends the user temperature on the Chat Completions branch as it is, at most 1.0 on the Anthropic branch, and 0 and a 4.0 user\'s 0.7 too', async () => {
+    userSets(1.5);
+    expect((await plan('z.ai', 'glm-5.3', 'openai')).temperature).toBe(1.5);
+    expect((await plan('grok', 'grok-4.6', 'openai')).temperature).toBe(1.5);
+    expect((await plan('z.ai', 'glm-5.3', 'anthropic')).temperature).toBe(1);
+    expect((await plan('anthropic', 'claude-sonnet-4-6', 'anthropic')).temperature).toBe(1);
+    userSets(2);
+    expect((await plan('z.ai', 'glm-5.3', 'openai')).temperature).toBe(2);
+    userSets(0);
+    expect((await plan('z.ai', 'glm-5.3', 'openai')).temperature).toBe(0);
+    expect((await plan('z.ai', 'glm-5.3', 'anthropic')).temperature).toBe(0);
+    userSets(0.7);
+    expect((await plan('z.ai', 'glm-5.3', 'openai')).temperature).toBe(0.7);
+    expect((await plan('anthropic', 'claude-sonnet-4-6', 'anthropic')).temperature).toBe(0.7);
+  });
+
+  it('sends none for a stored value that is not a valid temperature (a text, below 0, above 2, not finite)', async () => {
+    for (const junk of ['0.5', -1, 3, Number.NaN, Number.POSITIVE_INFINITY, true, null]) {
+      userSets(junk);
+      expect(await plan('z.ai', 'glm-5.3', 'openai'), String(junk)).not.toHaveProperty('temperature');
+      expect(await plan('z.ai', 'glm-5.3', 'anthropic'), String(junk)).not.toHaveProperty('temperature');
+    }
+  });
+
+  it('sends none for a model whose entry says supports.temperature: false, on either branch', async () => {
+    userSets(1.5);
+    expect(await plan('openai', 'gpt-5.5', 'openai')).not.toHaveProperty('temperature');
+    expect(await plan('anthropic', 'claude-opus-5-5', 'anthropic')).not.toHaveProperty('temperature');
+    expect(await plan('openrouter', 'anthropic/claude-opus-5.5', 'openai')).not.toHaveProperty('temperature');
+  });
+
+  it('leaves the temperature out where a 400 taught it for this provider, address and model (both branches), and only there', async () => {
+    userSets(1.5);
+    const taught = bodyForRetry(newCorrectionRun(), {
+      providerId: 'z.ai', baseUrl: ADDRESS, model: 'glm-5.3', protocol: 'openai-chat', status: 400,
+      text: 'temperature is not supported for this model', body: { model: 'glm-5.3', temperature: 1.5 }, carriesTools: false, streaming: false,
+    });
+    taught!.confirm();
+    expect(await plan('z.ai', 'glm-5.3', 'openai')).not.toHaveProperty('temperature');
+    expect(await plan('z.ai', 'glm-5.3', 'anthropic')).not.toHaveProperty('temperature');
+    expect((await plan('z.ai', 'glm-5.3-flash', 'openai')).temperature).toBe(1.5);
+    expect((await plan('deepseek', 'glm-5.3', 'openai')).temperature).toBe(1.5);
+    plannerMocks.resolveBaseUrl.mockReturnValue('https://elsewhere.invalid');
+    expect((await plan('z.ai', 'glm-5.3', 'openai')).temperature).toBe(1.5);
+  });
+
+  it('names the limit max_completion_tokens where the provider says useMaxCompletionTokens (openai, grok), with the same value, and max_tokens elsewhere and on the Anthropic branch', async () => {
+    const limit = (id: string, model: string, protocol: 'openai-chat' | 'anthropic') => outputLimitFor(resolveFor(id, model), { requested: 2048, protocol, tier: 'auto' });
+    for (const [id, model] of [['openai', 'gpt-5.5'], ['grok', 'grok-4.6']] as const) {
+      const body = await plan(id, model, 'openai');
+      expect(body, id).not.toHaveProperty('max_tokens');
+      expect(body.max_completion_tokens, id).toBe(limit(id, model, 'openai-chat'));
+    }
+    for (const [id, model] of [['z.ai', 'glm-5.3'], ['deepseek', 'deepseek-v4'], ['openrouter', 'openai/gpt-5.5']] as const) {
+      const body = await plan(id, model, 'openai');
+      expect(body, id).not.toHaveProperty('max_completion_tokens');
+      expect(body.max_tokens, id).toBe(limit(id, model, 'openai-chat'));
+    }
+    const anthropic = await plan('anthropic', 'claude-sonnet-4-6', 'anthropic');
+    expect(anthropic).not.toHaveProperty('max_completion_tokens');
+    expect(anthropic.max_tokens).toBe(2048);
+    // the quirk decides, not the name: a provider of another id with the quirk gets the other name
+    const base = BUILT_IN_SOURCE.get('deepseek')!;
+    setProviderSource({ get: (id) => (id === 'quirky' ? { ...base, id: 'quirky', quirks: { useMaxCompletionTokens: true } } : null) });
+    const quirky = await plan('quirky', 'any', 'openai');
+    expect(quirky).not.toHaveProperty('max_tokens');
+    expect(quirky.max_completion_tokens).toBe(2048);
+    // the quirk is an openai-chat rule: the same provider's Anthropic branch still says max_tokens (/v1/messages requires it)
+    const quirkyAnthropic = await plan('quirky', 'any', 'anthropic');
+    expect(quirkyAnthropic).not.toHaveProperty('max_completion_tokens');
+    expect(quirkyAnthropic.max_tokens).toBe(2048);
   });
 });

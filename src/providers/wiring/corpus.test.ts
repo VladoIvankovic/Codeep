@@ -177,6 +177,9 @@ if (RECORD_TO) {
         expect((allowance.mustHitModels ?? []).filter((m) => !models.has(m)), `${allowance.id}: models never hit`).toEqual([]);
         const pairs = new Set(hits.map((d) => `${d.spec.provider}|${d.spec.path}`));
         expect((allowance.mustHitPairs ?? []).filter((p) => !pairs.has(p)), `${allowance.id}: (provider|path) never hit`).toEqual([]);
+        // step 3.6b: a variant (Ollama's own API, the xAI Responses dialect) is a place of its own
+        const cells = new Set(hits.map((d) => `${d.spec.provider}|${d.spec.path}|${d.spec.variant}`));
+        expect((allowance.mustHitCells ?? []).filter((c) => !cells.has(c)), `${allowance.id}: (provider|path|variant) never hit`).toEqual([]);
       }
       expect(ALLOWANCES.map((a) => a.id)).toEqual([...new Set(ALLOWANCES.map((a) => a.id))]);
       // CORPUS_REPORT=<path> writes the counts and examples per allowance (the numbers of the step report)

@@ -16,10 +16,10 @@
  *     model override — only if the user has the provider for it
  *     configured; otherwise we stay on the active model.
  *   - We honour `temperature`, `maxTokens`, `stopSequences` only where
- *     the underlying chat() path supports them (today: none — chat() uses
- *     the agent's configured temperature/maxTokens). Pass-through hooks
- *     are wired so the spec contract is honoured if/when chat() grows
- *     those knobs.
+ *     the underlying chat() path supports them (today: none — chat() sends
+ *     the temperature the user set, or none, and the configured maxTokens;
+ *     the server's own values are not used). Pass-through hooks are wired
+ *     so the spec contract is honoured if/when chat() grows those knobs.
  *
  * Cost guard: every sampling request bills the user's active provider, so
  * a misbehaving server can drain credits. We enforce a per-server rate

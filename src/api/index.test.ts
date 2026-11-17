@@ -3,7 +3,9 @@ import { readFileSync } from 'fs';
 
 // ─── Mock setup ──────────────────────────────────────────────────────────────
 // Mock config module
-vi.mock('../config/index', () => ({
+vi.mock('../config/index', async () => {
+  const { validTemperature } = await import('../config/temperature');
+  const mocked = {
   // Real implementation, not a stub: this guard is the reason a key with an
   // invisible character now fails with a sentence instead of a ByteString
   // error, and a stub that always passes would hide a regression in it.
@@ -32,7 +34,11 @@ vi.mock('../config/index', () => ({
   // OPENAI_BASE_URL overrides). Mock it to the same host the assertions expect.
   resolveBaseUrl: vi.fn((_id: string, _proto: string) => 'https://api.example.com'),
   Message: undefined,
-}));
+  // step 3.6b: the one reader of the temperature, the real rule (config/temperature.ts) over this mock's own config.get
+  userTemperature: () => validTemperature(mocked.config.get('temperature')),
+  };
+  return mocked;
+});
 
 vi.mock('../utils/retry', () => ({
   withRetry: vi.fn(async (fn: () => Promise<unknown>) => fn()),
@@ -88,6 +94,7 @@ import { fakeHttpRequest } from '../providers/wiring/corpusMocks';
 import { state as netState } from '../providers/wiring/corpusMocks';
 import { withRetry } from '../utils/retry';
 import { activeRunCount, applyWhenIdle, resetRunTracker } from '../config/runTracker';
+import { bodyForRetry, forgetLearned, newCorrectionRun } from './selfCorrection';
 import { recordTokenUsage, extractOpenAIUsage, extractAnthropicUsage } from '../utils/tokenTracker';
 
 const mockConfig = config as unknown as { get: ReturnType<typeof vi.fn> };
@@ -1544,5 +1551,89 @@ describe('chat() is a tracked run (step 3.5b1 O5)', () => {
     global.fetch = vi.fn(async () => new Response(JSON.stringify({ error: { message: 'nope' } }), { status: 401 }));
     await expect(chat('hi')).rejects.toThrow('nope');
     expect(activeRunCount()).toBe(0);
+  });
+});
+
+// Step 3.6b O1/O2: chat() takes its sampling fields from the one rule (api/sampling.ts): the temperature the user set or none, at most 1.0 on the Anthropic
+// protocol, none for `supports.temperature: false` and none where a 400 taught it; Ollama's own API gets the same (its `options.temperature`).
+describe('chat() sends the temperature the user set, or none (step 3.6b)', () => {
+  type Vals = Record<string, unknown>;
+  const ZAI: Vals = { protocol: 'openai', provider: 'z.ai', model: 'glm-5.3' };
+  const ANTHROPIC: Vals = { protocol: 'anthropic', provider: 'anthropic', model: 'claude-sonnet-4-6' };
+  const ZAI_ANTHROPIC: Vals = { protocol: 'anthropic', provider: 'z.ai', model: 'glm-5.3' };
+  const OLLAMA: Vals = { protocol: 'openai', provider: 'ollama', model: 'llama3', ollamaNativeApi: true, ollamaNumCtx: 4096 };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    global.fetch = vi.fn();
+    mockGetApiKey.mockReturnValue('test-key');
+    mockWithRetry.mockImplementation(async (fn: () => Promise<unknown>) => fn());
+    forgetLearned();
+  });
+  afterEach(() => { forgetLearned(); mockConfig.get.mockReset(); });
+
+  const useConfig = (vals: Vals) => mockConfig.get.mockImplementation((key: string) => ({ language: 'en', apiTimeout: 30000, maxTokens: 4096, ...vals } as Vals)[key]);
+  async function sent(vals: Vals): Promise<Vals> {
+    useConfig(vals);
+    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(makeResponse(vals.protocol === 'anthropic' ? { content: [{ type: 'text', text: 'ok' }] } : { choices: [{ message: { content: 'ok' } }] }));
+    await chat('hi');
+    const calls = (global.fetch as ReturnType<typeof vi.fn>).mock.calls;
+    return JSON.parse(calls[calls.length - 1][1].body as string) as Vals;
+  }
+  async function native(vals: Vals): Promise<{ temperature?: unknown }> {
+    useConfig({ ...OLLAMA, ...vals });
+    let seen: { temperature?: unknown } = {};
+    vi.mocked(streamOllamaNativeChat).mockImplementation(async (opts) => { seen = opts as { temperature?: unknown }; return { text: 'ok', toolCalls: [] } as never; });
+    await chat('hi');
+    return seen;
+  }
+  const teach = (provider: string, model: string) => bodyForRetry(newCorrectionRun(), {
+    providerId: provider, baseUrl: 'https://api.example.com', model, protocol: 'openai-chat', status: 400,
+    text: 'temperature is not supported for this model', body: { temperature: 1 }, carriesTools: false, streaming: false,
+  })!.confirm();
+
+  it('sends none by default (null, or no value at all), on both protocols and on Ollama\'s own API', async () => {
+    for (const vals of [ZAI, ANTHROPIC, ZAI_ANTHROPIC]) {
+      expect(await sent({ ...vals, temperature: null }), String(vals.provider)).not.toHaveProperty('temperature');
+      expect(await sent(vals), String(vals.provider)).not.toHaveProperty('temperature');
+    }
+    expect((await native({ temperature: null })).temperature).toBeUndefined();
+  });
+
+  it('sends the user\'s value as it is on Chat Completions and on Ollama\'s own API, at most 1.0 on the Anthropic protocol; 0 is a value', async () => {
+    expect((await sent({ ...ZAI, temperature: 1.5 })).temperature).toBe(1.5);
+    expect((await sent({ ...ZAI, temperature: 2 })).temperature).toBe(2);
+    expect((await sent({ ...ANTHROPIC, temperature: 1.5 })).temperature).toBe(1);
+    expect((await sent({ ...ZAI_ANTHROPIC, temperature: 1.5 })).temperature).toBe(1);
+    expect((await sent({ ...ANTHROPIC, temperature: 0.4 })).temperature).toBe(0.4);
+    expect((await sent({ ...ZAI, temperature: 0 })).temperature).toBe(0);
+    expect((await sent({ ...ANTHROPIC, temperature: 0 })).temperature).toBe(0);
+    expect((await native({ temperature: 1.5 })).temperature).toBe(1.5);
+    expect((await native({ temperature: 0 })).temperature).toBe(0);
+  });
+
+  it('sends none for a stored value that is not a valid temperature', async () => {
+    for (const junk of ['0.5', 'hot', -1, 3, Number.NaN, true]) {
+      expect(await sent({ ...ZAI, temperature: junk }), String(junk)).not.toHaveProperty('temperature');
+      expect(await sent({ ...ANTHROPIC, temperature: junk }), String(junk)).not.toHaveProperty('temperature');
+      expect((await native({ temperature: junk })).temperature, String(junk)).toBeUndefined();
+    }
+  });
+
+  it('sends none for a model whose entry says supports.temperature: false, whatever the user set', async () => {
+    expect(await sent({ protocol: 'openai', provider: 'openai', model: 'gpt-5.5', temperature: 1.5 })).not.toHaveProperty('temperature');
+    expect(await sent({ protocol: 'openai', provider: 'google', model: 'gemini-3.7-flash', temperature: 1.5 })).not.toHaveProperty('temperature');
+    expect(await sent({ protocol: 'anthropic', provider: 'anthropic', model: 'claude-opus-5-5', temperature: 0.5 })).not.toHaveProperty('temperature');
+  });
+
+  it('sends none where a 400 taught it for this provider, origin and model, on both protocols and on Ollama\'s own API, and the user\'s value elsewhere', async () => {
+    teach('z.ai', 'glm-5.3');
+    expect(await sent({ ...ZAI, temperature: 1.5 })).not.toHaveProperty('temperature');
+    expect(await sent({ ...ZAI_ANTHROPIC, temperature: 1.5 })).not.toHaveProperty('temperature');
+    expect((await sent({ ...ZAI, model: 'glm-5.3-flash', temperature: 1.5 })).temperature).toBe(1.5);
+    expect((await sent({ ...ANTHROPIC, temperature: 0.5 })).temperature).toBe(0.5);
+    expect((await native({ temperature: 1.5 })).temperature).toBe(1.5);
+    teach('ollama', 'llama3');
+    expect((await native({ temperature: 1.5 })).temperature).toBeUndefined();
   });
 });

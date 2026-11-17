@@ -12,15 +12,21 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const cfg = vi.hoisted(() => ({ values: {} as Record<string, unknown> }));
 
-vi.mock('../config/index', () => ({
-  config: { get: vi.fn((k: string) => cfg.values[k]) },
+vi.mock('../config/index', async () => {
+  const { validTemperature } = await import('../config/temperature');
+  const config = { get: vi.fn((k: string) => cfg.values[k]) };
+  return {
+  config,
+  // step 3.6b: the one reader of the temperature, the real rule (config/temperature.ts) over this mock's own config.get
+  userTemperature: () => validTemperature(config.get('temperature')),
   getApiKey: vi.fn(() => 'sk-test'),
   // Not OpenAI's own URL, so `openai` agent turns stay on Chat Completions
   // under the shipped 'auto' switch — the OPENAI_BASE_URL-proxy case. The
   // Responses wire is agentChat.responses.test.ts.
   resolveBaseUrl: vi.fn(() => 'https://api.example.test'),
   Message: {},
-}));
+  };
+});
 vi.mock('./ratelimit', () => ({ checkApiRateLimit: vi.fn(() => ({ allowed: true })) }));
 // one test answers the Anthropic usage reader with a usage whose total is above prompt + completion (the real reader never does: it adds them up)
 const tracker = vi.hoisted(() => ({ anthropicUsage: null as null | { promptTokens: number; completionTokens: number; totalTokens: number } }));
@@ -50,6 +56,7 @@ import { getTokenRecords } from './tokenTracker';
 import { readOpenRouterPreferences } from './openrouterPrefs';
 import { streamOllamaNativeChat } from '../api/ollamaNative';
 import { injectProviders } from './__fixtures__/kindProviders';
+import { bodyForRetry, forgetLearned, newCorrectionRun } from '../api/selfCorrection';
 
 const originalFetch = global.fetch;
 let bodies: Record<string, unknown>[] = [];
@@ -640,5 +647,91 @@ describe('agent turns — the 16384 minimum and the name of the token field', ()
     await agentChatFallback(messages, 'SYS');
     expect(bodies[0].max_completion_tokens).toBe(16_384);
     expect(bodies[0]).not.toHaveProperty('max_tokens');
+  });
+});
+
+// Step 3.6b O1/O2: the agent turn, the text-tool turn and Ollama's own API take their sampling fields from the one rule (api/sampling.ts): the user's
+// temperature or none, at most 1.0 on the Anthropic protocol, none for `supports.temperature: false`, none where a 400 taught it (on Ollama's own API
+// too: 3.14.0 read the setting raw there and did not look at what was learned).
+describe('the agent turn sends the temperature the user set, or none (step 3.6b)', () => {
+  const ADDRESS = 'https://api.example.test';
+  const nativeTemperature = (): unknown => {
+    const calls = vi.mocked(streamOllamaNativeChat).mock.calls;
+    return (calls[calls.length - 1][0] as { temperature?: unknown }).temperature;
+  };
+  const teach = (provider: string, model: string) => bodyForRetry(newCorrectionRun(), {
+    providerId: provider, baseUrl: ADDRESS, model, protocol: 'openai-chat', status: 400,
+    text: 'temperature is not supported for this model', body: { temperature: 1 }, carriesTools: false, streaming: false,
+  })!.confirm();
+  type Turn = 'agent' | 'fallback';
+  async function body(turn: Turn, provider: string, model: string, protocol: 'openai' | 'anthropic', temperature: unknown): Promise<Record<string, unknown>> {
+    bodies = [];
+    useModel(provider, model, protocol, { temperature });
+    if (turn === 'agent') await agentChat(messages, 'system');
+    else await agentChatFallback(messages, 'system');
+    expect(bodies.length, `${turn} ${provider}`).toBeGreaterThan(0);
+    return bodies[0];
+  }
+  async function native(temperature: unknown): Promise<unknown> {
+    useModel('ollama', 'llama3.2', 'openai', { temperature, ollamaNativeApi: true, ollamaNumCtx: 4096 });
+    await agentChat(messages, 'system');
+    return nativeTemperature();
+  }
+  beforeEach(() => { forgetLearned(); vi.mocked(streamOllamaNativeChat).mockClear(); });
+  afterEach(() => { forgetLearned(); });
+
+  it('sends none by default (null, or no value), on the agent turn and the text-tool turn of both protocols and on Ollama\'s own API', async () => {
+    for (const turn of ['agent', 'fallback'] as const) {
+      for (const [provider, model, protocol] of [['z.ai', 'glm-5.3', 'openai'], ['z.ai', 'glm-5.3', 'anthropic'], ['anthropic', 'claude-sonnet-4-6', 'anthropic']] as const) {
+        expect(await body(turn, provider, model, protocol, null), `${turn} ${provider} ${protocol}`).not.toHaveProperty('temperature');
+        expect(await body(turn, provider, model, protocol, undefined), `${turn} ${provider} ${protocol}`).not.toHaveProperty('temperature');
+      }
+    }
+    expect(await native(null)).toBeUndefined();
+    expect(await native(undefined)).toBeUndefined();
+  });
+
+  it('sends the user\'s value as it is on Chat Completions and Ollama\'s own API, at most 1.0 on the Anthropic protocol; 0 is a value', async () => {
+    for (const turn of ['agent', 'fallback'] as const) {
+      expect((await body(turn, 'z.ai', 'glm-5.3', 'openai', 1.5)).temperature, turn).toBe(1.5);
+      expect((await body(turn, 'z.ai', 'glm-5.3', 'anthropic', 1.5)).temperature, turn).toBe(1);
+      expect((await body(turn, 'anthropic', 'claude-sonnet-4-6', 'anthropic', 1.5)).temperature, turn).toBe(1);
+      expect((await body(turn, 'anthropic', 'claude-sonnet-4-6', 'anthropic', 0.3)).temperature, turn).toBe(0.3);
+      expect((await body(turn, 'z.ai', 'glm-5.3', 'openai', 0)).temperature, turn).toBe(0);
+      expect((await body(turn, 'z.ai', 'glm-5.3', 'anthropic', 0)).temperature, turn).toBe(0);
+    }
+    expect(await native(1.5)).toBe(1.5);
+    expect(await native(2)).toBe(2);
+    expect(await native(0)).toBe(0);
+  });
+
+  it('sends none for a stored value that is not a valid temperature (Number(null) would be 0 there: it is not sent)', async () => {
+    for (const junk of ['0.5', 'hot', -1, 3, Number.NaN, true]) {
+      for (const turn of ['agent', 'fallback'] as const) {
+        expect(await body(turn, 'z.ai', 'glm-5.3', 'openai', junk), `${turn} ${String(junk)}`).not.toHaveProperty('temperature');
+        expect(await body(turn, 'anthropic', 'claude-sonnet-4-6', 'anthropic', junk), `${turn} ${String(junk)}`).not.toHaveProperty('temperature');
+      }
+      expect(await native(junk), String(junk)).toBeUndefined();
+    }
+  });
+
+  it('sends none for a model whose entry says supports.temperature: false', async () => {
+    for (const turn of ['agent', 'fallback'] as const) {
+      expect(await body(turn, 'anthropic', 'claude-opus-5-5', 'anthropic', 0.5), turn).not.toHaveProperty('temperature');
+      expect(await body(turn, 'google', 'gemini-3.7-flash', 'openai', 1.5), turn).not.toHaveProperty('temperature');
+    }
+  });
+
+  it('sends none where a 400 taught it, on every turn of that provider and model (Ollama\'s own API included), and the user\'s value elsewhere', async () => {
+    teach('z.ai', 'glm-5.3');
+    for (const turn of ['agent', 'fallback'] as const) {
+      expect(await body(turn, 'z.ai', 'glm-5.3', 'openai', 1.5), turn).not.toHaveProperty('temperature');
+      expect(await body(turn, 'z.ai', 'glm-5.3', 'anthropic', 1.5), turn).not.toHaveProperty('temperature');
+      expect((await body(turn, 'z.ai', 'glm-5.3-flash', 'openai', 1.5)).temperature, turn).toBe(1.5);
+      expect((await body(turn, 'deepseek', 'glm-5.3', 'openai', 1.5)).temperature, turn).toBe(1.5);
+    }
+    expect(await native(1.5)).toBe(1.5);
+    teach('ollama', 'llama3.2');
+    expect(await native(1.5)).toBeUndefined();
   });
 });

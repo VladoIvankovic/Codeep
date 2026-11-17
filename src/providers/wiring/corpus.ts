@@ -34,6 +34,7 @@ import { familyPatterns, isHiddenEntry, parse, resolveModel } from '../index';
 import type { ProviderConfig } from '../index';
 import { fakeFetch, resetState, state, type FakeResponse, type RecordedRequest } from './corpusMocks';
 import { leaveCell, migrateCell } from './migratedRoute';
+import { migratedTemperature } from '../../config/temperature';
 
 export type PathId =
   | 'chat-openai'
@@ -60,7 +61,7 @@ export interface CaseSpec {
   tools: 0 | 1;
   /** `config.maxTokens`. */
   maxTokens: number;
-  /** `config.temperature`. */
+  /** `config.temperature` as 3.x stored it (0.7 was its default); runCase applies the 4.0 migration to it (step 3.6b). */
   temperature: number;
   /** '' | wire:chat | wire:responses | proxy | xai | native (Ollama's own API) | stream | err400-tools | `<sub>@<protocol>` for /thinking. */
   variant: string;
@@ -211,7 +212,9 @@ export async function runCase(spec: CaseSpec): Promise<Shape> {
     protocol,
     reasoningEffort: spec.tier,
     maxTokens: spec.maxTokens,
-    temperature: spec.temperature,
+    // step 3.6b O3: the case's temperature is a 3.x setting, and a 3.x user runs 4.0 after its one-shot migration (the production rule of
+    // config/temperature.ts): the 3.x default 0.7 is not set any more, any other value is the user's
+    temperature: migratedTemperature(spec.temperature),
     language: 'en',
     customBaseUrl: 'https://custom.example.test/v1',
   });

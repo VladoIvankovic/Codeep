@@ -21,6 +21,8 @@
  *     review and `codeep acp` retry silently. A failed retry is final (no third request, no text-tool fallback): for an
  *     answer that names BOTH tools and a sampling parameter this loses the fallback 3.14.0 would have taken; no provider
  *     is known to answer like that (owner decision, recorded in the 3.3a report).
+ *   - since step 3.6b every place that sends a request READS what was learned, through api/sampling.ts `requestSampling` (the Responses turn,
+ *     the planner and Ollama's own API included, where no retry is made); the retry itself is still made only where it was.
  *   - nothing reaches the disk: the result lives in this process (keyed by provider id, origin and canonical model id,
  *     14.1), so the next turn of an agent run does not hit the same 400 and does not repeat the notice. It is dropped when
  *     the process ends.

@@ -21,7 +21,8 @@ import { completionWithGap, openRouterBodyFields, reportedCostFor } from '../uti
 import { anthropicText, anthropicRefusalNotice } from './anthropicContent';
 import { assertAuthHeaderSent, keyNotConfigured, snapshotRequestTarget, ollamaNativeBase, requestHeaders, warnOmittedOnce, type RequestTarget } from './requestTarget';
 import { ApiError } from './apiError';
-import { bodyForRetry, learnedOmissions, newCorrectionRun, type CorrectionRun } from './selfCorrection';
+import { bodyForRetry, newCorrectionRun, type CorrectionRun } from './selfCorrection';
+import { requestSampling } from './sampling';
 
 import { getTaskContextPrompt } from '../utils/taskContext';
 
@@ -475,15 +476,13 @@ async function chatOpenAI(
   // Never below the model's request timeout either (Gemini 4 Argon: 300 s, because it can
   // take a minute at high effort).
   const timeout = requestTimeoutMs(config.get('apiTimeout'), resolved);
-  const temperature = config.get('temperature');
   // Never below the model's floor (Opus 5.5 / Sonnet 5.5 / Haiku 5.5 on OpenRouter).
   const maxTokens = outputLimitFor(resolution, { requested: config.get('maxTokens'), protocol: 'openai-chat', tier });
   const useCompletionTokens = resolution.provider.quirks.useMaxCompletionTokens === true;
-  // One reason to leave temperature out, whether it comes from the provider (endpoints that only accept the
-  // default: OpenAI's `*` family) or from the model (generations that removed the sampling params outright, e.g.
-  // gemini-3.7-flash): the entry says `supports.temperature: false`.
-  // A 400 once told this (provider, origin, model) it does not take a temperature: leave it out from the start.
-  const omitTemperature = !resolved.supports.temperature || learnedOmissions(providerId, baseUrl, model).has('temperature');
+  // The temperature the user set (none by default), at most the protocol's maximum, and none where the entry says `supports.temperature: false`
+  // (OpenAI's `*` family, gemini-3.7-flash) or a 400 once told this (provider, origin, model) it does not take one (api/sampling.ts, step 3.6b).
+  // The same fields go to Ollama's own API below (its `options.temperature`).
+  const sampling = requestSampling({ providerId, baseUrl, model, resolved, protocol: 'openai-chat' });
 
   // The headers are the snapshot's: the auth header, and whatever the entry adds (OpenRouter's attribution headers are the entry's, not
   // a behaviour of the provider kind: SCHEMA 6). A key that cannot be sent is refused here, before any request AND before the request
@@ -518,7 +517,7 @@ async function chatOpenAI(
     messages,
     stream,
     ...(stream ? { stream_options: { include_usage: true } } : {}),
-    ...(omitTemperature ? {} : { temperature }),
+    ...sampling,
     ...(useCompletionTokens ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens }),
     ...reasoningFields(resolved, protocolIdOf('openai'), resolution.provider.kind, tier, false),
     ...openRouterBodyFields(kind, openRouterProvider),
@@ -543,7 +542,7 @@ async function chatOpenAI(
         messages,
         numCtx,
         keepAlive: (config.get('ollamaKeepAlive') as string) || undefined,
-        temperature: omitTemperature ? undefined : temperature,
+        temperature: sampling.temperature,
         timeoutMs: timeout,
         onChunk: stream ? onChunk : undefined,
         // Carries the user's Stop as well as this request's own timeout.
@@ -830,7 +829,6 @@ async function chatAnthropic(
   const tier = config.get('reasoningEffort') as TierRequest;
   // Same request-timeout floor as chatOpenAI.
   const timeout = requestTimeoutMs(config.get('apiTimeout'), resolved);
-  const temperature = config.get('temperature');
   // Never below the model's floor: Opus 5.5's, Sonnet 5.5's and Haiku 5.5's default-on
   // thinking spends the same limit as the answer.
   const maxTokens = outputLimitFor(resolution, { requested: config.get('maxTokens'), protocol: 'anthropic', tier });
@@ -864,14 +862,13 @@ async function chatAnthropic(
       { type: 'text' as const, text: systemPrompt, cache_control: { type: 'ephemeral' as const } },
       ...systemMessages.map((m) => ({ type: 'text' as const, text: m.content })),
     ];
-    const omitTemperature = !resolved.supports.temperature || learnedOmissions(providerId, baseUrl, model).has('temperature');
     const body: Record<string, unknown> = withRequestBody(resolution.provider, {
       model,
       messages,
       max_tokens: maxTokens,
-      // Fable 5 / Opus 4.7+ reject temperature with a 400 — omit it there
-      // (omission means API default on every Claude model).
-      ...(omitTemperature ? {} : { temperature }),
+      // The user's temperature, at most 1.0 on this protocol; none by default, none for Fable 5 / Opus 4.7+ (`supports.temperature: false`:
+      // they reject it with a 400; omission means the API default on every Claude model) and none where a 400 taught it (api/sampling.ts).
+      ...requestSampling({ providerId, baseUrl, model, resolved, protocol: 'anthropic' }),
       ...reasoningFields(resolved, protocolIdOf('anthropic'), resolution.provider.kind, tier, false),
       stream,
       system,

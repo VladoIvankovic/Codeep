@@ -35,6 +35,7 @@ import { config } from '../../config/index';
 import { legacyCatalogueForGolden } from '../../config/providers';
 import { FAKE_KEY, resetState, state as netState } from './corpusMocks';
 import { leaveCell, migrateCell } from './migratedRoute';
+import { migratedTemperature } from '../../config/temperature';
 import { keyState, rateState } from './identityState';
 import { usageState, resetUsageState } from './usageState';
 import { ANTHROPIC_SHAPES, OPENAI_SHAPES, answerWith, usageFetch } from './usageMocks';
@@ -166,6 +167,8 @@ function reset(values: Record<string, unknown> = {}): void {
     language: 'en', maxTokens: 4096, temperature: 0.7, reasoningEffort: 'auto', apiTimeout: 30000, openaiWireApi: 'chat',
     ollamaNativeApi: false, ollamaNumCtx: 0, ollamaKeepAlive: '', ...values,
   });
+  // step 3.6b O3: the cells were recorded with the 3.x default temperature 0.7; a 3.x user runs 4.0 after its one-shot migration (config/temperature.ts)
+  store.temperature = migratedTemperature(store.temperature);
   keyState.on = false;
   keyState.map = {};
   rateState.calls = 0;

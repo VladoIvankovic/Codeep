@@ -396,7 +396,7 @@ describe('SCHEMA 21 divergences without a cell of their own', () => {
 
   // Source-text witnesses (#6 and #8 below) read the 3.x files and go red in step 3.3 BY DESIGN, when the line they witness
   // is replaced. Delete or update each one in 3.3 together with that change; do not "repair" the code to turn them green.
-  // #6 was updated in step 3.3f; #8 waits for 3.6 (the default temperature).
+  // #6 was updated in step 3.3f; #8 in step 3.6b (the default temperature).
   it('#6 native system with cache_control on every Anthropic-wire request: 3.x gave it to the provider `anthropic` only; since step 3.3f chat() sends it to all six', () => {
     // Updated in step 3.3f (K6): the 3.x line `const useNativeSystem = providerId === 'anthropic'` is gone, `system` is always present and no made-up turns are built.
     const chat = readText('../../api/index.ts');
@@ -412,9 +412,12 @@ describe('SCHEMA 21 divergences without a cell of their own', () => {
     }
   });
 
-  it('#8 no temperature unless the user set one: 3.x always sent its configured default', () => {
-    // source-text witness, see the note above #6: update it in step 3.3
-    expect(readText('../../config/index.ts')).toContain('temperature: 0.7,');
+  it('#8 no temperature unless the user set one: 3.x always sent its configured default; since step 3.6b the default is Default (null) and a 3.x 0.7 is migrated to it once', () => {
+    // source-text witness, see the note above #6: updated in step 3.6b (the 3.x default `temperature: 0.7,` is gone, the migration of config/temperature.ts is there)
+    const index = readText('../../config/index.ts');
+    expect(index).not.toContain('temperature: 0.7,');
+    expect(index).toContain('temperature: null,');
+    expect(index).toContain('migratedTemperature(stored)');
     const m = resolveModel(zai(), 'glm-5.3');
     expect(m.supports.temperature).toBe(true);
     expect(samplingFields({ model: m, protocol: 'openai-chat' })).toEqual({});

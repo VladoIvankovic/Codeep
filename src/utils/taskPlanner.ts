@@ -4,8 +4,10 @@
 
 import { config, Message, resolveBaseUrl } from '../config/index';
 import { snapshotRequestTarget, requestHeaders, type RequestTarget } from '../api/requestTarget';
-import { keyMissing, withRequestBody } from '../config/providerRequest';
+import { keyMissing } from '../config/providerRequest';
 import { outputLimitFor, protocolIdOf, resolveFor } from '../config/providerRegistry';
+import { requestSampling } from '../api/sampling';
+import { plannerRequestBody } from './taskPlannerBody';
 import { anthropicText } from '../api/anthropicContent';
 import { trackRun } from '../config/runTracker';
 
@@ -111,25 +113,10 @@ Break this down into subtasks. Each task = one file or one logical unit. Respond
     const maxTokens = outputLimitFor(resolution, {
       requested: PLAN_OUTPUT_TOKENS, protocol: protocolIdOf(protocol), tier: 'auto',
     });
-    const requestBody = withRequestBody(resolution.provider, protocol === 'anthropic'
-      ? {
-          model,
-          max_tokens: maxTokens,
-          messages,
-          system: 'You are a task planning assistant. Respond with JSON only.',
-        }
-      : {
-          model,
-          messages: [
-            { role: 'system', content: 'You are a task planning assistant. Respond with JSON only.' },
-            ...messages
-          ],
-          // As in agentChat: `supports.temperature: false` covers direct OpenAI (the provider's `*` family)
-          // and the ids that reach this branch through OpenRouter (anthropic/claude-opus-5.5, openai/gpt-6-*),
-          // which 400 on a temperature they do not accept.
-          ...(!resolution.model.supports.temperature ? {} : { temperature: 0.3 }),
-          max_tokens: maxTokens,
-        });
+    // Step 3.6b O6: the user's temperature or none, on both branches, as on every other request (api/sampling.ts; 3.14.0 sent its own 0.3 on
+    // the Chat Completions branch), and `max_completion_tokens` where the provider asks for it (utils/taskPlannerBody.ts).
+    const sampling = requestSampling({ providerId: provider, baseUrl, model, resolved: resolution.model, protocol: protocolIdOf(protocol) });
+    const requestBody = plannerRequestBody({ protocol, model, resolution, maxTokens, messages, sampling });
 
     // The snapshot's headers (E1); a request that would go without the auth header its entry asks for is refused (E7), here as a single-task plan
     const headers = requestHeaders(target);

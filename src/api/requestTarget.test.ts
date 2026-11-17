@@ -34,8 +34,12 @@ vi.mock('../config/index', async () => {
   // The Anthropic-protocol address is the registry's entry (what the real resolveBaseUrl does for it); the OpenAI one comes from `cfg.urls`
   const { defaultBaseUrlFor } = await import('../config/providerRequest');
   const { missingKeySentence } = await import('../config/keyApproval');
+  const { validTemperature } = await import('../config/temperature');
+  const config = { get: vi.fn((k: string) => cfg.values[k]) };
   return {
-  config: { get: vi.fn((k: string) => cfg.values[k]) },
+  config,
+  // step 3.6b: the one reader of the temperature, the real rule (config/temperature.ts) over this mock's own config.get
+  userTemperature: () => validTemperature(config.get('temperature')),
   // The key stored for the NAMED provider; with no name, for the active one —
   // which is exactly the lookup a re-read would make.
   getApiKey: vi.fn((id: string, origin: string | null) => (Object.prototype.hasOwnProperty.call(cfg.boundTo, id) && cfg.boundTo[id] !== origin ? '' : cfg.keys[id] ?? '')),

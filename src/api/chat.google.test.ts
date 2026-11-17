@@ -13,13 +13,19 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const cfg = vi.hoisted(() => ({ values: {} as Record<string, unknown> }));
 
-vi.mock('../config/index', () => ({
-  config: { get: vi.fn((k: string) => cfg.values[k]) },
+vi.mock('../config/index', async () => {
+  const { validTemperature } = await import('../config/temperature');
+  const config = { get: vi.fn((k: string) => cfg.values[k]) };
+  return {
+  config,
+  // step 3.6b: the one reader of the temperature, the real rule (config/temperature.ts) over this mock's own config.get
+  userTemperature: () => validTemperature(config.get('temperature')),
   getApiKey: vi.fn(() => 'sk-test'),
   resolveBaseUrl: vi.fn(() => 'https://api.example.test'),
   describeUnsendableKey: vi.fn(() => null),
   Message: {},
-}));
+  };
+});
 vi.mock('../utils/ratelimit', () => ({ checkApiRateLimit: vi.fn(() => ({ allowed: true })) }));
 vi.mock('../utils/logger', () => ({
   logApiRequest: vi.fn(),

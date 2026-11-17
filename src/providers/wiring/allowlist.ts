@@ -22,6 +22,20 @@
  * The planner's part of #7 is not observable here (2048 is below every real cap); src/utils/taskPlanner.test.ts proves it with an
  * injected provider. #8 (temperature only when the user set one) is NOT done in 3.3a: it waits for 3.6. #8's retry
  * is not a corpus difference either (it needs a rejected request; the retry tests are retry.test.ts and src/api/selfCorrection.test.ts).
+ *
+ * Step 3.6b adds #8 itself, in six entries (the corpus is NOT recorded again). A recorded case's temperature is a 3.x setting, and corpus.ts `runCase`
+ * runs it as a 3.x user runs 4.0, after the one-shot migration of config/temperature.ts (0.7, the 3.x default, becomes Default: not sent). So:
+ *   8-default-temperature            the 0.7 of chat(), the agent turn and the text-tool turn (Chat Completions and the Anthropic protocol) is gone
+ *   8-default-temperature-responses  the same on the Responses API in the xAI dialect (the `xai` variant of grok)
+ *   8-default-temperature-native     the same on Ollama's own API: `options.temperature` goes (and with it `options` and those 30 bytes of the body)
+ *   8-planner-temperature            the planner's own 0.3 is gone (Chat Completions branch; the Anthropic branch never sent one)
+ *   8-clamp-anthropic                a user's 1.5 goes as 1.0 on the Anthropic protocol (SCHEMA 14, owner decision Q5): not named by the 3.6b spec, which
+ *                                    counted only the 0.7 and 0.3 cells; the corpus has 110 requests with 1.5 there
+ *   8-planner-completion-tokens      the planner names its limit `max_completion_tokens` for openai and grok (`quirks.useMaxCompletionTokens`), same value
+ * Each accepts one field kind with one old and one new value and nothing else of the cell, and names the cells (provider|path|variant, `mustHitCells`)
+ * that must occur, one per place that sends: a place left on the raw setting would still match the recording, and its cell would be missing.
+ * The case with a user's value (1.5 sent where 3.14.0 sent its own, 1.0 on anthropic, none for `supports.temperature: false` or a model a 400 taught)
+ * is not a corpus difference: src/providers/wiring/userTemperature.test.ts (every recorded case again with a user's 1.5), and each place's own test file.
  */
 import type { FieldDifference } from './corpus';
 import { CHANGED_PROVIDERS, nameChanged, undoIdentityNames } from './identityNames';
@@ -38,6 +52,8 @@ export interface Allowance {
   mustHitModels?: readonly string[];
   /** `provider|path` pairs that must occur (3.3e): a path that still builds its headers by hand cannot hide behind another path of the same provider. */
   mustHitPairs?: readonly string[];
+  /** `provider|path|variant` cells that must occur (3.6b): a variant (Ollama's own API, the xAI Responses dialect) is a place of its own. */
+  mustHitCells?: readonly string[];
 }
 
 /** `quirks.maxOutputTokens` of the 14 providers that have one in 3.14.0 (providers.ts, LEDGER B07), written out. */
@@ -218,7 +234,158 @@ function acceptsIdentityName(d: FieldDifference): boolean {
   return typeof before === 'string' && typeof after === 'string' && before !== after && undoIdentityNames(after, d.spec.provider) === before;
 }
 
+// ---- 3.6b: SCHEMA 21 #8, the temperature only when the user set one
+
+/** The 3.x default, the planner's own value and the value of the COMBOS cells, written out (corpus.ts DEFAULT_TEMPERATURE and the recorded 1.5). */
+const DEFAULT_TEMPERATURE_3X = 0.7;
+const PLANNER_TEMPERATURE_3X = 0.3;
+const USER_TEMPERATURE_CELLS = 1.5;
+const ANTHROPIC_MAX = 1;
+
+const BODY_TEMPERATURE = /^r\[(\d+)\]\.body\.temperature$/;
+const NATIVE_TEMPERATURE = /^r\[(\d+)\]\.body\.options\.temperature$/;
+const NATIVE_LENGTH = /^r\[(\d+)\]\.headers\.content-length$/;
+const PLANNER_TOKENS = /^r\[(\d+)\]\.body\.(max_tokens|max_completion_tokens)$/;
+const CHAT_AND_AGENT_PATHS = ['chat-openai', 'chat-anthropic', 'agent-openai', 'agent-anthropic', 'fallback-openai', 'fallback-anthropic'];
+const ANTHROPIC_PROTOCOL_PATHS = ['chat-anthropic', 'agent-anthropic', 'fallback-anthropic'];
+
+/** Request `i` of a shape (headers already a map: withHeaderMaps), or null. */
+function requestOf(shape: unknown, i: number): { url: string; body: Record<string, unknown> | null; headers: Record<string, unknown> | null } | null {
+  const requests = asRecord(shape)?.r;
+  if (!Array.isArray(requests) || i >= requests.length) return null;
+  const request = asRecord(requests[i]);
+  if (request === null || typeof request.url !== 'string') return null;
+  return { url: request.url, body: asRecord(request.body), headers: asRecord(request.headers) };
+}
+const indexOf = (at: RegExpExecArray): number => Number(at[1]);
+/** The same request in both shapes (same URL), so that a field of request `i` is compared with itself. */
+function sameRequest(d: FieldDifference, i: number) {
+  const old = requestOf(d.oldShape, i);
+  const now = requestOf(d.newShape, i);
+  return old !== null && now !== null && old.url === now.url ? { old, now } : null;
+}
+
+/** 0.7 -> absent in the body of a Chat Completions or Anthropic request of chat(), an agent turn or a text-tool turn, in a case recorded with the 3.x default. */
+function acceptsDefaultTemperature(d: FieldDifference, responses: boolean): boolean {
+  const at = BODY_TEMPERATURE.exec(d.field);
+  if (!at || d.spec.temperature !== DEFAULT_TEMPERATURE_3X || !CHAT_AND_AGENT_PATHS.includes(d.spec.path)) return false;
+  if (d.old !== String(DEFAULT_TEMPERATURE_3X) || d.new !== '<absent>') return false;
+  const pair = sameRequest(d, indexOf(at));
+  if (pair === null) return false;
+  if (responses) return d.spec.provider === 'grok' && d.spec.variant === 'xai' && d.spec.path === 'agent-openai' && pair.old.url.endsWith('/responses');
+  return pair.old.url.endsWith('/chat/completions') || pair.old.url.endsWith('/v1/messages');
+}
+
+/** The body Ollama's own API sent with the 3.x default: `options` was exactly `{temperature: 0.7}` and is gone, the rest of the body unchanged in length. */
+const NATIVE_OPTIONS_BYTES = Buffer.byteLength(`,"options":${JSON.stringify({ temperature: DEFAULT_TEMPERATURE_3X })}`);
+function acceptsNativeDefaultTemperature(d: FieldDifference): boolean {
+  if (d.spec.provider !== 'ollama' || d.spec.variant !== 'native' || d.spec.temperature !== DEFAULT_TEMPERATURE_3X) return false;
+  if (d.spec.path !== 'chat-openai' && d.spec.path !== 'agent-openai') return false;
+  const at = NATIVE_TEMPERATURE.exec(d.field) ?? NATIVE_LENGTH.exec(d.field);
+  if (!at) return false;
+  const pair = sameRequest(d, indexOf(at));
+  if (pair === null || !pair.old.url.endsWith('/api/chat') || pair.old.body === null || pair.now.body === null) return false;
+  if (JSON.stringify(pair.old.body.options) !== JSON.stringify({ temperature: DEFAULT_TEMPERATURE_3X }) || 'options' in pair.now.body) return false;
+  if (NATIVE_TEMPERATURE.test(d.field)) return d.old === String(DEFAULT_TEMPERATURE_3X) && d.new === '<absent>';
+  return Number(JSON.parse(d.old)) - Number(JSON.parse(d.new)) === NATIVE_OPTIONS_BYTES;
+}
+
+/** The planner's own 0.3 -> absent (Chat Completions branch). */
+function acceptsPlannerTemperature(d: FieldDifference): boolean {
+  const at = BODY_TEMPERATURE.exec(d.field);
+  if (!at || d.spec.path !== 'planner-openai' || d.spec.temperature !== DEFAULT_TEMPERATURE_3X) return false;
+  if (d.old !== String(PLANNER_TEMPERATURE_3X) || d.new !== '<absent>') return false;
+  const pair = sameRequest(d, indexOf(at));
+  return pair !== null && pair.old.url.endsWith('/chat/completions');
+}
+
+/** A user's 1.5 -> 1 on the Anthropic protocol (chat(), agent turn, text-tool turn). */
+function acceptsAnthropicClamp(d: FieldDifference): boolean {
+  const at = BODY_TEMPERATURE.exec(d.field);
+  if (!at || d.spec.temperature !== USER_TEMPERATURE_CELLS || !ANTHROPIC_PROTOCOL_PATHS.includes(d.spec.path)) return false;
+  if (d.old !== String(USER_TEMPERATURE_CELLS) || d.new !== String(ANTHROPIC_MAX)) return false;
+  const pair = sameRequest(d, indexOf(at));
+  return pair !== null && pair.old.url.endsWith('/v1/messages');
+}
+
+/** The planner's limit, same value, under the other name: `max_tokens` gone and `max_completion_tokens` there, for openai and grok only. */
+const COMPLETION_TOKEN_PROVIDERS: readonly string[] = ['openai', 'grok'];
+function acceptsPlannerCompletionTokens(d: FieldDifference): boolean {
+  const at = PLANNER_TOKENS.exec(d.field);
+  if (!at || d.spec.path !== 'planner-openai' || !COMPLETION_TOKEN_PROVIDERS.includes(d.spec.provider)) return false;
+  const pair = sameRequest(d, indexOf(at));
+  if (pair === null || pair.old.body === null || pair.now.body === null || !pair.old.url.endsWith('/chat/completions')) return false;
+  const { old, now } = { old: pair.old.body, now: pair.now.body };
+  const renamed = typeof old.max_tokens === 'number' && !('max_completion_tokens' in old) && !('max_tokens' in now) && now.max_completion_tokens === old.max_tokens;
+  if (!renamed) return false;
+  return at[2] === 'max_tokens' ? d.new === '<absent>' : d.old === '<absent>';
+}
+
+/** The providers that recorded the 3.x default 0.7 on chat(), the agent turn or the text-tool turn (measured from corpus.json; openai sends none: `*` says false). */
+const DEFAULT_TEMPERATURE_PROVIDERS: readonly string[] = [
+  'anthropic', 'custom', 'deepseek', 'google', 'grok', 'kimi', 'kimi-api', 'kimi-cn', 'minimax', 'minimax-api', 'minimax-cn', 'modelscope', 'ollama', 'openrouter',
+  'qwen', 'qwen-api', 'qwen-cn', 'qwen-cn-api', 'qwen-token-plan', 'z.ai', 'z.ai-api', 'z.ai-cn', 'z.ai-cn-api',
+];
+/** The same without `anthropic`: the planner's Anthropic branch sent no temperature, and anthropic has no Chat Completions entry. */
+const PLANNER_TEMPERATURE_PROVIDERS: readonly string[] = DEFAULT_TEMPERATURE_PROVIDERS.filter((p) => p !== 'anthropic');
+/** The six providers with an Anthropic-protocol entry. */
+const ANTHROPIC_PROTOCOL_PROVIDERS: readonly string[] = ['anthropic', 'deepseek', 'minimax', 'minimax-cn', 'z.ai', 'z.ai-cn'];
+
 export const ALLOWANCES: readonly Allowance[] = [
+  {
+    id: '8-default-temperature',
+    schema: '8 (3.6b O2, O3; owner decision Q1)',
+    reason: 'The temperature goes only when the user set one (SCHEMA 14.1). A 3.x configuration held the default 0.7 (conf wrote it at the first start), and the one-shot 4.0 migration makes it Default, so chat(), the agent turn and the text-tool turn send no temperature where 3.14.0 sent 0.7, on Chat Completions and on the Anthropic protocol, streamed or not, after a refused tools request too',
+    accepts: (d) => acceptsDefaultTemperature(d, false),
+    mustHitProviders: DEFAULT_TEMPERATURE_PROVIDERS,
+    mustHitCells: [
+      'deepseek|chat-openai|', 'deepseek|chat-anthropic|', 'deepseek|agent-openai|', 'deepseek|agent-anthropic|', 'deepseek|fallback-openai|', 'deepseek|fallback-anthropic|',
+      'anthropic|chat-anthropic|', 'anthropic|agent-anthropic|', 'anthropic|fallback-anthropic|',
+      'ollama|chat-openai|', 'ollama|agent-openai|', 'ollama|fallback-openai|', 'custom|chat-openai|', 'openrouter|agent-openai|', 'google|chat-openai|',
+      'z.ai|chat-openai|stream', 'z.ai|agent-openai|stream', 'z.ai|chat-anthropic|stream', 'z.ai|agent-anthropic|stream',
+      'z.ai|agent-openai|err400-tools', 'z.ai|agent-anthropic|err400-tools', 'grok|agent-openai|xai',
+    ],
+  },
+  {
+    id: '8-default-temperature-responses',
+    schema: '8 (3.6b O2, O3)',
+    reason: 'The same on the Responses API in the xAI dialect: the agent turn of the `xai` variant sends no temperature where 3.14.0 sent 0.7 (the `openai` dialect never sent one)',
+    accepts: (d) => acceptsDefaultTemperature(d, true),
+    mustHitProviders: ['grok'],
+    mustHitCells: ['grok|agent-openai|xai'],
+  },
+  {
+    id: '8-default-temperature-native',
+    schema: '8 (3.6b O2, O3)',
+    reason: 'The same on Ollama\'s own API (opt-in): chat() and the agent turn send no `options.temperature` where 3.14.0 sent 0.7; `options` held nothing else, so it goes, and the body is those bytes shorter (its content-length)',
+    accepts: acceptsNativeDefaultTemperature,
+    mustHitProviders: ['ollama'],
+    mustHitCells: ['ollama|chat-openai|native', 'ollama|agent-openai|native'],
+  },
+  {
+    id: '8-planner-temperature',
+    schema: '8 (3.6b O6; owner decision Q4)',
+    reason: 'The task planner sends the user\'s temperature or none, like every other request; 3.14.0 sent its own 0.3 on the Chat Completions branch',
+    accepts: acceptsPlannerTemperature,
+    mustHitProviders: PLANNER_TEMPERATURE_PROVIDERS,
+    mustHitCells: ['grok|planner-openai|', 'deepseek|planner-openai|', 'ollama|planner-openai|', 'openrouter|planner-openai|'],
+  },
+  {
+    id: '8-clamp-anthropic',
+    schema: '8 / SCHEMA 14 (3.6b O2; owner decision Q5)',
+    reason: 'The user\'s temperature is clamped to the protocol maximum: 1.0 on the Anthropic protocol (2.0 elsewhere). The corpus cells with a user value of 1.5 send 1 on chat(), the agent turn and the text-tool turn of the six Anthropic-protocol providers, where 3.14.0 sent 1.5 (and got a 400 from Anthropic)',
+    accepts: acceptsAnthropicClamp,
+    mustHitProviders: ANTHROPIC_PROTOCOL_PROVIDERS,
+    mustHitCells: ANTHROPIC_PROTOCOL_PROVIDERS.flatMap((p) => ANTHROPIC_PROTOCOL_PATHS.map((path) => `${p}|${path}|`)),
+  },
+  {
+    id: '8-planner-completion-tokens',
+    schema: '8 / 14.1 row 2 (3.6b O6; owner decision Q4)',
+    reason: 'The planner\'s Chat Completions branch names its output limit `max_completion_tokens` where the provider says `quirks.useMaxCompletionTokens` (openai and grok), as chat() and the agent turn already did; 3.14.0 sent `max_tokens`. The value is the same',
+    accepts: acceptsPlannerCompletionTokens,
+    mustHitProviders: COMPLETION_TOKEN_PROVIDERS,
+    mustHitCells: ['openai|planner-openai|', 'grok|planner-openai|'],
+  },
   {
     id: 'N6-identity-name',
     schema: 'A03 (SCHEMA 2 `name`), step 3.5a N6',

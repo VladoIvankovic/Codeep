@@ -89,8 +89,11 @@ describe('#5 explains a tools request that became the text-tool request, for Ast
       expect(ok('gpt-6-astra', 'proxy', field, '"x"', '<absent>'), field).toBeNull();
     }
   });
-  it('is one entry among eight (step 3.5a added the identity name), each difference has at most one explanation', () => {
-    expect(ALLOWANCES.map((a) => a.id)).toEqual(['N6-identity-name', '6-native-system', '7-cap-on-plain-chat', '2-model-cap-128000', '5-tools-on-chat', '12-no-stand-in-key', '4-zai-anthropic-bearer', '18-openrouter-attribution']);
+  it('is one entry among fourteen (step 3.5a added the identity name, step 3.6b the six of #8), each difference has at most one explanation', () => {
+    expect(ALLOWANCES.map((a) => a.id)).toEqual([
+      '8-default-temperature', '8-default-temperature-responses', '8-default-temperature-native', '8-planner-temperature', '8-clamp-anthropic', '8-planner-completion-tokens',
+      'N6-identity-name', '6-native-system', '7-cap-on-plain-chat', '2-model-cap-128000', '5-tools-on-chat', '12-no-stand-in-key', '4-zai-anthropic-bearer', '18-openrouter-attribution',
+    ]);
   });
 });
 
@@ -219,5 +222,120 @@ describe('#6 explains the made-up turns turning into a cached system field, for 
   it('with two requests (a retry) both must have moved', () => {
     expect(classify(diff6('deepseek', 'chat-anthropic', [oldBody, oldBody], [nativeBody, nativeBody]))).toBe('6-native-system');
     expect(classify(diff6('deepseek', 'chat-anthropic', [oldBody, oldBody], [nativeBody, oldBody]))).toBeNull();
+  });
+});
+
+// Step 3.6b: the six entries of SCHEMA 21 #8, with the controls written WITH them. Each accepts one field kind with one old and one new value, in the same
+// request of a case of the right path, provider and variant; each control below is nearly right.
+describe('#8: the temperature only when the user set one (step 3.6b, negative controls)', () => {
+  type Body = Record<string, unknown>;
+  const shapeOf = (url: string, body: Body, headers: Record<string, string> = {}) => ({ r: [{ via: 'fetch', method: 'POST', url, headers, body }], t: [30000], x: 'ok' });
+  const COMPLETIONS = 'https://x.test/v1/chat/completions';
+  const MESSAGES = 'https://x.test/v1/messages';
+  const RESPONSES = 'https://x.test/v1/responses';
+  const NATIVE = 'http://localhost:11434/api/chat';
+  interface Cell { path?: string; provider?: string; variant?: string; temperature?: number; field?: string; old?: string; now?: string; url?: string; nowUrl?: string; before?: Body; after?: Body; headersBefore?: Record<string, string>; headersAfter?: Record<string, string> }
+  const d = (c: Cell): FieldDifference => ({
+    key: 'k',
+    spec: { path: c.path ?? 'chat-openai', provider: c.provider ?? 'z.ai', model: 'm', tier: 'auto', tools: 0, maxTokens: 1, temperature: c.temperature ?? 0.7, variant: c.variant ?? '' } as never,
+    field: c.field ?? 'r[0].body.temperature', old: c.old ?? '0.7', new: c.now ?? '<absent>',
+    oldShape: shapeOf(c.url ?? COMPLETIONS, c.before ?? { model: 'm', temperature: 0.7 }, c.headersBefore),
+    newShape: shapeOf(c.nowUrl ?? c.url ?? COMPLETIONS, c.after ?? { model: 'm' }, c.headersAfter),
+  });
+
+  it('8-default-temperature: 0.7 gone from chat(), the agent turn and the text-tool turn of a case recorded with the 3.x default, on both protocols', () => {
+    for (const path of ['chat-openai', 'agent-openai', 'fallback-openai']) expect(classify(d({ path })), path).toBe('8-default-temperature');
+    for (const path of ['chat-anthropic', 'agent-anthropic', 'fallback-anthropic']) expect(classify(d({ path, url: MESSAGES })), path).toBe('8-default-temperature');
+  });
+  it('8-default-temperature: not a user value, not another value, not a temperature that appears, not the planner, not another request or field', () => {
+    expect(classify(d({ temperature: 1.5 }))).toBeNull(); // the case is a user's 1.5, not the 3.x default
+    expect(classify(d({ old: '0.5' }))).toBeNull();
+    expect(classify(d({ now: '0.5' }))).toBeNull();
+    expect(classify(d({ old: '<absent>', now: '0.7', before: { model: 'm' }, after: { model: 'm', temperature: 0.7 } }))).toBeNull();
+    expect(classify(d({ path: 'planner-openai' }))).toBeNull();
+    expect(classify(d({ path: 'validate' }))).toBeNull();
+    expect(classify(d({ path: 'thinking' }))).toBeNull();
+    expect(classify(d({ nowUrl: 'https://x.test/v1/other' }))).toBeNull(); // another request at the same index
+    expect(classify(d({ url: 'https://x.test/v1/models' }))).toBeNull();
+    expect(classify(d({ field: 'r[1].body.temperature' }))).toBeNull(); // no such request
+    for (const field of ['r[0].body.top_p', 'r[0].body.top_k', 'r[0].body.options.temperature', 'r[0].body.temperature.x', 'r[0].body.max_tokens']) expect(classify(d({ field })), field).toBeNull();
+  });
+  it('8-default-temperature-responses: only the agent turn of grok in the xAI variant on /responses, and the chat entry never takes a /responses request', () => {
+    const ok = { path: 'agent-openai', provider: 'grok', variant: 'xai', url: RESPONSES };
+    expect(classify(d(ok))).toBe('8-default-temperature-responses');
+    expect(classify(d({ ...ok, provider: 'openai' }))).toBeNull();
+    expect(classify(d({ ...ok, variant: '' }))).toBeNull();
+    expect(classify(d({ ...ok, variant: 'xai-forced' }))).toBeNull();
+    expect(classify(d({ ...ok, path: 'chat-openai' }))).toBeNull();
+    expect(classify(d({ ...ok, temperature: 1.5 }))).toBeNull();
+    expect(classify(d({ ...ok, url: COMPLETIONS }))).toBe('8-default-temperature'); // the xai variant on Chat Completions (a model without Responses) is the other entry's
+    expect(classify(d({ path: 'agent-openai', url: RESPONSES }))).toBeNull(); // /responses is never the chat entry's
+  });
+  it('8-default-temperature-native: options {temperature: 0.7} gone on Ollama\'s own API, with exactly those bytes of the body, and nothing else', () => {
+    const base = { provider: 'ollama', variant: 'native', url: NATIVE, before: { model: 'm', stream: true, options: { temperature: 0.7 }, keep_alive: '30m' }, after: { model: 'm', stream: true, keep_alive: '30m' } };
+    for (const path of ['chat-openai', 'agent-openai']) {
+      expect(classify(d({ ...base, path, field: 'r[0].body.options.temperature' })), path).toBe('8-default-temperature-native');
+      expect(classify(d({ ...base, path, field: 'r[0].headers.content-length', old: '"896"', now: '"866"' })), path).toBe('8-default-temperature-native');
+    }
+    const ok = { ...base, field: 'r[0].body.options.temperature' };
+    expect(classify(d({ ...ok, field: 'r[0].headers.content-length', old: '"896"', now: '"865"' }))).toBeNull(); // one byte more went
+    expect(classify(d({ ...ok, field: 'r[0].headers.content-length', old: '"896"', now: '"896"' }))).toBeNull();
+    expect(classify(d({ ...ok, before: { model: 'm', options: { temperature: 0.7, num_ctx: 8 } }, after: { model: 'm', options: { num_ctx: 8 } } }))).toBeNull(); // options held more
+    expect(classify(d({ ...ok, after: { model: 'm', options: {} } }))).toBeNull(); // options must be gone
+    expect(classify(d({ ...ok, provider: 'custom' }))).toBeNull();
+    expect(classify(d({ ...ok, variant: '' }))).toBeNull();
+    expect(classify(d({ ...ok, temperature: 1.5 }))).toBeNull();
+    expect(classify(d({ ...ok, path: 'fallback-openai' }))).toBeNull();
+    expect(classify(d({ ...ok, url: COMPLETIONS }))).toBeNull();
+    expect(classify(d({ ...ok, now: '0.5' }))).toBeNull();
+  });
+  it('8-planner-temperature: the planner\'s own 0.3 gone on its Chat Completions branch, nothing else', () => {
+    const ok = { path: 'planner-openai', provider: 'deepseek', old: '0.3', before: { model: 'm', temperature: 0.3 } };
+    expect(classify(d(ok))).toBe('8-planner-temperature');
+    expect(classify(d({ ...ok, path: 'chat-openai' }))).toBeNull();
+    expect(classify(d({ ...ok, path: 'planner-anthropic', url: MESSAGES }))).toBeNull();
+    expect(classify(d({ ...ok, old: '0.7', before: { model: 'm', temperature: 0.7 } }))).toBeNull(); // the default was never the planner's
+    expect(classify(d({ ...ok, now: '0.5' }))).toBeNull();
+    expect(classify(d({ ...ok, url: MESSAGES }))).toBeNull();
+    expect(classify(d({ ...ok, temperature: 1.5 }))).toBeNull();
+  });
+  it('8-clamp-anthropic: a user\'s 1.5 sent as 1 on the Anthropic protocol only', () => {
+    const ok = { temperature: 1.5, old: '1.5', now: '1', url: MESSAGES, before: { model: 'm', temperature: 1.5 }, after: { model: 'm', temperature: 1 } };
+    for (const path of ['chat-anthropic', 'agent-anthropic', 'fallback-anthropic']) expect(classify(d({ ...ok, path })), path).toBe('8-clamp-anthropic');
+    const at = { ...ok, path: 'chat-anthropic' };
+    expect(classify(d({ ...at, path: 'chat-openai', url: COMPLETIONS }))).toBeNull(); // 2.0 is the maximum there
+    expect(classify(d({ ...at, path: 'planner-anthropic' }))).toBeNull();
+    expect(classify(d({ ...at, now: '<absent>' }))).toBeNull();
+    expect(classify(d({ ...at, now: '0.9' }))).toBeNull();
+    expect(classify(d({ ...at, old: '2' }))).toBeNull();
+    expect(classify(d({ ...at, temperature: 0.7 }))).toBeNull();
+    expect(classify(d({ ...at, url: COMPLETIONS }))).toBeNull();
+  });
+  it('8-planner-completion-tokens: the planner\'s max_tokens under the name max_completion_tokens, the same value, for openai and grok only', () => {
+    const before = { model: 'm', max_tokens: 2048 };
+    const after = { model: 'm', max_completion_tokens: 2048 };
+    for (const provider of ['openai', 'grok']) {
+      expect(classify(d({ path: 'planner-openai', provider, field: 'r[0].body.max_tokens', old: '2048', now: '<absent>', before, after })), provider).toBe('8-planner-completion-tokens');
+      expect(classify(d({ path: 'planner-openai', provider, field: 'r[0].body.max_completion_tokens', old: '<absent>', now: '2048', before, after })), provider).toBe('8-planner-completion-tokens');
+    }
+    const ok = { path: 'planner-openai', provider: 'openai', field: 'r[0].body.max_tokens', old: '2048', now: '<absent>', before, after };
+    expect(classify(d({ ...ok, after: { model: 'm', max_completion_tokens: 4096 } }))).toBeNull(); // another value
+    expect(classify(d({ ...ok, after: { model: 'm', max_tokens: 2048, max_completion_tokens: 2048 } }))).toBeNull(); // both names
+    expect(classify(d({ ...ok, before: { model: 'm', max_tokens: 2048, max_completion_tokens: 2048 } }))).toBeNull();
+    expect(classify(d({ ...ok, provider: 'deepseek' }))).toBeNull();
+    expect(classify(d({ ...ok, provider: 'openrouter' }))).toBeNull();
+    expect(classify(d({ ...ok, path: 'chat-openai' }))).toBeNull();
+    expect(classify(d({ ...ok, path: 'planner-anthropic', url: MESSAGES }))).toBeNull();
+    expect(classify(d({ ...ok, field: 'r[0].body.max_output_tokens' }))).toBeNull();
+    expect(classify(d({ ...ok, now: '2048' }))).toBeNull(); // max_tokens is GONE, not kept
+  });
+  it('each entry names the places it must reach (provider|path|variant): every sending place of #8 is one cell', () => {
+    const cells = (id: string) => ALLOWANCES.find((a) => a.id === id)!.mustHitCells ?? [];
+    expect(cells('8-default-temperature')).toEqual(expect.arrayContaining(['deepseek|chat-openai|', 'deepseek|chat-anthropic|', 'deepseek|agent-openai|', 'deepseek|agent-anthropic|', 'deepseek|fallback-openai|', 'deepseek|fallback-anthropic|', 'ollama|chat-openai|', 'grok|agent-openai|xai']));
+    expect(cells('8-default-temperature-responses')).toEqual(['grok|agent-openai|xai']);
+    expect(cells('8-default-temperature-native')).toEqual(['ollama|chat-openai|native', 'ollama|agent-openai|native']);
+    expect(cells('8-planner-temperature')).toContain('grok|planner-openai|');
+    expect(cells('8-clamp-anthropic')).toHaveLength(18);
+    expect(cells('8-planner-completion-tokens')).toEqual(['openai|planner-openai|', 'grok|planner-openai|']);
   });
 });

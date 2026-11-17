@@ -17,6 +17,14 @@
  *   3-nonfinite-cost   K3 (new minor difference, no SCHEMA number): OpenRouter on the AGENT paths (native turn, stream, text-tool turn) no longer records a
  *                      `usage.cost` that is not finite (JSON `1e999` parses to Infinity) as the cost of the call; it falls back to the local price list,
  *                      as `chat()` always did. One reading of the reported cost (utils/kindRules.ts `reportedCostFor`) replaced the three.
+ *
+ * Step 3.6b, SCHEMA 21 #8 (the temperature only when the user set one). The cells were recorded with the 3.x default 0.7, and usage.ts `reset` runs them
+ * as a 3.x user runs 4.0, after the one-shot migration of config/temperature.ts: no temperature. Two entries take exactly those fields, field by field:
+ *   8-default-temperature          `requests[i].body.temperature` 0.7 -> absent (chat, agent, text-tool turn, both protocols, Ollama's /v1 too)
+ *   8-default-temperature-native   `native[i].temperature` 0.7 -> not passed, in the calls of Ollama's own transport
+ * The temperature fields are theirs alone: the whole-case entries above never accept one (`exact` refuses them), and the expectation they compute is taken
+ * through #8 before it is compared (`withoutDefaultTemperature`: what #8 makes of the recorded cells), so a case in which #6 or N6 and #8 both happened
+ * is still accepted, field by field, by exactly one entry each; the live cells are compared as they are (a temperature they carry is a change).
  */
 import { HISTORIES, canonicalJson, factsOf } from './usage';
 import { CHANGED_PROVIDERS, undoIdentityNames } from './identityNames';
@@ -52,16 +60,78 @@ export const same = (a: unknown, b: unknown): boolean => canonicalJson(a as Cell
  * identity sentence (step 3.5a N6): the name is put back as it was before the comparison (identityNames.ts), so the rest of every prompt must still hash the same as the recording.
  */
 export const exact = (expect: (d: CellDifference) => Cells | null) => (d: CellDifference): boolean => {
+  if (TEMPERATURE_FIELD.test(d.field)) return false;
   const expected = expect(d);
-  return expected !== null && same(expected, undoIdentityNames(d.newCells, d.spec.provider));
+  return expected !== null && same(withoutDefaultTemperature(expected), undoIdentityNames(d.newCells, d.spec.provider));
 };
+
+// ---- 3.6b: SCHEMA 21 #8
+
+/** The 3.x default temperature, written out. */
+export const DEFAULT_TEMPERATURE_3X = 0.7;
+/** How usage.ts records "no temperature was passed" in a call of the native transport (`norm(undefined)`). */
+const NOT_PASSED = '<undefined>';
+/** The fields of the cells that carry a temperature: a request body, a call of Ollama's own transport. */
+export const TEMPERATURE_FIELD = /^(requests\[\d+\]\.body|native\[\d+\])\.temperature$/;
+const BODY_TEMPERATURE_FIELD = /^requests\[(\d+)\]\.body\.temperature$/;
+const NATIVE_TEMPERATURE_FIELD = /^native\[(\d+)\]\.temperature$/;
+
+/**
+ * What #8 makes of recorded cells: `temperature: 0.7` is taken out of every request body, and every call of the native transport that was passed 0.7 is
+ * passed none. Applied to the EXPECTATION of a whole-case entry (computed from the recorded cells), never to the live cells.
+ */
+export function withoutDefaultTemperature(cells: Cells): Cells {
+  const next = clone(cells);
+  if (Array.isArray(next.requests)) {
+    for (const request of next.requests as unknown[]) {
+      if (isRecord(request) && isRecord(request.body) && request.body.temperature === DEFAULT_TEMPERATURE_3X) delete request.body.temperature;
+    }
+  }
+  if (Array.isArray(next.native)) {
+    for (const call of next.native as unknown[]) {
+      if (isRecord(call) && call.temperature === DEFAULT_TEMPERATURE_3X) call.temperature = NOT_PASSED;
+    }
+  }
+  return next;
+}
+
+/** Element `i` of a list cell in both cells, or null. */
+function pairAt(d: CellDifference, list: 'requests' | 'native', i: number): { old: Record<string, unknown>; now: Record<string, unknown> } | null {
+  const a = d.oldCells[list];
+  const b = d.newCells[list];
+  if (!Array.isArray(a) || !Array.isArray(b) || i >= a.length || i >= b.length || !isRecord(a[i]) || !isRecord(b[i])) return null;
+  return { old: a[i] as Record<string, unknown>, now: b[i] as Record<string, unknown> };
+}
+
+/** `requests[i].body.temperature` 0.7 -> absent, the same request (same transport and URL) in both cells. */
+export function acceptsDefaultTemperature(d: CellDifference): boolean {
+  const at = BODY_TEMPERATURE_FIELD.exec(d.field);
+  if (!at || d.old !== DEFAULT_TEMPERATURE_3X || d.new !== '<absent>') return false;
+  const pair = pairAt(d, 'requests', Number(at[1]));
+  return pair !== null && typeof pair.old.url === 'string' && pair.old.url === pair.now.url && pair.old.via === pair.now.via;
+}
+
+/** `native[i].temperature` 0.7 -> not passed, in the same streamed call of Ollama's own transport. */
+export function acceptsNativeDefaultTemperature(d: CellDifference): boolean {
+  const at = NATIVE_TEMPERATURE_FIELD.exec(d.field);
+  if (!at || d.spec.provider !== 'ollama' || d.old !== DEFAULT_TEMPERATURE_3X || d.new !== NOT_PASSED) return false;
+  const pair = pairAt(d, 'native', Number(at[1]));
+  return pair !== null && pair.old.call === 'stream' && pair.now.call === 'stream';
+}
+
+/** The providers whose recorded requests carried the 3.x default 0.7 (measured from usage.json; openai, anthropic, google, kimi* send none in these cells). */
+const DEFAULT_TEMPERATURE_PROVIDERS: readonly string[] = [
+  'custom', 'deepseek', 'grok', 'minimax', 'minimax-api', 'minimax-cn', 'modelscope', 'ollama', 'openrouter', 'qwen', 'qwen-api', 'qwen-cn', 'qwen-cn-api', 'qwen-token-plan',
+  'z.ai', 'z.ai-api', 'z.ai-cn', 'z.ai-cn-api',
+];
 
 /**
  * N6 on its own: a case in which nothing changed but the name in the identity sentence. The expectation is the recorded cells; the live cells with the old name put back
  * must equal them, and they must not already equal them (a difference exists).
  */
 export function expectNameOnly(d: CellDifference): Cells | null {
-  return !same(d.oldCells, d.newCells) ? d.oldCells : null;
+  // step 3.6b: a difference besides the one #8 makes (a case in which only the 3.x default temperature went is #8's alone)
+  return !same(withoutDefaultTemperature(d.oldCells), d.newCells) ? d.oldCells : null;
 }
 
 // ---- K3: the cost a reply reports must be a finite number on every path
@@ -148,6 +218,24 @@ export function expectNativeSystem(d: CellDifference, withSystemMessages: boolea
 }
 
 export const ALLOWANCES: readonly Allowance[] = [
+  {
+    id: '8-default-temperature',
+    schema: '21 #8 (3.6b O2, O3; owner decision Q1)',
+    reason: 'The temperature goes only when the user set one (SCHEMA 14.1). The cells hold the 3.x default 0.7, which the one-shot 4.0 migration makes Default: chat(), the agent turn and the text-tool turn send no temperature, on both protocols, streamed or not, Ollama\'s /v1 included. Only that field of the request: nothing else of the case is accepted here',
+    accepts: acceptsDefaultTemperature,
+    mustHitProviders: DEFAULT_TEMPERATURE_PROVIDERS,
+    mustHitPairs: ['deepseek|chat', 'deepseek|chatS', 'deepseek|agent', 'deepseek|agentS', 'deepseek|fallback', 'z.ai-api|chat', 'z.ai-api|agent', 'ollama|chat', 'ollama|agent', 'openrouter|chat', 'openrouter|agent'],
+    pathOf: pathOfCase,
+  },
+  {
+    id: '8-default-temperature-native',
+    schema: '21 #8 (3.6b O2, O3)',
+    reason: 'The same on Ollama\'s own API: chat() and the agent turn pass no temperature to the native transport where 3.3e passed 0.7',
+    accepts: acceptsNativeDefaultTemperature,
+    mustHitProviders: ['ollama'],
+    mustHitPairs: ['ollama|chat', 'ollama|chatS', 'ollama|agent', 'ollama|agentS'],
+    pathOf: pathOfCase,
+  },
   {
     id: 'N6-identity-name',
     schema: 'A03 (SCHEMA 2 `name`), step 3.5a N6',

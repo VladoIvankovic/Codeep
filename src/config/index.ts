@@ -25,6 +25,7 @@ import { envAddressPairing, isMigratedAddresses, MIGRATED_IDS, recordedAddress, 
 import type { MigratedAddresses, MigratedId, MigrationInputs } from './providerMigration';
 import type { ApprovedTriple } from './keyApproval';
 import { safeText } from '../providers/index';
+import { migratedTemperature, PROFILE_VERSION, profileTemperature, validTemperature } from './temperature';
 
 interface Session {
   name: string;
@@ -104,7 +105,8 @@ export interface ConfigSchema {
   /** Highest one-shot config migration applied (see the migration block
    *  after config creation). Bump MIGRATION_VERSION when adding one. */
   migrationVersion: number;
-  temperature: number;
+  /** The temperature the USER set, or null = Default: no temperature is sent (step 3.6b, SCHEMA 14.1). Read only through `userTemperature()`. */
+  temperature: number | null;
   maxTokens: number;
   /** Thinking / reasoning-effort tier sent with each request. 'auto' (default)
    *  omits the param so each model uses its own default; low/medium/high/max are
@@ -434,7 +436,8 @@ function createConfig(): Conf<ConfigSchema> {
     autoLearnProfile: false,
     trustedHookProjects: [],
     currentSessionId: '',
-    temperature: 0.7,
+    // Default (not sent), step 3.6b O1; 3.x wrote 0.7 here and sent it on every request
+    temperature: null,
     maxTokens: 32768,
     reasoningEffort: 'auto',
     apiTimeout: 60000,
@@ -474,7 +477,7 @@ if ((config.get('agentMode') as string) === 'auto') {
 // affected sliders were effectively lies). Each migration now runs exactly
 // once per config, recorded via `migrationVersion`; after that, whatever the
 // user sets sticks. Bump MIGRATION_VERSION when adding a new one.
-const MIGRATION_VERSION = 4;
+const MIGRATION_VERSION = 5;
 const currentMigrationVersion = config.get('migrationVersion') ?? 0;
 if (currentMigrationVersion < 1) {
   // Migrate the old runaway default (10000 iterations) down to a sane
@@ -504,8 +507,28 @@ if (currentMigrationVersion < 1) {
 // chosen (`applyRetiredModelReplacement`, called by config/providerReload.ts `reloadProviders`), so that the `replacedBy` of the user's providers.json is what decides, not the
 // built-in set's; for the built-in set the outcome is the same as before.
 
+if (currentMigrationVersion < 5) {
+  // Step 3.6b O3: the 3.x default temperature 0.7 becomes Default (not sent), once. `conf` wrote the defaults into every 3.x config.json at its first
+  // start, so a stored 0.7 is the default as often as a choice (owner decision Q1: it goes; /settings sets it again). Any other value stays; a value the
+  // user sets after this (0.7 included) is never touched again (this block's gate). config/temperature.ts holds the rule.
+  const stored: unknown = config.get('temperature');
+  const migrated = migratedTemperature(stored);
+  if (migrated !== stored) config.set('temperature', migrated as number | null);
+}
+
 if (currentMigrationVersion < MIGRATION_VERSION) {
   config.set('migrationVersion', MIGRATION_VERSION);
+}
+
+/**
+ * The temperature the user set, or null (Default: no temperature is sent). Step 3.6b O1: the ONE reader of the setting; every request
+ * (chat, agent turn, text-tool turn, Responses, Ollama's own API, the task planner) takes it through api/sampling.ts `requestSampling`, which
+ * clamps it to the protocol maximum and leaves it out where the model does not take one. A stored value that is not a finite number in
+ * [0, 2] (a hand edit, a text) is no temperature. Read live on every call (never cached), so a change in /settings applies to the next request.
+ * src/config/temperatureGuard.test.ts fails when other production code reads the setting.
+ */
+export function userTemperature(): number | null {
+  return validTemperature(config.get('temperature'));
 }
 
 // Global sessions directory - use same directory as conf package for cross-platform consistency
@@ -1779,12 +1802,15 @@ export interface Profile {
   provider: string;
   model: string;
   protocol: 'openai' | 'anthropic';
-  temperature: number;
+  /** The temperature the user set, or null (Default, not sent). A 3.x profile has a number here (its 0.7 was the 3.x default). */
+  temperature: number | null;
   maxTokens: number;
   language: string;
   agentMode: AgentMode;
   agentConfirmation: 'always' | 'dangerous' | 'never';
   agentAutoCommit: boolean;
+  /** 2 since 4.0 (step 3.6b O4; config/temperature.ts PROFILE_VERSION); absent in a profile written by 3.x. */
+  profileVersion?: number;
 }
 
 export function saveProfile(name: string): boolean {
@@ -1795,12 +1821,13 @@ export function saveProfile(name: string): boolean {
       provider: config.get('provider'),
       model: config.get('model'),
       protocol: config.get('protocol'),
-      temperature: config.get('temperature'),
+      temperature: userTemperature(),
       maxTokens: config.get('maxTokens'),
       language: config.get('language'),
       agentMode: config.get('agentMode'),
       agentConfirmation: config.get('agentConfirmation'),
       agentAutoCommit: config.get('agentAutoCommit'),
+      profileVersion: PROFILE_VERSION,
     };
     writePrivateFile(join(getProfilesDir(), `${name}.json`), JSON.stringify(profile, null, 2));
     return true;
@@ -1831,7 +1858,8 @@ export function applyProfile(profile: Profile): void {
   config.set('provider', chosen ? chosen.provider : profile.provider);
   config.set('model', chosen?.providerChanged ? chosen.model : model);
   config.set('protocol', chosen ? chosen.protocol : profile.protocol);
-  config.set('temperature', profile.temperature);
+  // Step 3.6b O4: a 3.x profile's 0.7 (the 3.x default) restores Default; any value that is not a valid temperature restores Default too.
+  config.set('temperature', profileTemperature(profile));
   config.set('maxTokens', profile.maxTokens);
   config.set('language', profile.language);
   config.set('agentMode', profile.agentMode);

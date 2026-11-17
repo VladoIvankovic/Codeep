@@ -52,7 +52,7 @@ vi.mock('node:https', async (importOriginal) => {
   return { ...fake, default: fake };
 });
 
-import { runCase, setupHarness, DEFAULT_MAX_TOKENS, DEFAULT_TEMPERATURE } from './corpus';
+import { runCase, setupHarness, DEFAULT_MAX_TOKENS } from './corpus';
 import type { CaseSpec, Shape } from './corpus';
 import { forgetLearned, onLearnedNotice } from '../../api/selfCorrection';
 import { learnedNotice } from '../index';
@@ -77,7 +77,14 @@ const WIRES: Array<[Path, string, string]> = [
   ['agent-anthropic', 'anthropic', 'claude-sonnet-4-6'],
 ];
 
-function run(path: Path, provider: string, model: string, variant: string, temperature = DEFAULT_TEMPERATURE): Promise<Shape> {
+/**
+ * The temperature these cases run with: one the USER set (step 3.6b). Until 3.6b they ran with the 3.x default 0.7, which every request carried; since 3.6b the
+ * default is not sent (runCase applies the 4.0 migration to a case's 3.x setting), so a request that is to carry a temperature needs one the user chose. 0.9
+ * is below the maximum of both protocols (Anthropic 1.0), so the first request carries it as it is.
+ */
+const USER_TEMPERATURE = 0.9;
+
+function run(path: Path, provider: string, model: string, variant: string, temperature = USER_TEMPERATURE): Promise<Shape> {
   const spec: CaseSpec = { path, provider, model, tier: 'auto', tools: path.startsWith('agent') ? 1 : 0, maxTokens: DEFAULT_MAX_TOKENS, temperature, variant };
   return runCase(spec);
 }
@@ -92,7 +99,7 @@ describe.each(WIRES)('%s: a 400 that names the temperature', (path, provider, mo
   it('is answered by ONE more request that is the first one without the temperature and nothing else', async () => {
     const shape = await run(path, provider, model, 'retry:temp');
     expect(shape.r).toHaveLength(2);
-    expect(bodyOf(shape, 0).temperature).toBe(DEFAULT_TEMPERATURE);
+    expect(bodyOf(shape, 0).temperature).toBe(USER_TEMPERATURE);
     expect(bodyOf(shape, 1)).not.toHaveProperty('temperature');
     expect(bodyOf(shape, 1)).toEqual(withoutTemperature(bodyOf(shape, 0)));
     expect(shape.r![1].url).toBe(shape.r![0].url);
@@ -114,7 +121,7 @@ describe.each(WIRES)('%s: a 400 that names the temperature', (path, provider, mo
       // a retry that did not cure it has taught nothing: no notice, nothing remembered
       expect(notices, variant).toEqual([]);
       const next = await run(path, provider, model, '');
-      expect(bodyOf(next, 0).temperature, variant).toBe(DEFAULT_TEMPERATURE);
+      expect(bodyOf(next, 0).temperature, variant).toBe(USER_TEMPERATURE);
     }
   });
 
@@ -150,12 +157,12 @@ describe.each(WIRES)('%s: a 400 that names the temperature', (path, provider, mo
   it('remembers it for this model only, on this provider only', async () => {
     await run(path, provider, model, 'retry:temp');
     const other = await run(path, provider, path.endsWith('anthropic') ? 'claude-sonnet-4-5' : 'glm-5.3-flash', '');
-    expect(bodyOf(other, 0).temperature).toBe(DEFAULT_TEMPERATURE);
+    expect(bodyOf(other, 0).temperature).toBe(USER_TEMPERATURE);
     const wire = path.endsWith('anthropic') ? 'anthropic' : 'z.ai';
     const otherProvider = path.endsWith('anthropic') ? 'z.ai' : 'deepseek';
     void wire;
     const elsewhere = await run(path.endsWith('anthropic') ? 'chat-anthropic' : 'chat-openai', otherProvider, path.endsWith('anthropic') ? 'claude-sonnet-4-6' : 'glm-5.3', '');
-    expect(bodyOf(elsewhere, 0).temperature).toBe(DEFAULT_TEMPERATURE);
+    expect(bodyOf(elsewhere, 0).temperature).toBe(USER_TEMPERATURE);
   });
 });
 
