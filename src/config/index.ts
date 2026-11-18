@@ -25,6 +25,7 @@ import { envAddressPairing, isMigratedAddresses, MIGRATED_IDS, recordedAddress, 
 import type { MigratedAddresses, MigratedId, MigrationInputs } from './providerMigration';
 import type { ApprovedTriple } from './keyApproval';
 import { safeText } from '../providers/index';
+import { sameOriginFetch } from './sameOriginFetch';
 import { migratedTemperature, PROFILE_VERSION, profileTemperature, validTemperature } from './temperature';
 
 interface Session {
@@ -1084,8 +1085,9 @@ export function ollamaAddressFor(providerId: string): string | null {
 export const DEFAULT_OLLAMA_ADDRESS = 'http://localhost:11434';
 
 /**
- * The address Ollama is asked at when no caller names one: the ACTIVE provider's own when it is of kind `ollama` (the health check of main.ts; since step 3.5c1 `/model`
- * and `/model pull|browse|rm` take the native root of the provider's SELECTED entry themselves, renderer/commands/modelMenu.ts),
+ * The address Ollama is asked at when no caller names one: the ACTIVE provider's own when it is of kind `ollama` (`fetchOllamaModels()` without an address; the
+ * health check of main.ts asked it this way until step 3.5c2, which gave it the signed request of `/model` over the selected entry, renderer/commands/modelListRequest.ts;
+ * since step 3.5c1 `/model` and `/model pull|browse|rm` take the native root of the provider's SELECTED entry themselves, renderer/commands/modelMenu.ts),
  * else the address of the `ollama` provider of the providers file, else the default local daemon. Step 3.6a O6: the setting `ollamaUrl` is NOT read (the migration put it into the
  * entry of `ollama` once).
  */
@@ -1104,10 +1106,17 @@ export function ollamaOfferAddress(): string | null {
   return ollamaAddressFor('ollama');
 }
 
+/**
+ * The models of the Ollama daemon at `baseUrl` (or `ollamaAddressForActive()`): the start-up offer of main.ts ("Ollama detected"). An UNSIGNED GET of `/api/tags`,
+ * through the helper of every provider request (step 3.5c2 O6, critic F7): a redirect is followed only within the address, and one to another origin, like any
+ * failure, is "no Ollama" (null). The health check of the active provider goes the signed way of `/model` (renderer/commands/modelListRequest.ts).
+ */
 export async function fetchOllamaModels(baseUrl?: string): Promise<{ id: string; name: string; description: string }[] | null> {
   const url = (baseUrl || ollamaAddressForActive()).replace(/\/$/, '');
   try {
-    const res = await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(5000) });
+    const sent = await sameOriginFetch(`${url}/api/tags`, { method: 'GET', headers: {}, signal: AbortSignal.timeout(5000) });
+    if (!sent.ok) return null;
+    const res = sent.response;
     if (!res.ok) return null;
     const data = await res.json() as { models?: { name: string; size?: number }[] };
     if (!data.models) return null;

@@ -19,6 +19,9 @@
 
 import http from 'http';
 import https from 'https';
+import { redirectRefusalSentence, sameOriginFetch, unfollowedRedirect } from '../config/sameOriginFetch';
+import type { RedirectSubject } from '../config/sameOriginFetch';
+import { RedirectRefusedError } from './apiError';
 
 /** A tool call as Ollama's native /api/chat returns it: `function.arguments`
  *  is a JSON OBJECT (unlike OpenAI's JSON-string form). */
@@ -152,12 +155,16 @@ export async function getOllamaContextLength(model: string, ollamaBaseUrl: strin
   const cacheKey = `${base}\n${model}`;
   if (contextLengthCache.has(cacheKey)) return contextLengthCache.get(cacheKey) ?? null;
   try {
-    const res = await fetch(`${base}/api/show`, {
+    // Through the helper of every provider request (step 3.5c2 O3): a redirect to another origin is not followed (the signed headers and the model name stay
+    // home), and a refused one is "unknown" like any other failure; the /api/chat that follows names it.
+    const sent = await sameOriginFetch(`${base}/api/show`, {
       method: 'POST',
       headers: { ...headers, 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: model }),
       signal: AbortSignal.timeout(5000),
     });
+    if (!sent.ok) { contextLengthCache.set(cacheKey, null); return null; }
+    const res = sent.response;
     if (!res.ok) { contextLengthCache.set(cacheKey, null); return null; }
     const data = await res.json();
     const ctx = extractContextLength(data);
@@ -198,7 +205,13 @@ export interface OllamaChatOptions {
   /** Pass-through for non-string message parts (tool results carry tool_call_id
    *  etc.). When set, used verbatim instead of `messages`. */
   rawMessages?: unknown[];
+  /** The provider a refused redirect names (step 3.5c2 O2, O4): node:http follows none, and any 3xx rejects with a RedirectRefusedError in its words. Without
+   *  it the sentence says "Ollama" and gives no way out. */
+  subject?: RedirectSubject;
 }
+
+/** The provider a 3xx names when the caller gave none. */
+const UNNAMED_OLLAMA: RedirectSubject = Object.freeze({ name: 'Ollama', id: null, protocol: null, baseUrl: null, entries: 0 });
 
 export interface OllamaChatResult {
   text: string;
@@ -271,6 +284,14 @@ export function streamOllamaNativeChat(opts: OllamaChatOptions): Promise<OllamaC
       headers: { ...opts.headers, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
       timeout: opts.timeoutMs ?? 120_000,
     }, (res) => {
+      // Any 3xx (step 3.5c2 O4): node:http follows no redirect, and 3.14.0 parsed a 3xx as the stream (an empty answer). Now the body is drained and the request
+      // rejects with a RedirectRefusedError, which nothing retries (runAgent retried the bare Error of a 4xx below whatever its status).
+      if (res.statusCode !== undefined && res.statusCode >= 300 && res.statusCode <= 399) {
+        res.resume();
+        const refusal = unfollowedRedirect(res.statusCode, 'POST', url, res.headers?.location);
+        reject(new RedirectRefusedError(redirectRefusalSentence(refusal, opts.subject ?? UNNAMED_OLLAMA), refusal));
+        return;
+      }
       if (res.statusCode && res.statusCode >= 400) {
         let errBody = '';
         res.on('data', (c) => { errBody += c.toString(); });

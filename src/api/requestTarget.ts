@@ -74,12 +74,16 @@
 import { getApiKey, isEnvReadable, keyMissingMessage, withheldEnvReason } from '../config/index';
 import { originOf } from '../config/keyOrigin';
 import { approveCommand, shownName } from '../config/keyApproval';
+import { identityNameFor } from '../config/identityName';
 import { ollamaRootOf } from '../config/ollamaAddress';
-import { keyMissing, omittedAuthHeader, requestHeadersFor, requestHeadersForResponses } from '../config/providerRequest';
+import { entryFor, keyMissing, omittedAuthHeader, requestHeadersFor, requestHeadersForResponses } from '../config/providerRequest';
 import type { SignedRequest } from '../config/providerRequest';
+import { providerFor, providerInfo } from '../config/providerRegistry';
+import { redirectRefusalSentence } from '../config/sameOriginFetch';
+import type { RedirectRefusal, RedirectSubject } from '../config/sameOriginFetch';
 import type { AuthMode, OmittedHeader, ProtocolEntry } from '../providers/index';
 import { logger } from '../utils/logger';
-import { ApiError } from './apiError';
+import { ApiError, RedirectRefusedError } from './apiError';
 
 export interface RequestTarget {
   /** The provider the request is for: what the key, URL and header belong to. */
@@ -269,6 +273,34 @@ export function warnOmittedOnce(providerId: string, origin: string | null, auth:
     const hint = withheld !== null ? ` (not used here: ${withheld})` : left.reason === 'not-approved' && origin !== null ? ` (approve it with \`${approveCommand(providerId, origin, left.variable)}\`)` : '';
     logger.warn(`The ${header} header of ${providerId} was left out of the request: ${REASONS[left.reason](variable, origin ? ` ${origin}` : '')}${hint}.`);
   }
+}
+
+// ---------------------------------------------------------------- redirects that were not followed (step 3.5c2 O2)
+
+/**
+ * The provider a refused redirect names: its name as the registry gives it (the identity rule: the file's name on one line, else the id), its id, and the protocol
+ * and address of the entry that SENT the request (`entry`; else the entry of `stored`, the stored protocol) for the `set-url` way out, which names `--protocol` when
+ * the provider has more than one entry. Reads the registry only: the source is not replaced while a tracked run is going (config/runTracker.ts).
+ */
+export function redirectSubject(providerId: string, entry: Pick<ProtocolEntry, 'protocol' | 'baseUrl'> | null, stored?: unknown): RedirectSubject {
+  const sent = entry ?? (stored === undefined ? null : entryFor(providerId, stored));
+  return Object.freeze({
+    name: identityNameFor(providerId, providerInfo(providerId)?.name),
+    id: providerId,
+    protocol: sent?.protocol ?? null,
+    baseUrl: sent?.baseUrl ?? null,
+    entries: providerFor(providerId)?.protocols.length ?? 0,
+  });
+}
+
+/** The error of a refused redirect: the sentence of `redirectRefusalSentence` for `subject`, with the 3xx status. Never retried (api/apiError.ts). */
+export function redirectRefusedError(subject: RedirectSubject, refusal: RedirectRefusal): RedirectRefusedError {
+  return new RedirectRefusedError(redirectRefusalSentence(refusal, subject), refusal);
+}
+
+/** The same for a request of a snapshot: the provider of the target, the entry that sent it (`entry`, a Responses turn's own) or the entry of its stored protocol. */
+export function targetRedirectRefused(target: Pick<RequestTarget, 'providerId' | 'protocol'>, refusal: RedirectRefusal, entry?: Pick<ProtocolEntry, 'protocol' | 'baseUrl'> | null): RedirectRefusedError {
+  return redirectRefusedError(redirectSubject(target.providerId, entry ?? null, target.protocol), refusal);
 }
 
 /**

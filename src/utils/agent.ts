@@ -25,6 +25,7 @@ import {
   summarizeEarlierHistory,
 } from './agentChat';
 import { ApiError } from '../api/index';
+import { RedirectRefusedError } from '../api/apiError';
 import type { AgentChatResponse } from './agentChat';
 import type { AgentChatRuntime } from './agentChat';
 import { ResponsesRunState } from './responsesRunState';
@@ -1382,6 +1383,19 @@ async function runAgentLoop(
             // wait ended and the loop retried the request the user cancelled.
             if (opts.abortSignal?.aborted) break;
             continue;
+          }
+
+          // A redirect Codeep did not follow ends the run with its sentence (step 3.5c2 O2, critic F1): the same request gets the same answer, and the sorting
+          // below reads digits in the text, where a port of the sentence's origins (127.0.0.1:55003) would pass for a 500 or a 429.
+          if (err instanceof RedirectRefusedError) {
+            result = asNotice({
+              success: false,
+              iterations: iteration,
+              actions,
+              finalResponse: '',
+              error: err.message,
+            });
+            return result;
           }
 
           // Don't retry on 4xx client errors except 429 (rate limit)

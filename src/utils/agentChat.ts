@@ -36,7 +36,10 @@ import { checkApiRateLimit } from './ratelimit';
 import { trackRun } from '../config/runTracker';
 import { unavailableProviderSentence } from '../config/providerFile';
 import { ApiError } from '../api/index';
-import { snapshotRequestTarget, ollamaNativeBase, requestHeaders, targetForEntry, type RequestTarget } from '../api/requestTarget';
+import { RedirectRefusedError } from '../api/apiError';
+import { redirectRefusedError, redirectSubject, snapshotRequestTarget, ollamaNativeBase, requestHeaders, targetForEntry, targetRedirectRefused, type RequestTarget } from '../api/requestTarget';
+import { sameOriginFetch } from '../config/sameOriginFetch';
+import type { RedirectSubject } from '../config/sameOriginFetch';
 import { bodyForRetry, newCorrectionRun } from '../api/selfCorrection';
 import { requestSampling } from '../api/sampling';
 import { anthropicText, anthropicRefusalNotice, isAnthropicRefusalNotice } from '../api/anthropicContent';
@@ -566,6 +569,7 @@ async function agentChatTurn(
       return await agentChatResponses({
         messages, systemPrompt, onChunk, additionalTools, allowedTools, runtime,
         providerId, model, baseUrl, headers, tier, resolution, dialect: selection.dialect, signal: controller.signal,
+        subject: redirectSubject(providerId, selection.entry, protocol),
       });
     }
     // Room for the answer after the thinking (Opus 5.5, Sonnet 5.5 and Haiku 5.5
@@ -618,6 +622,8 @@ async function agentChatTurn(
           onChunk: useStreaming ? onChunk : undefined,
           // Carries the user's Stop as well as this request's own timeout.
           signal: controller.signal,
+          // The provider a 3xx names (step 3.5c2 O4): any 3xx of node:http is a RedirectRefusedError, never retried, never the text-tool fallback.
+          subject: redirectSubject(providerId, selection.entry, protocol),
         });
         if (res.promptTokens != null && res.completionTokens != null) {
           recordTokenUsage(
@@ -673,9 +679,11 @@ async function agentChatTurn(
     }
     body = withRequestBody(resolution.provider, body);
 
-    let response = await fetch(endpoint, {
-      method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal,
-    });
+    // Through the helper of every provider request (step 3.5c2 O3): a refused redirect is a RedirectRefusedError here, so a 3xx never reaches the `!ok` branch
+    // below (whose words could send it to the text-tool fallback).
+    const sent = await sameOriginFetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
+    if (!sent.ok) throw targetRedirectRefused(target, sent.refused, selection.entry);
+    let response = sent.response;
 
     if (!response.ok) {
       const errorText = await response.text();
@@ -688,9 +696,9 @@ async function agentChatTurn(
       });
       if (retry !== null) {
         retryFailed = true;
-        response = await fetch(endpoint, {
-          method: 'POST', headers, body: JSON.stringify(retry.body), signal: controller.signal,
-        });
+        const again = await sameOriginFetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retry.body), signal: controller.signal });
+        if (!again.ok) throw targetRedirectRefused(target, again.refused, selection.entry);
+        response = again.response;
         if (!response.ok) {
           throw new ApiError(`API error: ${response.status} - ${await response.text()}`, response.status);
         }
@@ -762,6 +770,9 @@ async function agentChatTurn(
       if (isTimeout) throw new TimeoutError(`API request timed out after ${timeoutMs}ms`);
       throw error;
     }
+    // A redirect that was not followed is never the text-tool fallback (step 3.5c2 O2, critic F5): its sentence names origins and a provider that may hold the
+    // words "tools" or "function", and the fallback would send the whole prompt again.
+    if (error instanceof RedirectRefusedError) throw error;
     // Not on the Responses wire: there a 400 (a pairing slip, a schema the
     // API refuses) must stop the run with the provider's message. Quietly
     // re-sending over Chat Completions without tools would hide it and drop
@@ -793,6 +804,8 @@ interface ResponsesCallArgs {
   /** The dialect of the Responses entry agentChat selected (`openai` unless the file says `xai`). */
   dialect: 'openai' | 'xai';
   signal: AbortSignal;
+  /** The provider a refused redirect names: the Responses entry that sends the turn (step 3.5c2 O2). */
+  subject: RedirectSubject;
 }
 
 /**
@@ -830,9 +843,10 @@ async function agentChatResponses(a: ResponsesCallArgs): Promise<AgentChatRespon
     maxOutputTokens, stream, temperature,
   }), RESPONSES_RESERVED_BODY_KEYS);
 
-  const response = await fetch(`${a.baseUrl}/responses`, {
-    method: 'POST', headers: a.headers, body: JSON.stringify(body), signal: a.signal,
-  });
+  // Through the helper of every provider request (step 3.5c2 O3).
+  const sent = await sameOriginFetch(`${a.baseUrl}/responses`, { method: 'POST', headers: a.headers, body: JSON.stringify(body), signal: a.signal });
+  if (!sent.ok) throw redirectRefusedError(a.subject, sent.refused);
+  const response = sent.response;
   if (!response.ok) {
     const errorText = await response.text();
     throw new ApiError(`API error: ${response.status} - ${errorText}`, response.status);
@@ -978,9 +992,10 @@ async function agentChatFallbackTurn(
     }
     body = withRequestBody(resolution.provider, body);
 
-    const response = await fetch(endpoint, {
-      method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal,
-    });
+    // Through the helper of every provider request (step 3.5c2 O3).
+    const sent = await sameOriginFetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
+    if (!sent.ok) throw targetRedirectRefused(target, sent.refused);
+    const response = sent.response;
 
     if (!response.ok) {
       const error = await response.text();

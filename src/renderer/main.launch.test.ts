@@ -997,6 +997,19 @@ describe('Ollama at the launch follows the KIND of the active provider (step 3.3
     const saved = ['provider', 'model', 'protocol'].map((key) => [key, store.get(key)] as const);
     return () => { for (const [key, value] of saved) store.set(key, value); };
   };
+  /**
+   * The Ollama the HEALTH CHECK asks (step 3.5c2 O6: the signed request of /model over the selected entry, renderer/commands/modelListRequest.ts, no longer
+   * fetchOllamaModels): installed after the launch, it answers a list while `up` and refuses the connection otherwise; every URL asked is kept (never a real request).
+   */
+  const ollamaBehindHealthCheck = () => {
+    const state = { up: true, asked: [] as string[] };
+    vi.stubGlobal('fetch', async (url: unknown) => {
+      state.asked.push(String(url));
+      if (!state.up) throw new TypeError('fetch failed');
+      return new Response(JSON.stringify({ models: [{ name: 'llama3.2' }] }), { status: 200 });
+    });
+    return state;
+  };
 
   it('a generic provider is offered a running Ollama at the start and is not health-checked', async () => {
     const restore = await keep();
@@ -1009,19 +1022,22 @@ describe('Ollama at the launch follows the KIND of the active provider (step 3.3
     } finally { restore(); }
   });
 
-  it('a provider of kind ollama under ANOTHER id is not offered Ollama and IS health-checked every 30 seconds', async () => {
+  it('a provider of kind ollama under ANOTHER id is not offered Ollama and IS health-checked every 30 seconds (3.5c2: /api/tags of its root, the URL named)', async () => {
     const restore = await keep();
     try {
       const { config } = await launchWith('my-local', [entry('my-local', 'ollama')]);
       await vi.advanceTimersByTimeAsync(0);
       expect(vi.mocked(config.fetchOllamaModels)).not.toHaveBeenCalled();
       expect(notices().some((n) => n.startsWith('Ollama detected'))).toBe(false);
+      const ollama = ollamaBehindHealthCheck();
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(vi.mocked(config.fetchOllamaModels)).toHaveBeenCalledTimes(1);
-      vi.mocked(config.fetchOllamaModels).mockResolvedValue(null as never);
+      await vi.waitFor(() => expect(ollama.asked).toEqual(['http://localhost:11434/api/tags']));
+      ollama.up = false;
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(vi.mocked(config.fetchOllamaModels)).toHaveBeenCalledTimes(2);
-      expect(notices()).toContain('⚠ Ollama is not responding. Check if it is still running.');
+      await vi.waitFor(() => expect(notices()).toContain('\u26a0 Ollama is not responding at http://localhost:11434/api/tags. Check if it is still running.'));
+      expect(ollama.asked).toHaveLength(2);
+      // the start-up offer's unsigned request is not the health check any more
+      expect(vi.mocked(config.fetchOllamaModels)).not.toHaveBeenCalled();
     } finally { restore(); }
   });
 
@@ -1036,14 +1052,16 @@ describe('Ollama at the launch follows the KIND of the active provider (step 3.3
     } finally { restore(); }
   });
 
-  it('the built-in ollama keeps its behaviour: no offer, a check every 30 seconds', async () => {
+  it('the built-in ollama keeps its behaviour: no offer, a check every 30 seconds (3.5c2: its models.endpoint over the selected entry)', async () => {
     const restore = await keep();
     try {
       const { config } = await launchWith('ollama', []);
       await vi.advanceTimersByTimeAsync(0);
       expect(vi.mocked(config.fetchOllamaModels)).not.toHaveBeenCalled();
+      const ollama = ollamaBehindHealthCheck();
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(vi.mocked(config.fetchOllamaModels)).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(ollama.asked).toEqual(['http://localhost:11434/api/tags']));
+      expect(vi.mocked(config.fetchOllamaModels)).not.toHaveBeenCalled();
     } finally { restore(); }
   });
 });
@@ -1146,5 +1164,74 @@ describe('keys at the launch are keys of (provider, origin) (step 3.4)', () => {
     } finally {
       restore();
     }
+  });
+});
+
+describe('a redirect Codeep does not follow, where the user sees it (step 3.5c2 O9)', () => {
+  const provider = (id: string, kind: string, baseUrl: string): Record<string, unknown> => ({
+    id, name: `Name of ${id}`, kind, envKey: [], flatFee: false, quirks: {}, families: [], request: {},
+    protocols: [{ protocol: 'openai-chat', baseUrl, auth: 'none' }], models: { list: [], endpoint: null },
+  });
+  const keep = async (): Promise<() => void> => {
+    const { config } = await import('../config/index');
+    const store = config as unknown as { get(key: string): unknown; set(key: string, value: unknown): void };
+    const saved = ['provider', 'model', 'protocol', 'agentMode'].map((key) => [key, store.get(key)] as const);
+    return () => { for (const [key, value] of saved) store.set(key, value); };
+  };
+  const launchOn = async (injected: Record<string, unknown>) => {
+    startup.before = ({ config, registry }) => {
+      registry.setProviderSource({
+        get: (id) => (id === injected.id ? (injected as never) : registry.BUILT_IN_SOURCE.get(id)),
+        ids: () => [...registry.BUILT_IN_SOURCE.ids!(), String(injected.id)],
+        displayOrder: () => [...registry.BUILT_IN_SOURCE.displayOrder!(), String(injected.id)],
+      });
+      config.config.set('provider', String(injected.id));
+      config.config.set('protocol', 'openai');
+      config.config.set('agentMode', 'off');
+    };
+    await launch('--yolo');
+  };
+  /** Every provider request answers a 302 to another origin; nothing is sent anywhere (a stub). */
+  const redirectingProvider = () => {
+    const sent: string[] = [];
+    vi.stubGlobal('fetch', async (url: unknown) => {
+      sent.push(String(url));
+      return new Response(null, { status: 302, headers: { location: 'http://elsewhere.example.test/x' } });
+    });
+    return sent;
+  };
+  const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
+
+  it('TUI chat: ONE request, then "Error: <the sentence>" (main.ts handleSubmit)', async () => {
+    const restore = await keep();
+    try {
+      await launchOn(provider('redir-x', 'generic', 'http://redir.example.test/v1'));
+      const sent = redirectingProvider();
+      await (ui.options?.onSubmit as (text: string) => Promise<void>)('hello there');
+      expect(sent).toEqual(['http://redir.example.test/v1/chat/completions']);
+      expect(called('notify').map((c) => c.args)).toContainEqual([
+        'Error: Name of redir-x answered HTTP 302 with a redirect to http://elsewhere.example.test; Codeep follows a redirect only within the provider\'s address (http://redir.example.test), so nothing was sent there. If the provider moved, change its address with: codeep provider set-url redir-x "<address>"',
+        5000,
+      ]);
+    } finally { restore(); }
+  });
+
+  it('the Ollama health check on the 30-second clock: a refused redirect is said ONCE, in its sentence, not as "not responding"', async () => {
+    const restore = await keep();
+    try {
+      await launchOn(provider('redir-o', 'ollama', 'http://redir.example.test:11434/v1'));
+      await vi.advanceTimersByTimeAsync(0);
+      const sent = redirectingProvider();
+      const said = () => called('notify').map((c) => String(c.args[0])).filter((n) => n.includes('redir.example.test'));
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => expect(said()).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => expect(sent).toHaveLength(2));
+      await flush();
+      expect(sent).toEqual(['http://redir.example.test:11434/api/tags', 'http://redir.example.test:11434/api/tags']);
+      expect(said()).toEqual([
+        '\u26a0 Name of redir-o answered HTTP 302 with a redirect to http://elsewhere.example.test; Codeep follows a redirect only within the provider\'s address (http://redir.example.test:11434), so nothing was sent there. If the provider moved, change its address with: codeep provider set-url redir-o "<address>"',
+      ]);
+    } finally { restore(); }
   });
 });

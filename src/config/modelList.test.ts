@@ -296,6 +296,15 @@ describe('redirects: followed by hand and only within the origin of the request 
     expect(await fetchModelList(provider(), target(), signed, async () => new Response(null, { status: 304 }))).toEqual({ ok: false, reason: 'HTTP 304' });
   });
 
+  it('a GET answered 300, 305 or 306 is handed back, not followed, even within the origin: one request, "HTTP <status>" (step 3.5c2 O1.7; review N-6)', async () => {
+    for (const status of [300, 305, 306]) {
+      const urls: string[] = [];
+      const result = await fetchModelList(provider(), target(), signed, async (url) => { urls.push(url); return urls.length === 1 ? moved('/v2/models', status) : ok(); });
+      expect(result).toEqual({ ok: false, reason: `HTTP ${status}` });
+      expect(urls).toEqual([`${API}/v1/models`]);
+    }
+  });
+
   it('an empty list has its own reason (an Ollama with nothing pulled is running, not unreachable: review A-2)', async () => {
     const result = await fetchModelList(provider(), target(), signed, async () => new Response(JSON.stringify({ data: [] }), { status: 200 }));
     expect(result).toEqual({ ok: false, reason: EMPTY_LIST_REASON });

@@ -60,6 +60,21 @@ describe('the fix run report', () => {
     expect(summary).toContain('The run did not finish: Exceeded maximum of 25 iterations.');
   });
 
+  it('a refused redirect whose sentence ends with the set-url command gets no full stop glued to the address (review C-11)', async () => {
+    const { redirectRefusalSentence } = await import('../config/sameOriginFetch');
+    const error = redirectRefusalSentence(
+      { reason: 'foreign', status: 307, method: 'POST', from: 'http://127.0.0.1:4000', to: 'https://127.0.0.1:5443' },
+      { name: 'Box AI', id: 'box', protocol: 'openai-chat', baseUrl: 'http://127.0.0.1:4000/v1', entries: 1 },
+    );
+    expect(error.endsWith('set-url box https://127.0.0.1:5443/v1')).toBe(true);
+    h.result = { success: false, iterations: 1, actions: [], finalResponse: '', error } satisfies AgentResult;
+
+    const summary = await runFixPlan(plan, context);
+
+    expect(summary).toContain(`The run did not finish: ${error}\n`);
+    expect(summary).not.toContain('/v1.');
+  });
+
   it('lists the edited files of a run that succeeded', async () => {
     h.result = { success: true, iterations: 3, actions: [edit('src/a.ts')], finalResponse: 'Done.' } satisfies AgentResult;
 

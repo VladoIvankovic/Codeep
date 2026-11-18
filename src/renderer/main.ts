@@ -1090,22 +1090,18 @@ Commands (in chat):
     })();
   }
 
-  // Ollama health check — ping every 30s while a provider of kind ollama is the active provider
-  let ollamaWasDown = false;
+  // Ollama health check — every 30s while a provider of kind ollama is the active provider. Since step 3.5c2 (O6) the signed request of /model over the selected
+  // entry (renderer/commands/modelListRequest.ts: models.endpoint, else /api/tags at the native root; the key loaded once), not an unsigned /api/tags.
+  let ollamaHealthTick: ((providerId: string) => Promise<void>) | null = null;
   const ollamaHealthInterval = setInterval(async () => {
-    if (!shouldCheckOllamaHealth(config.get('provider'))) return;
+    const active = config.get('provider');
+    if (!shouldCheckOllamaHealth(active)) return;
     try {
-      const { fetchOllamaModels } = await import('../config/index.js');
-      const result = await fetchOllamaModels();
-      if (!result) {
-        if (!ollamaWasDown) {
-          ollamaWasDown = true;
-          app.notify('⚠ Ollama is not responding. Check if it is still running.');
-        }
-      } else if (ollamaWasDown) {
-        ollamaWasDown = false;
-        app.notify('✓ Ollama is back online.');
+      if (ollamaHealthTick === null) {
+        const { ollamaHealthCheck } = await import('./commands/modelListRequest.js');
+        ollamaHealthTick = ollamaHealthCheck((text) => app.notify(text));
       }
+      await ollamaHealthTick(active);
     } catch { /* ignore */ }
   }, OLLAMA_HEALTH_INTERVAL_MS);
   // Clean up on exit

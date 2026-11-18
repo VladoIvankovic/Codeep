@@ -3,7 +3,10 @@
  */
 
 import { config, Message, resolveBaseUrl } from '../config/index';
-import { snapshotRequestTarget, requestHeaders, type RequestTarget } from '../api/requestTarget';
+import { snapshotRequestTarget, requestHeaders, targetRedirectRefused, type RequestTarget } from '../api/requestTarget';
+import { RedirectRefusedError } from '../api/apiError';
+import { sameOriginFetch } from '../config/sameOriginFetch';
+import { logger } from './logger';
 import { keyMissing } from '../config/providerRequest';
 import { outputLimitFor, protocolIdOf, resolveFor } from '../config/providerRegistry';
 import { requestSampling } from '../api/sampling';
@@ -124,11 +127,10 @@ Break this down into subtasks. Each task = one file or one logical unit. Respond
     const endpoint = protocol === 'anthropic'
       ? `${baseUrl}/v1/messages`
       : `${baseUrl}/chat/completions`;
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(requestBody),
-    });
+    // Through the helper of every provider request (step 3.5c2 O3). No signal and no timeout of its own, as in 3.14.0 (none is added in this step).
+    const sent = await sameOriginFetch(endpoint, { method: 'POST', headers, body: JSON.stringify(requestBody) });
+    if (!sent.ok) throw targetRedirectRefused(target, sent.refused);
+    const response = sent.response;
 
     if (!response.ok) {
       throw new Error(`API request failed: ${response.statusText}`);
@@ -166,6 +168,9 @@ Break this down into subtasks. Each task = one file or one logical unit. Respond
       estimatedIterations: tasks.length * 3, // Rough estimate
     };
   } catch (error) {
+    // A redirect that was not followed: one line in the log (the planner is quiet, and stderr would draw over the TUI; step 3.5c2 O9), then the same
+    // single-task plan as for any other failure. The run's next request names it to the user.
+    if (error instanceof RedirectRefusedError) logger.warn(`Task planner: ${error.message}`);
     // Fallback: create a single task
     return {
       originalPrompt: userPrompt,

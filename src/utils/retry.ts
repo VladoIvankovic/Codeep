@@ -1,6 +1,7 @@
 /**
  * Retry utility with exponential backoff
  */
+import { RedirectRefusedError } from '../api/apiError';
 
 export interface RetryOptions {
   maxAttempts?: number;
@@ -15,6 +16,10 @@ const defaultOptions: Required<RetryOptions> = {
   baseDelay: 1000,
   maxDelay: 10000,
   shouldRetry: (error: any) => {
+    // Never a redirect Codeep did not follow (step 3.5c2 O2): its status is a 3xx, and the same request gets the same answer
+    if (error instanceof RedirectRefusedError) {
+      return false;
+    }
     // Retry on network errors
     if (error instanceof TypeError && error.message.includes('fetch')) {
       return true;

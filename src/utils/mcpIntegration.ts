@@ -7,6 +7,20 @@
 import { config, getApiKey } from '../config/index';
 import { originOf } from '../config/keyOrigin';
 import { getProviderMcpEndpoints, PROVIDERS } from '../config/providers';
+import { redirectRefusalSentence, sameOriginFetch } from '../config/sameOriginFetch';
+import type { SameOriginInit, SameOriginResult } from '../config/sameOriginFetch';
+import { RedirectRefusedError } from '../api/apiError';
+
+/**
+ * One request of a hosted tool through the helper of every provider request (step 3.5c2 O5, owner Q3): the body carries the user's prompt or image, so a redirect is
+ * followed only within the address and a refused one is a RedirectRefusedError naming `service` and the origins. No way out: these addresses are Codeep's own
+ * (the 3.x table), not the user's providers.json.
+ */
+async function hostedToolRequest(url: string, init: SameOriginInit, service: string): Promise<Response> {
+  const sent: SameOriginResult = await sameOriginFetch(url, init);
+  if (!sent.ok) throw new RedirectRefusedError(redirectRefusalSentence(sent.refused, { name: service, id: null, protocol: null, baseUrl: null, entries: 0 }), sent.refused);
+  return sent.response;
+}
 
 // MCP API response shapes
 export interface McpContentItem { text?: string }
@@ -112,12 +126,12 @@ export function hasMinimaxMcpAccess(): boolean {
 /**
  * Call a MiniMax MCP REST API endpoint
  */
-export async function callMinimaxApi(host: string, path: string, body: Record<string, unknown>, apiKey: string): Promise<string> {
+export async function callMinimaxApi(host: string, path: string, body: Record<string, unknown>, apiKey: string, service = 'MiniMax'): Promise<string> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 60000);
 
   try {
-    const response = await fetch(`${host}${path}`, {
+    const response = await hostedToolRequest(`${host}${path}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -125,7 +139,7 @@ export async function callMinimaxApi(host: string, path: string, body: Record<st
       },
       body: JSON.stringify(body),
       signal: controller.signal,
-    });
+    }, service);
 
     if (!response.ok) {
       const errorText = await response.text().catch(() => '');
@@ -172,12 +186,12 @@ export function hasZaiVisionAccess(): boolean {
 /**
  * Call Z.AI vision API (OpenAI-compatible chat completions with image content)
  */
-export async function callZaiVisionApi(baseUrl: string, apiKey: string, prompt: string, imageUrl: string): Promise<string> {
+export async function callZaiVisionApi(baseUrl: string, apiKey: string, prompt: string, imageUrl: string, service = 'Z.AI'): Promise<string> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 60000);
 
   try {
-    const response = await fetch(`${baseUrl}/chat/completions`, {
+    const response = await hostedToolRequest(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -194,7 +208,7 @@ export async function callZaiVisionApi(baseUrl: string, apiKey: string, prompt: 
         }],
       }),
       signal: controller.signal,
-    });
+    }, service);
 
     if (!response.ok) {
       const errorText = await response.text().catch(() => '');
@@ -211,12 +225,12 @@ export async function callZaiVisionApi(baseUrl: string, apiKey: string, prompt: 
 /**
  * Call a Z.AI MCP endpoint via JSON-RPC 2.0
  */
-export async function callZaiMcp(endpoint: string, toolName: string, args: Record<string, unknown>, apiKey: string): Promise<string> {
+export async function callZaiMcp(endpoint: string, toolName: string, args: Record<string, unknown>, apiKey: string, service = 'Z.AI'): Promise<string> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 60000);
 
   try {
-    const response = await fetch(endpoint, {
+    const response = await hostedToolRequest(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -230,7 +244,7 @@ export async function callZaiMcp(endpoint: string, toolName: string, args: Recor
         params: { name: toolName, arguments: args },
       }),
       signal: controller.signal,
-    });
+    }, service);
 
     if (!response.ok) {
       const errorText = await response.text().catch(() => '');

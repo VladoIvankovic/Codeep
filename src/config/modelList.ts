@@ -20,13 +20,15 @@
  *     whether credentials went along); `resetModelListCache` empties it (a key stored or removed, tests).
  *
  * Pure in the sense of the package proof: no configuration store, no key store, no keychain, no `process.env` (the environment is an argument), and the network
- * only through the `fetch` the caller passes (the global one by default). The imports are src/providers, the registry's request signer and the one-line helper, so
- * the compiled package can run it in a bare directory.
+ * only through the helper of every provider request (config/sameOriginFetch.ts, since step 3.5c2) with the `fetch` the caller passes (the global one by default).
+ * The imports are src/providers, the registry's request signer, the one-line helper and that helper, so the compiled package can run it in a bare directory.
  */
 import { isHiddenEntry, modelsRequest, origin, safeText } from '../providers/index';
 import type { ModelEntry, ProtocolEntry, ProviderConfig, ProviderKind } from '../providers/index';
 import { oneLine } from './identityName';
 import { requestHeadersForEntry } from './providerRequest';
+import { MAX_PROVIDER_REDIRECTS, sameOriginFetch } from './sameOriginFetch';
+import type { RedirectRefusal, SameOriginFetchImpl, SameOriginResult } from './sameOriginFetch';
 
 /** How long a model list may take (SCHEMA 8.3: CLI 5 s, OpenRouter 10 s). */
 export const MODEL_LIST_TIMEOUT_MS = 5_000;
@@ -189,10 +191,11 @@ export type ModelListResult =
   | { readonly ok: true; readonly list: CleanedList; readonly fromCache: boolean }
   | { readonly ok: false; readonly reason: string };
 
-export type ModelListFetch = (url: string, init: { method: 'GET'; headers: Record<string, string>; signal: AbortSignal; redirect: 'manual' }) => Promise<Response>;
+/** The fetch a model list is sent with: the one every provider request goes through (config/sameOriginFetch.ts; here a GET with no body and a timeout signal). */
+export type ModelListFetch = SameOriginFetchImpl;
 
-/** The redirects of one model list that are followed (same origin only). */
-export const MAX_MODEL_LIST_REDIRECTS = 5;
+/** The redirects of one model list that are followed (same origin only): the limit of every provider request since step 3.5c2. */
+export const MAX_MODEL_LIST_REDIRECTS = MAX_PROVIDER_REDIRECTS;
 
 /** The reason of an answer that holds no model at all (an Ollama with nothing pulled says this). */
 export const EMPTY_LIST_REASON = 'the list is empty';
@@ -243,67 +246,76 @@ export async function fetchModelList(
   provider: ProviderConfig,
   target: ModelListTarget,
   headers: ModelListHeaders,
-  fetchImpl: ModelListFetch = (url, init) => fetch(url, init),
+  fetchImpl?: ModelListFetch,
   now: () => number = Date.now,
 ): Promise<ModelListResult> {
+  return (await fetchModelListAnswer(provider, target, headers, fetchImpl, now)).result;
+}
+
+/** What `fetchModelList` answered, and the redirect it did not follow (null when none): the Ollama health check says a refused redirect in its own sentence (step 3.5c2 O6). */
+export interface ModelListAnswer {
+  readonly result: ModelListResult;
+  readonly refused: RedirectRefusal | null;
+}
+
+/** `fetchModelList` with the refused redirect beside the result (the result is the same, byte for byte). */
+export async function fetchModelListAnswer(
+  provider: ProviderConfig,
+  target: ModelListTarget,
+  headers: ModelListHeaders,
+  fetchImpl?: ModelListFetch,
+  now: () => number = Date.now,
+): Promise<ModelListAnswer> {
+  const answer = (result: ModelListResult, refused: RedirectRefusal | null = null): ModelListAnswer => ({ result, refused });
   const cacheKey = JSON.stringify([provider.id, target.url, headers.credentialsSent]);
   if (provider.kind === 'openrouter') {
     const hit = cache.get(cacheKey);
-    if (hit !== undefined && now() - hit.at < MODEL_LIST_CACHE_MS) return { ok: true, list: hit.list, fromCache: true };
+    if (hit !== undefined && now() - hit.at < MODEL_LIST_CACHE_MS) return answer({ ok: true, list: hit.list, fromCache: true });
   }
-  // Redirects are followed by hand and only within the origin of the request: fetch's own 'follow' drops Authorization on a hop to another origin but sends
-  // x-api-key, x-goog-api-key and every ${NAME} header there (step 3.5c1 review B-1). A hop to another origin is a failure that names it.
-  let start: string;
+  // Redirects are followed by hand and only within the origin of the request (config/sameOriginFetch.ts, the helper of every provider request since step 3.5c2):
+  // fetch's own 'follow' drops Authorization on a hop to another origin but sends x-api-key, x-goog-api-key and every ${NAME} header there (step 3.5c1 review B-1).
+  // A hop to another origin is a failure that names it.
   try {
-    start = new URL(target.url).origin;
+    new URL(target.url);
   } catch {
-    return { ok: false, reason: 'no answer' };
+    return answer({ ok: false, reason: 'no answer' });
   }
   const signal = AbortSignal.timeout(target.timeoutMs);
-  let url = target.url;
-  let response: Response;
-  for (let hops = 0; ; hops++) {
-    try {
-      response = await fetchImpl(url, { method: 'GET', headers: { ...headers.headers }, signal, redirect: 'manual' });
-    } catch (error) {
-      const name = (error as { name?: unknown } | null)?.name;
-      return { ok: false, reason: name === 'TimeoutError' || name === 'AbortError' ? `no answer within ${target.timeoutMs / 1000} s` : 'no answer' };
-    }
-    if (response.status < 300 || response.status > 399 || response.status === 304) break;
-    await response.body?.cancel().catch(() => {});
-    const location = response.headers?.get?.('location') ?? null;
-    let next: URL | null = null;
-    try {
-      next = location === null ? null : new URL(location, url);
-    } catch {
-      next = null;
-    }
-    if (next === null) return { ok: false, reason: `HTTP ${response.status}` };
-    if (next.origin !== start) return { ok: false, reason: `HTTP ${response.status} to ${safeText(oneLine(next.origin, 120), 120)}, not followed` };
-    if (hops + 1 > MAX_MODEL_LIST_REDIRECTS) return { ok: false, reason: 'too many redirects' };
-    url = next.href;
+  let sent: SameOriginResult;
+  try {
+    sent = await sameOriginFetch(target.url, { method: 'GET', headers: { ...headers.headers }, signal }, fetchImpl);
+  } catch (error) {
+    const name = (error as { name?: unknown } | null)?.name;
+    return answer({ ok: false, reason: name === 'TimeoutError' || name === 'AbortError' ? `no answer within ${target.timeoutMs / 1000} s` : 'no answer' });
   }
+  if (!sent.ok) {
+    const { refused } = sent;
+    if (refused.reason === 'foreign') return answer({ ok: false, reason: `HTTP ${refused.status} to ${safeText(oneLine(String(refused.to), 120), 120)}, not followed` }, refused);
+    if (refused.reason === 'too-many') return answer({ ok: false, reason: 'too many redirects' }, refused);
+    return answer({ ok: false, reason: `HTTP ${refused.status}` }, refused);
+  }
+  const response = sent.response;
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
-    return { ok: false, reason: `HTTP ${response.status}` };
+    return answer({ ok: false, reason: `HTTP ${response.status}` });
   }
   let text: string | null;
   try {
     text = await readCapped(response, MAX_MODEL_LIST_BYTES);
   } catch {
-    return { ok: false, reason: 'the answer could not be read' };
+    return answer({ ok: false, reason: 'the answer could not be read' });
   }
-  if (text === null) return { ok: false, reason: `the answer is larger than ${MAX_MODEL_LIST_BYTES / (1024 * 1024)} MB` };
+  if (text === null) return answer({ ok: false, reason: `the answer is larger than ${MAX_MODEL_LIST_BYTES / (1024 * 1024)} MB` });
   let body: unknown;
   try {
     body = JSON.parse(text);
   } catch {
-    return { ok: false, reason: 'the answer is not a model list' };
+    return answer({ ok: false, reason: 'the answer is not a model list' });
   }
   const entries = modelListEntries(provider.kind, body);
-  if (entries === null) return { ok: false, reason: 'the answer is not a model list' };
+  if (entries === null) return answer({ ok: false, reason: 'the answer is not a model list' });
   const list = cleanModelList(provider.kind, entries, provider.models.list);
-  if (list.models.length === 0) return { ok: false, reason: entries.length === 0 ? EMPTY_LIST_REASON : 'no usable model id in the list' };
+  if (list.models.length === 0) return answer({ ok: false, reason: entries.length === 0 ? EMPTY_LIST_REASON : 'no usable model id in the list' });
   if (provider.kind === 'openrouter') cache.set(cacheKey, { at: now(), list });
-  return { ok: true, list, fromCache: false };
+  return answer({ ok: true, list, fromCache: false });
 }

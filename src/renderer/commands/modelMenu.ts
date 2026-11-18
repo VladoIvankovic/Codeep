@@ -13,9 +13,8 @@
  * `/model pull|browse|rm|remove|delete` start the `ollama` program on this machine: only for a provider of `kind: ollama`, at the native root of the SAME entry the
  * model list uses, and with OLLAMA_HOST set to that address, so the program talks to the daemon that was checked (3.5a E-2).
  */
-import { config, getApiKeyForAddress, isEnvReadable, loadApiKey } from '../../config/index';
-import { originOf } from '../../config/keyOrigin';
-import { EMPTY_LIST_REASON, fetchModelList, modelListHeaders, modelListTarget } from '../../config/modelList';
+import { config } from '../../config/index';
+import { EMPTY_LIST_REASON } from '../../config/modelList';
 import type { CleanedList } from '../../config/modelList';
 import { isLocalOllamaAddress } from '../../config/ollamaAddress';
 import { emptyRegistrySentence, unavailableProviderSentence } from '../../config/providerFile';
@@ -25,6 +24,7 @@ import { entryFor } from '../../config/providerRequest';
 import { ollamaNativeRoot, safeText } from '../../providers/index';
 import type { ProviderConfig } from '../../providers/index';
 import { ollamaModelHint } from '../ollamaHint';
+import { requestModelList } from './modelListRequest';
 import type { AppCommandContext } from '../commands';
 
 /** The sub-commands of `/model` that drive the `ollama` program; checked BEFORE a profile name (step 3.5c1 O8, Q6). */
@@ -95,26 +95,16 @@ export async function showModelMenu(ctx: AppCommandContext): Promise<void> {
   };
   const show = (items: MenuItem[]): void => ctx.app.showSelect(`Select ${name} model (${items.length})`, items, current, pick);
   const listed = listedItems(info);
-  const endpoint = provider.models.endpoint;
-  if (endpoint === null) {
+  // The request is the one the Ollama health check makes too (./modelListRequest.ts, step 3.5c2 O6): the selected entry, models.endpoint, the key loaded and
+  // awaited first (O5), the recipe of SCHEMA 16.3, fetchModelList.
+  const asked = await requestModelList(providerId, { onAsk: () => ctx.app.notify(`Fetching models from ${name}…`) });
+  if (!asked.asked) {
+    // no endpoint: the visible entries; a stored protocol the provider does not offer: a sentence too (there is no entry to send the request over)
+    if (asked.why === 'no-entry') ctx.app.notify(unofferedProtocolSentence(providerId, name));
     show(listed);
     return;
   }
-  const selected = entryFor(providerId, config.get('protocol'));
-  if (selected === null) {
-    ctx.app.notify(unofferedProtocolSentence(providerId, name));
-    show(listed);
-    return;
-  }
-  const target = modelListTarget(provider, selected, endpoint);
-  ctx.app.notify(`Fetching models from ${name}…`);
-  // O5: the key of (provider, origin of the URL) is in the cache before the request (getApiKey reads only the cache)
-  if (target.sendCredentials) await loadApiKey(providerId, originOf(target.url)).catch(() => ''); // a key that cannot be read is no key
-  // SCHEMA 16.3, the recipe pinned in providers/protocol.test.ts: the key of the TARGET origin, and a variable only for an approved triple of that origin
-  const key = target.sendCredentials ? getApiKeyForAddress(providerId, target.url) || null : null;
-  const approve = (variable: string): boolean => target.sendCredentials && isEnvReadable(providerId, originOf(target.url), variable);
-  const headers = modelListHeaders(provider, target, key, approve, process.env);
-  const result = await fetchModelList(provider, target, headers);
+  const { selected, target, result } = asked;
   const url = safeText(target.url, 300);
   if (result.ok) {
     const line = leftOutLine(target.url, result.list);

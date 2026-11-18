@@ -19,8 +19,10 @@ import { loadProjectRules } from '../utils/agent';
 import { recordTokenUsage, extractOpenAIUsage, extractAnthropicUsage } from '../utils/tokenTracker';
 import { completionWithGap, openRouterBodyFields, reportedCostFor } from '../utils/kindRules';
 import { anthropicText, anthropicRefusalNotice } from './anthropicContent';
-import { assertAuthHeaderSent, keyNotConfigured, snapshotRequestTarget, ollamaNativeBase, requestHeaders, warnOmittedOnce, type RequestTarget } from './requestTarget';
-import { ApiError } from './apiError';
+import { assertAuthHeaderSent, keyNotConfigured, snapshotRequestTarget, ollamaNativeBase, redirectRefusedError, redirectSubject, requestHeaders, targetRedirectRefused, warnOmittedOnce, type RequestTarget } from './requestTarget';
+import { ApiError, RedirectRefusedError } from './apiError';
+import { sameOriginFetch, unfollowedRedirect } from '../config/sameOriginFetch';
+import type { RedirectSubject } from '../config/sameOriginFetch';
 import { bodyForRetry, newCorrectionRun, type CorrectionRun } from './selfCorrection';
 import { requestSampling } from './sampling';
 
@@ -127,7 +129,7 @@ interface AnthropicResponse {
 }
 
 // Its own file (apiError.ts) so that requestTarget.ts can throw it; every importer keeps this path.
-export { ApiError };
+export { ApiError, RedirectRefusedError };
 
 export class TimeoutError extends Error {
   constructor(message: string) {
@@ -287,6 +289,8 @@ async function chatRequest(
       shouldRetry: (error) => {
         // Don't retry on user abort or timeout
         if (error.name === 'AbortError' || error instanceof TimeoutError) return false;
+        // Never a redirect Codeep did not follow (step 3.5c2 O2): the same request would get the same answer, so ONE attempt, and the sentence says why
+        if (error instanceof RedirectRefusedError) return false;
         // Don't retry on 4xx client errors (except 429 rate limit)
         if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 429) return false;
         // Retry on network errors, 5xx, and rate limits
@@ -306,8 +310,8 @@ async function chatRequest(
       throw error;
     }
 
-    // User cancel (Escape key) — re-throw silently without logging
-    if (err.name === 'AbortError' || err.message?.includes('aborted')) {
+    // User cancel (Escape key) — re-throw silently without logging. A refused redirect is logged whatever its sentence names (a host called "aborted"; review N-1).
+    if (err.name === 'AbortError' || (!(error instanceof RedirectRefusedError) && err.message?.includes('aborted'))) {
       throw error;
     }
 
@@ -547,6 +551,8 @@ async function chatOpenAI(
         onChunk: stream ? onChunk : undefined,
         // Carries the user's Stop as well as this request's own timeout.
         signal: controller.signal,
+        // The provider a 3xx names (step 3.5c2 O4): node:http follows no redirect, and a 3xx is a RedirectRefusedError with this provider's name and way out.
+        subject: redirectSubject(providerId, null, target.protocol),
       });
       if (result.promptTokens != null && result.completionTokens != null) {
         recordTokenUsage(
@@ -560,7 +566,7 @@ async function chatOpenAI(
     // Use node:http for Ollama — bypasses undici connection pooling (AggregateError in Node v24)
     if (kind === 'ollama') {
       const nodeStream = await httpRequest(`${baseUrl}/chat/completions`, {
-        method: 'POST', headers, body: requestBody, timeout,
+        method: 'POST', headers, body: requestBody, timeout, subject: redirectSubject(providerId, null, target.protocol),
       });
       if (stream) {
         return handleNodeStream(nodeStream, onChunk!, model, providerId);
@@ -578,12 +584,11 @@ async function chatOpenAI(
       }
     }
 
-    let response = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers,
-      body: requestBody,
-      signal: controller.signal,
-    });
+    // Through the helper of every provider request (config/sameOriginFetch.ts, step 3.5c2 O3): a redirect is followed only within the provider's origin, and a
+    // refused one is a RedirectRefusedError (never retried) that names the provider, the origins and the way out.
+    const sent = await sameOriginFetch(`${baseUrl}/chat/completions`, { method: 'POST', headers, body: requestBody, signal: controller.signal });
+    if (!sent.ok) throw targetRedirectRefused(target, sent.refused);
+    let response = sent.response;
 
     if (!response.ok) {
       const errorBody = await response.text();
@@ -594,12 +599,9 @@ async function chatOpenAI(
       if (retry === null) {
         throw new ApiError(`${getErrorMessage('apiError')}: ${parseApiError(response.status, errorBody)}`, response.status);
       }
-      response = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(retry.body),
-        signal: controller.signal,
-      });
+      const again = await sameOriginFetch(`${baseUrl}/chat/completions`, { method: 'POST', headers, body: JSON.stringify(retry.body), signal: controller.signal });
+      if (!again.ok) throw targetRedirectRefused(target, again.refused);
+      response = again.response;
       if (!response.ok) {
         const retryError = await response.text();
         throw new ApiError(`${getErrorMessage('apiError')}: ${parseApiError(response.status, retryError)}`, response.status);
@@ -633,7 +635,7 @@ async function chatOpenAI(
  * HTTP request using node:http/https — bypasses undici connection pooling.
  * Used for Ollama to avoid AggregateError in Node v24.
  */
-function httpRequest(url: string, options: { method: string; headers: Record<string, string>; body: string; timeout: number }): Promise<NodeJS.ReadableStream> {
+function httpRequest(url: string, options: { method: string; headers: Record<string, string>; body: string; timeout: number; subject: RedirectSubject }): Promise<NodeJS.ReadableStream> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
     const isHttps = parsed.protocol === 'https:';
@@ -646,6 +648,13 @@ function httpRequest(url: string, options: { method: string; headers: Record<str
       headers: { ...options.headers, 'Connection': 'close' },
       timeout: options.timeout,
     }, (res) => {
+      // node:http follows no redirect, and 3.14.0 took a 3xx for an answer (an empty stream, or a JSON error). Any 3xx is a refused redirect now (step 3.5c2 O4):
+      // nothing is followed, the body is drained, and the sentence names the provider, the origin the Location names and the way out.
+      if (res.statusCode !== undefined && res.statusCode >= 300 && res.statusCode <= 399) {
+        res.resume();
+        reject(redirectRefusedError(options.subject, unfollowedRedirect(res.statusCode, options.method, url, res.headers?.location)));
+        return;
+      }
       if (res.statusCode && res.statusCode >= 400) {
         let body = '';
         res.on('data', (chunk) => body += chunk);
@@ -873,12 +882,10 @@ async function chatAnthropic(
       stream,
       system,
     });
-    let response = await fetch(`${baseUrl}/v1/messages`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
+    // Through the helper of every provider request (step 3.5c2 O3), as in chatOpenAI.
+    const sent = await sameOriginFetch(`${baseUrl}/v1/messages`, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
+    if (!sent.ok) throw targetRedirectRefused(target, sent.refused);
+    let response = sent.response;
 
     if (!response.ok) {
       const errorBody = await response.text();
@@ -889,12 +896,9 @@ async function chatAnthropic(
       if (retry === null) {
         throw new ApiError(`${getErrorMessage('apiError')}: ${parseApiError(response.status, errorBody)}`, response.status);
       }
-      response = await fetch(`${baseUrl}/v1/messages`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(retry.body),
-        signal: controller.signal,
-      });
+      const again = await sameOriginFetch(`${baseUrl}/v1/messages`, { method: 'POST', headers, body: JSON.stringify(retry.body), signal: controller.signal });
+      if (!again.ok) throw targetRedirectRefused(target, again.refused);
+      response = again.response;
       if (!response.ok) {
         const retryError = await response.text();
         throw new ApiError(`${getErrorMessage('apiError')}: ${parseApiError(response.status, retryError)}`, response.status);
@@ -1068,11 +1072,10 @@ export async function validateApiKey(apiKey: string, providerId?: string): Promi
   });
 
   try {
-    const response = await fetch(`${baseUrl}${endpoint}`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-    });
+    // Through the helper of every provider request (step 3.5c2 O3): a refused redirect is a failed check with its sentence, and the candidate key goes nowhere else.
+    const sent = await sameOriginFetch(`${baseUrl}${endpoint}`, { method: 'POST', headers, body: JSON.stringify(body) });
+    if (!sent.ok) return { valid: false, error: redirectRefusedError(redirectSubject(provider, null, protocol), sent.refused).message };
+    const response = sent.response;
 
     if (response.ok) {
       return { valid: true };

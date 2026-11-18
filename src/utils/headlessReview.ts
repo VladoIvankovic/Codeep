@@ -19,6 +19,8 @@ import {
 import { ProjectContext } from './project.js';
 import { config, getCurrentProvider } from '../config/index.js';
 import { envApprovalNotice } from './keysCommand.js';
+import { RedirectRefusedError } from '../api/apiError.js';
+import { endsWithWayOut } from '../config/sameOriginFetch.js';
 
 export type FailOn = 'error' | 'warning' | 'info' | 'none';
 
@@ -242,7 +244,13 @@ function defaultDeps(): ReviewDeps {
         // Anthropic-protocol providers. As the user message it reaches every provider.
         const message = `${getReviewSystemPrompt(result)}\n\n## Diff under review\n\`\`\`diff\n${diff}\n\`\`\``;
         return await chat(message, []);
-      } catch {
+      } catch (error) {
+        // a redirect Codeep did not follow is said, like a missing key (step 3.5c2 O9): the sentence names the provider, the origins and the way out
+        if (error instanceof RedirectRefusedError) {
+          // a sentence that ends with the set-url command takes no full stop: one glued to the address would be pasted with it (review N-2)
+          const said = endsWithWayOut(error.message) ? `${error.message}\n` : `${sentenceOf(error.message)} `;
+          process.stderr.write(`codeep review --ai: ${said}Skipping the AI pass (deterministic results below).\n`);
+        }
         return null; // never hard-fail the review on an AI error
       }
     },
@@ -330,7 +338,9 @@ export async function runFixPlan(plan: FixPlan, context: ProjectContext): Promis
         const changed = edited.size > 0 ? editedList : activity;
         return `${summariseFixPlan(plan)} ${changed}${refusalNote} These checks still fail afterwards: ${result.failedChecks.join(', ')}.`;
       }
-      return `${summariseFixPlan(plan)} The run did not finish: ${result.error ?? 'unknown error'}. ${activity}${refusalNote}`;
+      // a refusal that ends with the set-url command takes no full stop: one glued to the address would be pasted with it (review C-11)
+      const why = result.error ?? 'unknown error';
+      return `${summariseFixPlan(plan)} The run did not finish: ${why}${endsWithWayOut(why) ? '\n' : '. '}${activity}${refusalNote}`;
     }
     if (edited.size === 0) {
       return `${summariseFixPlan(plan)} Nothing was changed. ${activity}${refusalNote}`;
