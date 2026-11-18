@@ -205,15 +205,24 @@ describe('a paste whose end marker is late', () => {
 // typed ahead and read together with its Enter, is one text event: it was
 // dropped, and the Enter saved what the field held before.
 // The field was `customBaseUrl` until step 3.6a took that setting out of /settings (the migration wrote it into providers.json); `ollamaKeepAlive` is another free text field.
+// Since step 3.5c3a it is a row of kind ollama: the panel is opened with those rows, and the setting is put back after each test.
 describe('a /settings field and one read from the terminal', () => {
+  let savedKeepAlive: unknown;
+  afterEach(async () => {
+    const { config } = await import('../config/index');
+    config.set('ollamaKeepAlive', savedKeepAlive as string);
+  });
+
   async function editTextField() {
     const { config } = await import('../config/index');
-    const { SETTINGS } = await import('./components/Settings');
+    const { settingsFor } = await import('./components/Settings');
+    savedKeepAlive = config.get('ollamaKeepAlive');
     config.set('ollamaKeepAlive', '');
     const started = startApp();
-    started.app.showSettings();
+    const rows = settingsFor('ollama');
+    started.app.showSettings(rows);
     (started.internals as unknown as { settingsState: { selectedIndex: number } }).settingsState.selectedIndex =
-      SETTINGS.findIndex(s => s.key === 'ollamaKeepAlive');
+      rows.findIndex(s => s.key === 'ollamaKeepAlive');
     started.send('\r'); // edit the field
     return { ...started, config };
   }

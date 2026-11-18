@@ -4,10 +4,12 @@
  */
 import { describe, it, expect } from 'vitest';
 import { App } from './App';
-import { SETTINGS } from './components/Settings';
+import { settingsFor } from './components/Settings';
 import { palette } from './palette';
 
 type Cell = { char: string; style: string };
+// Step 3.5c3a A6: the panel draws the rows it was opened with; these are the rows of a generic provider.
+const SETTINGS = settingsFor('generic');
 
 function settingsRow(editing: boolean): Cell[] {
   const app = new App({
@@ -24,7 +26,7 @@ function settingsRow(editing: boolean): Cell[] {
   process.stdout.removeListener('resize', screen.resizeHandler as () => void);
   Object.assign(screen, { width: 100, height: 40 });
   screen.buffer = (screen.createEmptyBuffer as () => unknown).call(screen);
-  Object.assign(app as unknown as Record<string, unknown>, { settingsState: { selectedIndex: 0, editing, editValue: 'abc' } });
+  Object.assign(app as unknown as Record<string, unknown>, { settingsState: { rows: SETTINGS, selectedIndex: 0, editing, editValue: 'abc' } });
   (app as unknown as { renderInlineSettings: (y: number, w: number, h: number) => void }).renderInlineSettings(0, 100, 30);
   // row 0 is the separator, row 1 the title, the first setting is row 2
   return (screen.buffer as Cell[][])[2];

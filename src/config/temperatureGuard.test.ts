@@ -15,7 +15,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isHarness, isOracle, isProductionFile } from '../providers/wiring/guard';
-import { SETTINGS } from '../renderer/components/Settings';
+import { ALL_SETTING_ROWS } from '../renderer/components/Settings';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -119,7 +119,8 @@ describe('the temperature has one reader (step 3.6b O1)', () => {
   });
 
   it('the temperature row of /settings is a number row (Settings.ts currentOf reads `config.get(setting.key)` for select rows only)', () => {
-    expect(SETTINGS.find((s) => s.key === 'temperature')?.type).toBe('number');
+    // the rows of every kind (step 3.5c3a A6)
+    expect(ALL_SETTING_ROWS.find((s) => s.key === 'temperature')?.type).toBe('number');
   });
 
   it('sees a planted read in every form, and allows only the two places', () => {

@@ -5,7 +5,7 @@
 
 import { Screen } from './Screen';
 import { Input, LineEditor, KeyEvent } from './Input';
-import { fg, style } from './ansi';
+import { charWidth, fg, stringWidth, style } from './ansi';
 import { getActionColor, formatActionTarget, getActionLabel } from './components/ActionFormatting';
 import { PRIMARY_COLOR, SPINNER_FRAMES, LOGO_LINES, spinnerTileStyle } from './components/uiConstants';
 import { onPaletteChange, palette } from './palette';
@@ -49,7 +49,7 @@ import { COMMAND_DESCRIPTIONS } from './commands/registry';
 import { helpCategories, keyboardShortcuts } from './components/Help';
 import { StatusInfo } from './components/Status';
 
-import { handleSettingsKey, settingValueText, SettingsState, SETTINGS } from './components/Settings';
+import { handleSettingsKey, settingValueText, type SettingItem, type SettingsState } from './components/Settings';
 import { SelectItem } from './components/SelectScreen';
 import { renderExportPanel, handleExportKey as handleExportKeyComponent, ExportState } from './components/Export';
 import { renderLogoutPanel, handleLogoutKey as handleLogoutKeyComponent, LogoutState } from './components/Logout';
@@ -126,6 +126,25 @@ const YOLO_BADGE = ' YOLO ';
 const yoloBadgeStyle = () => palette.yoloBadge + palette.yoloBadgeText + style.bold;
 
 /**
+ * What a /settings field being edited draws in `room` cells (the block cursor
+ * not counted): the whole field when it fits, otherwise "…" and the longest end
+ * of it that fits after that, so the end, where typing and Backspace act, is
+ * always in view (step 3.5c3a review C-3). Counted in cells, as Screen.write
+ * advances: a wide character takes two.
+ */
+function editFieldTail(text: string, room: number): string {
+  if (stringWidth(text) <= room) return text;
+  const chars = Array.from(text);
+  let used = 1;
+  let start = chars.length;
+  while (start > 0 && used + charWidth(chars[start - 1]) <= room) {
+    used += charWidth(chars[start - 1]);
+    start--;
+  }
+  return '…' + chars.slice(start).join('');
+}
+
+/**
  * How long the keyboard must be quiet, once a question (a confirmation,
  * Folder Access, the session list) is up, before a key answers it. A key that
  * arrives sooner was meant for something else: the Enter after a quick "y" —
@@ -152,6 +171,8 @@ export class App {
   private unseenWhileScrolled = 0;
   private notification = '';
   private notificationIsWarn = false;
+  /** The palette role a warning toast is painted in (notifyWarn), read at render time. */
+  private notificationRole: 'warningToast' | 'warning' = 'warningToast';
   private notificationTimeout: NodeJS.Timeout | null = null;
   
   /** When the open question appeared, or last swallowed a key (Date.now());
@@ -203,6 +224,8 @@ export class App {
   
   // Settings screen state
   private settingsState: SettingsState = {
+    // the rows come with showSettings (commands.ts decides them by the kind of the provider in use, step 3.5c3a A6)
+    rows: [],
     selectedIndex: 0,
     editing: false,
     editValue: '',
@@ -694,12 +717,17 @@ export class App {
   }
 
   /**
-   * Show warning toast (orange) — replaces itself if called repeatedly.
-   * Used for API errors / retries so they don't pollute the chat.
+   * Show warning toast — replaces itself if called repeatedly.
+   * Used for API errors / retries so they don't pollute the chat: painted
+   * in palette.warningToast (xterm 208 without a theme). A refusal of
+   * /settings passes `role` 'warning', the amber attention role (step
+   * 3.5c3a review G-1); every call sets the role, so a later warning is
+   * painted in its own.
    */
-  notifyWarn(message: string, duration = 8000): void {
+  notifyWarn(message: string, duration = 8000, role: 'warningToast' | 'warning' = 'warningToast'): void {
     this.notification = message;
     this.notificationIsWarn = true;
+    this.notificationRole = role;
     this.scheduleRender();
 
     if (this.notificationTimeout) {
@@ -735,8 +763,9 @@ export class App {
   /**
    * Show settings (inline, below status bar)
    */
-  showSettings(): void {
-    this.settingsState = { selectedIndex: 0, editing: false, editValue: '' };
+  showSettings(rows: readonly SettingItem[]): void {
+    // `rows` stay the panel's until it closes (step 3.5c3a, owner Q3): a provider changed meanwhile shows its rows the next time
+    this.settingsState = { rows, selectedIndex: 0, editing: false, editValue: '' };
     this.settingsOpen = true;
     this.scheduleRender();
   }
@@ -1371,10 +1400,14 @@ export class App {
     if (result.notify) {
       this.notify(result.notify);
     }
-    
+    // a refusal (names a list row cannot take) is attention: the amber role, not the 208 toast of errors and retries (review G-1)
+    if (result.warn) {
+      this.notifyWarn(result.warn, undefined, 'warning');
+    }
+
     this.scheduleRender();
   }
-  
+
   /**
    * Handle export screen keys
    */
@@ -1670,7 +1703,7 @@ export class App {
       menuOpen: this.menuOpen,
       menuItemCount: this.menuItems.length,
       settingsOpen: this.settingsOpen,
-      settingsCount: SETTINGS.length,
+      settingsCount: this.settingsState.rows.length,
       showAutocomplete: this.autocomplete.open,
       autocompleteItemCount: this.autocomplete.items.length,
       mentionPickerOpen: this.mention.open,
@@ -2386,8 +2419,14 @@ export class App {
    * Render inline settings below status bar
    */
   private renderInlineSettings(startY: number, width: number, availableHeight: number): void {
-    const maxVisible = Math.min(SETTINGS.length, availableHeight - 3);
-    const scrollOffset = Math.max(0, this.settingsState.selectedIndex - maxVisible + 3);
+    const rows = this.settingsState.rows;
+    const len = rows.length;
+    const maxVisible = Math.max(0, Math.min(len, availableHeight - 3));
+    // handleSettingsKey keeps the index inside the rows; kept inside them here too, so a list shorter than the index never draws or throws past its end
+    const selected = Math.max(0, Math.min(len - 1, this.settingsState.selectedIndex));
+    // Two rows below the selected one stay in view, and the window never starts past the last full window (step 3.5c3a A7): a list that fits is never
+    // scrolled, and at the end of a long one the window is full.
+    const scrollOffset = Math.max(0, Math.min(selected - maxVisible + 3, len - maxVisible));
     
     let y = startY;
     
@@ -2398,17 +2437,19 @@ export class App {
     this.screen.writeLine(y++, 'Settings', PRIMARY_COLOR + style.bold);
     
     // Settings items
-    for (let i = 0; i < maxVisible && (i + scrollOffset) < SETTINGS.length; i++) {
+    let drawn = 0;
+    for (let i = 0; i < maxVisible && (i + scrollOffset) < len; i++) {
       const settingIdx = i + scrollOffset;
-      const setting = SETTINGS[settingIdx];
-      const isSelected = settingIdx === this.settingsState.selectedIndex;
+      const setting = rows[settingIdx];
+      const isSelected = settingIdx === selected;
       
       const prefix = isSelected ? '► ' : '  ';
       
       // Format value
       let valueStr: string;
       if (this.settingsState.editing && isSelected) {
-        valueStr = this.settingsState.editValue + '█';
+        // the end of the field, where typing and Backspace act, stays in view; one cell is the block (review C-3)
+        valueStr = editFieldTail(this.settingsState.editValue, width - (4 + setting.label.length + 2) - 1) + '█';
       } else {
         // the option's label, the number, or the label of a row that is not set ("Default (not sent)", step 3.6b)
         valueStr = settingValueText(setting);
@@ -2423,18 +2464,22 @@ export class App {
       this.screen.write(4, y, setting.label + ': ', labelStyle);
       this.screen.write(4 + setting.label.length + 2, y, valueStr, valueStyle);
       
-      // Hint for selected item
+      // Hint for selected item: what its keys do (step 3.5c3a A7; a text row has nothing to toggle)
       if (isSelected && !this.settingsState.editing) {
         const hintX = 4 + setting.label.length + 2 + valueStr.length + 2;
-        const hint = setting.type === 'number' ? '(←/→ adjust)' : '(←/→ toggle)';
+        const hint = setting.type === 'number' ? '(←/→ adjust)'
+          : setting.type === 'select' ? '(←/→ toggle)'
+            : setting.type === 'list' ? '(Enter edit, empty clears)'
+              : '(Enter edit)';
         this.screen.write(hintX, y, hint, fg.gray);
       }
       
       y++;
+      drawn++;
     }
-    
-    // Footer
-    const scrollInfo = SETTINGS.length > maxVisible ? ` (${scrollOffset + 1}-${scrollOffset + maxVisible}/${SETTINGS.length})` : '';
+
+    // Footer: the rows drawn, of how many (step 3.5c3a A7: it said (21-33/31) at the end of the list)
+    const scrollInfo = len > maxVisible ? ` (${scrollOffset + 1}-${scrollOffset + drawn}/${len})` : '';
     this.screen.writeLine(y, `↑↓ navigate • ←/→ adjust • Esc close${scrollInfo}`, fg.gray);
   }
   
@@ -2834,7 +2879,8 @@ export class App {
     }
 
     if (this.notification) {
-      const notifColor = this.notificationIsWarn ? palette.warningToast : PRIMARY_COLOR; // orange for warn, an Omarchy theme's yellow
+      // a warning in the role notifyWarn was given (208 for errors and retries, amber for a refusal; an Omarchy theme recolours both), otherwise primary
+      const notifColor = this.notificationIsWarn ? palette[this.notificationRole] : PRIMARY_COLOR;
       const maxLen = width - 2 - left;
       const msg = truncateNotification(this.notification, maxLen);
       this.screen.write(left, y, notifColor + ' ' + msg + style.reset);

@@ -21,15 +21,17 @@ import { config } from '../../config/index';
 import { recordTokenUsage } from '../../utils/tokenTracker';
 import { recordPromptInLedger } from '../../utils/usageLedger';
 import { keepOmarchyAgentRecord, type OmarchyAgentRecordWatch } from '../omarchyAgents';
-import { SETTINGS, handleSettingsKey } from './Settings';
+import { settingsFor, handleSettingsKey } from './Settings';
 
 const savedHome = process.env.HOME;
 const savedState = process.env.XDG_STATE_HOME;
 let root: string;
 let watch: OmarchyAgentRecordWatch | null = null;
 
+// Step 3.5c3a A6: the rows of a generic provider (the kind of the default provider); this row does not depend on the kind.
+const SETTINGS = settingsFor('generic');
 const row = () => SETTINGS.findIndex(s => s.key === 'omarchyAgentsPanel');
-const state = () => ({ selectedIndex: row(), editing: false, editValue: '' });
+const state = () => ({ rows: SETTINGS, selectedIndex: row(), editing: false, editValue: '' });
 const recordFile = () => join(root, 'state', 'omarchy', 'agents', 'usage', 'codeep.json');
 const readRecord = () => JSON.parse(readFileSync(recordFile(), 'utf8')) as Record<string, unknown>;
 const usage = { promptTokens: 100, completionTokens: 10, totalTokens: 110 };

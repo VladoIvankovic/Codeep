@@ -17,13 +17,15 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { config } from '../../config/index';
 import { startOmarchyLiveStatus, type LiveStatusHandle } from '../omarchyStatus';
-import { SETTINGS, handleSettingsKey } from './Settings';
+import { settingsFor, handleSettingsKey } from './Settings';
 
 let root: string;
 let status: LiveStatusHandle | null = null;
 
+// Step 3.5c3a A6: the rows of a generic provider (the kind of the default provider); this row does not depend on the kind.
+const SETTINGS = settingsFor('generic');
 const row = () => SETTINGS.findIndex(s => s.key === 'omarchyLiveStatus');
-const state = () => ({ selectedIndex: row(), editing: false, editValue: '' });
+const state = () => ({ rows: SETTINGS, selectedIndex: row(), editing: false, editValue: '' });
 const file = () => join(root, 'sessions', '31337.json');
 
 beforeEach(() => {

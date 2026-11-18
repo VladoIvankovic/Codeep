@@ -591,8 +591,8 @@ async function agentChatTurn(
 
       // OpenRouter-specific extras: request `usage` block in the response
       // body so we get per-call cost (skips our local pricing lookup), and
-      // optionally a provider-routing preferences object the user set via
-      // `/openrouter prefer …`.
+      // optionally a provider-routing preferences object the user set in
+      // /settings (its OpenRouter rows, step 3.5c3a).
       // The kind of the provider decides (SCHEMA 6), not its name; the preferences are read for OpenRouter only.
       const kind = providerKind(providerId);
       const openRouterExtras = openRouterBodyFields(kind, kind === 'openrouter' ? readOpenRouterPreferences() : null);

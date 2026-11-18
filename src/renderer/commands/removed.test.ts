@@ -9,21 +9,21 @@ import { REMOVED_COMMANDS, REMOVED_ALIASES, removedCommandMessage } from './remo
 import { ALL_COMMAND_NAMES, COMMANDS } from './registry';
 
 /**
- * The 63 commands of the 4.0 cut (SPEC "UKLONITI", minus agent-dry, hooks and lang, which the review put back; plus `protocol`, which step 3.5c1 removed: the
- * protocol is part of the provider, PHASE-3 SPEC section 5), by hand.
+ * The 64 commands of the 4.0 cut (SPEC "UKLONITI", minus agent-dry, hooks and lang, which the review put back; plus `protocol`, which step 3.5c1 removed: the
+ * protocol is part of the provider, PHASE-3 SPEC section 5; plus `openrouter`, which step 3.5c3a removed: its routing preferences are rows of /settings), by hand.
  */
 const SPEC_REMOVED = `
 add amend api api-docs apply branch build changelog ci cleanup commands component context-clear
 context-load context-save copy cost coverage crud debug deploy docker drop e2e env explain fix form git-commit
-hook insights k8s log migrate mock modernize monitor nginx optimize page paste pr profile protocol publish
+hook insights k8s log migrate mock modernize monitor nginx openrouter optimize page paste pr profile protocol publish
 pull push readme refactor release search security service split stash stats terraform test test-fix translate
 types unstash web-cache
 `.split(/\s+/).filter(Boolean);
 
-/** The 58 commands the cut keeps (SPEC "ZADRZATI" plus agent-dry, hooks and lang; without `protocol` since step 3.5c1), by hand. */
+/** The 57 commands the cut keeps (SPEC "ZADRZATI" plus agent-dry, hooks and lang; without `protocol` since step 3.5c1, without `openrouter` since step 3.5c3a), by hand. */
 const SPEC_KEPT = `
 account agent agent-dry agents audit changes checkpoint checkpoints clear cloud commit compact diff docs exit export go grant
-help history hooks init keysync lang learn login logout mcp me memory model multiline new openrouter personality plan
+help history hooks init keysync lang learn login logout mcp me memory model multiline new personality plan
 provider recall rename review rewind scan sessions settings skill skills status stop sync tasks telegram telemetry
 thinking undo undo-all update usage version
 `.split(/\s+/).filter(Boolean);
@@ -35,9 +35,10 @@ const SPEC_REMOVED_ALIASES: Record<string, string> = {
 
 describe('the removed-commands table', () => {
   // re-pinned in step 3.5c1 (O4): 62 -> 63, `protocol` moved from the kept list to this one; the total of 121 stays
-  it('is exactly the 63 commands of the 4.0 cut', () => {
-    expect(SPEC_REMOVED).toHaveLength(63);
-    expect(new Set(SPEC_REMOVED).size).toBe(63);
+  // re-pinned in step 3.5c3a (A1): 63 -> 64, `openrouter` moved from the kept list to this one; the total of 121 stays
+  it('is exactly the 64 commands of the 4.0 cut', () => {
+    expect(SPEC_REMOVED).toHaveLength(64);
+    expect(new Set(SPEC_REMOVED).size).toBe(64);
     expect([...REMOVED_COMMANDS].sort()).toEqual([...SPEC_REMOVED].sort());
   });
 
@@ -55,8 +56,8 @@ describe('the removed-commands table', () => {
     expect(COMMANDS.length + REMOVED_COMMANDS.length).toBe(121);
   });
 
-  it('leaves the registry with exactly the 58 commands of the 4.0 cut, and the aliases of those', () => {
-    expect(SPEC_KEPT).toHaveLength(58);
+  it('leaves the registry with exactly the 57 commands of the 4.0 cut, and the aliases of those', () => {
+    expect(SPEC_KEPT).toHaveLength(57);
     expect(COMMANDS.map(c => c.name).sort()).toEqual([...SPEC_KEPT].sort());
     expect([...ALL_COMMAND_NAMES].filter(t => !SPEC_KEPT.includes(t)).sort()).toEqual(['apikey', 'c', 'd', 'effort', 'session']);
   });
@@ -84,6 +85,10 @@ describe('removedCommandMessage', () => {
 
   it('points /protocol at /provider use, with an example, on one line (step 3.5c1 O4)', () => {
     expect(removedCommandMessage('protocol')).toBe('/protocol was removed in Codeep 4.0: the protocol is part of the provider. Run /provider use <id> <protocol>, for example /provider use z.ai anthropic.');
+  });
+
+  it('points /openrouter at the rows of /settings, on one line (step 3.5c3a A1)', () => {
+    expect(removedCommandMessage('openrouter')).toBe("/openrouter was removed in Codeep 4.0: OpenRouter's routing preferences are rows of /settings while an OpenRouter provider is in use.");
   });
 
   it('points /cost and /stats at /usage, and /search at /recall', () => {

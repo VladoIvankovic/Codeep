@@ -21,13 +21,15 @@ writeFileSync(join(stateDir, 'theme', 'colors.toml'), [
   'foreground = "#a9b1d6"',
 ].join('\n'));
 
-const { SETTINGS, handleSettingsKey } = await import('./Settings');
+const { settingsFor, handleSettingsKey } = await import('./Settings');
+// Step 3.5c3a A6: the rows of a generic provider (the kind of the default provider); this row does not depend on the kind.
+const SETTINGS = settingsFor('generic');
 
 const TOKYO_ACCENT = '\x1b[38;2;122;162;247m';
 let watch: OmarchyThemeWatch | null = null;
 
 const row = () => SETTINGS.findIndex(s => s.key === 'followOmarchyTheme');
-const state = () => ({ selectedIndex: row(), editing: false, editValue: '' });
+const state = () => ({ rows: SETTINGS, selectedIndex: row(), editing: false, editValue: '' });
 
 afterAll(() => {
   rmSync(join(stateDir, '..'), { recursive: true, force: true });

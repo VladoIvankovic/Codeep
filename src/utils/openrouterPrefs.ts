@@ -17,6 +17,10 @@
  *
  * We store the user's preferences in `conf` so they persist across CLI
  * launches. Empty / unset means "let OpenRouter route freely".
+ *
+ * They are set in /settings, in five rows offered while the provider in use is
+ * of kind openrouter (step 3.5c3a; the /openrouter command of 3.x is gone). One
+ * value for every provider of that kind; a field that is absent is not sent.
  */
 
 import { config } from '../config/index.js';
@@ -47,38 +51,32 @@ export function readOpenRouterPreferences(): OpenRouterPreferences | null {
   return Object.keys(cleaned).length > 0 ? cleaned : null;
 }
 
+/**
+ * Store `prefs` as the whole value, or remove the key: `null`, and an object
+ * with no field left, DELETE it (conf 13 refuses to set `undefined`: "Use
+ * `delete()` to clear values", which is how `/openrouter clear` of 3.14.0
+ * crashed). A member that is `undefined` or an empty list is no field (the
+ * reader drops an empty list too); the other fields are stored as given, and
+ * the reader checks them.
+ */
 export function writeOpenRouterPreferences(prefs: OpenRouterPreferences | null): void {
-  if (!prefs) {
-    // conf's typing wants a value of the right shape; `undefined` is a
-    // valid clearing signal but doesn't match TS' strict optional.
-    config.set('openrouterPreferences', undefined as unknown as OpenRouterPreferences);
+  const fields = prefs ? Object.entries(prefs).filter(([, value]) => value !== undefined && !(Array.isArray(value) && value.length === 0)) : [];
+  if (fields.length === 0) {
+    config.delete('openrouterPreferences');
     return;
   }
-  config.set('openrouterPreferences', prefs);
+  config.set('openrouterPreferences', Object.fromEntries(fields) as OpenRouterPreferences);
 }
 
-/** Render preferences for `/openrouter` command output. */
-export function formatOpenRouterPreferences(prefs: OpenRouterPreferences | null): string {
-  if (!prefs) {
-    return [
-      '## OpenRouter preferences',
-      '',
-      '_No routing preferences set — OpenRouter picks freely._',
-      '',
-      'Tune routing with:',
-      '- `/openrouter prefer <provider1>,<provider2>` — try these providers first (in order)',
-      '- `/openrouter ignore <provider1>,<provider2>` — never route through these',
-      '- `/openrouter fallbacks on|off` — allow fallback when preferred providers fail',
-      '- `/openrouter privacy strict|allow` — strict = `data_collection: deny`',
-      '- `/openrouter clear` — drop all preferences',
-    ].join('\n');
-  }
-  const lines = ['## OpenRouter preferences', ''];
-  if (prefs.order) lines.push(`- **Prefer**: ${prefs.order.map(p => `\`${p}\``).join(', ')}`);
-  if (prefs.ignore) lines.push(`- **Ignore**: ${prefs.ignore.map(p => `\`${p}\``).join(', ')}`);
-  if (typeof prefs.allow_fallbacks === 'boolean') lines.push(`- **Fallbacks**: ${prefs.allow_fallbacks ? 'allowed' : 'disabled'}`);
-  if (prefs.data_collection) lines.push(`- **Data collection**: ${prefs.data_collection}`);
-  if (prefs.require_parameters) lines.push(`- **Require parameters**: strict`);
-  lines.push('', 'Clear with `/openrouter clear`.');
-  return lines.join('\n');
+/**
+ * Set one field (`undefined`, or an empty list, removes it) and keep the others. The others are
+ * taken from the CLEANED reading (readOpenRouterPreferences), so an unknown
+ * key or an invalid field written by hand is dropped by the first write. When
+ * no field is left, the key goes.
+ */
+export function setOpenRouterPreference<K extends keyof OpenRouterPreferences>(field: K, value: OpenRouterPreferences[K] | undefined): void {
+  const next: OpenRouterPreferences = { ...(readOpenRouterPreferences() ?? {}) };
+  if (value === undefined) delete next[field];
+  else next[field] = value;
+  writeOpenRouterPreferences(next);
 }

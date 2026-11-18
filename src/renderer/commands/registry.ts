@@ -201,7 +201,6 @@ export const COMMANDS: CommandDef[] = [
   },
   { name: 'agents', description: 'List sub-agents the agent can delegate to (researcher / reviewer / tester / your own)', category: 'settings' },
   { name: 'audit', description: 'What agents did in this project — runs, tools used, and anything the boundary refused', category: 'settings', usage: ['on', 'off'] },
-  { name: 'openrouter', description: 'OpenRouter routing prefs (prefer/ignore providers, fallbacks, privacy)', category: 'settings' },
 
   // ── extensions & mcp ───────────────────────────────────────────────────────
   {
@@ -429,8 +428,6 @@ export const HELP_LAYOUT: HelpCategorySpec[] = [
       { key: '/grant', description: 'Grant write permission' },
       { key: '/login', description: 'Login with API key' },
       { key: '/logout', description: 'Logout from provider' },
-      { key: '/openrouter', description: 'OpenRouter routing prefs (prefer/ignore providers, fallbacks, privacy)',
-        web: 'OpenRouter routing preferences: show, prefer or ignore upstream providers, fallbacks on/off, privacy strict/allow, clear' },
       { key: '/personality', description: 'List personalities and custom bots with model, tools, and scope' },
       { key: '/personality <name>', description: 'Activate a personality or custom bot. /personality off to clear.' },
       { key: '/me', description: 'Your user profile (reply language, style, stack) — adapts the agent to you',

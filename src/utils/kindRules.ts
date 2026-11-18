@@ -53,7 +53,7 @@ export function completionWithGap<T extends Counts>(kind: ProviderKind, usage: T
 
 /**
  * The two fields only OpenRouter takes in the body of an `openai-chat` request: `usage: {include: true}` (the reply then carries the authoritative
- * cost) and `provider`, the routing preferences the user set with `/openrouter prefer` (they are a setting of the CLIENT, LEDGER B20; `null` means none
+ * cost) and `provider`, the routing preferences the user set in the OpenRouter rows of /settings (they are a setting of the CLIENT, LEDGER B20; `null` means none
  * set, and the field is then left out, since OpenRouter prefers no field to an empty one). Any other kind gets nothing, whatever the provider is called.
  * The preferences are passed in, not read here, so the callers read them only for OpenRouter (as they always did).
  */

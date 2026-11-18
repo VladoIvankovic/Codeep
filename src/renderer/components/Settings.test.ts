@@ -7,7 +7,7 @@
  * writes here don't leak into other test files.
  *
  * Coverage goals:
- *  - Navigation (up/down clamps to the SETTINGS bounds)
+ *  - Navigation (up/down clamps to the bounds of the rows shown)
  *  - Editing flow (enter → type → enter commits a value; escape aborts)
  *  - Select cycling (left/right/enter rotate through `options`)
  *  - Rate-limit settings trigger `updateRateLimits()` after a write
@@ -18,7 +18,8 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { handleSettingsKey, SETTINGS, settingValueText, type SettingsState } from './Settings';
+import { ALL_SETTING_ROWS, handleSettingsKey, settingsFor, settingValueText, type SettingItem, type SettingsState } from './Settings';
+import type { ProviderKind } from '../../providers/index';
 import { config } from '../../config/index';
 import {
   agentConfirmationMode,
@@ -28,7 +29,14 @@ import {
   pinAgentInteractive,
 } from '../agentConfirmation';
 
+// Step 3.5c3a A6: the rows depend on the kind of the provider in use. These tests use the rows of a generic provider (the default z.ai is one), and the
+// Ollama rows' tests the rows of kind ollama (critic F12).
+const GENERIC = settingsFor('generic');
+const OLLAMA = settingsFor('ollama');
+const KINDS: readonly ProviderKind[] = ['generic', 'google', 'openrouter', 'ollama'];
+
 const initialState = (overrides: Partial<SettingsState> = {}): SettingsState => ({
+  rows: GENERIC,
   selectedIndex: 0,
   editing: false,
   editValue: '',
@@ -36,8 +44,8 @@ const initialState = (overrides: Partial<SettingsState> = {}): SettingsState => 
 });
 
 // Find a setting by key so the tests don't depend on array ordering.
-const indexOf = (key: string): number => {
-  const idx = SETTINGS.findIndex(s => s.key === key);
+const indexOf = (key: string, rows: readonly SettingItem[] = GENERIC): number => {
+  const idx = rows.findIndex(s => s.key === key);
   if (idx < 0) throw new Error(`test setup: setting "${key}" not found`);
   return idx;
 };
@@ -56,7 +64,7 @@ describe('handleSettingsKey — navigation', () => {
   });
 
   it('down at the bottom clamps to the last index', () => {
-    const last = SETTINGS.length - 1;
+    const last = GENERIC.length - 1;
     const r = handleSettingsKey('down', false, initialState({ selectedIndex: last }));
     expect(r.newState.selectedIndex).toBe(last);
   });
@@ -125,15 +133,23 @@ describe('handleSettingsKey — number editing', () => {
 // dropped — and "value" + Enter in one read then saved the old value.
 describe('handleSettingsKey — text that arrives in one read', () => {
   // The sample text field was `customBaseUrl` until step 3.6a, which took that setting out of /settings (the migration wrote it into providers.json); `ollamaKeepAlive` is another
-  // free text field, and what is tested is how text arrives, not what the field means.
+  // free text field, and what is tested is how text arrives, not what the field means. Since step 3.5c3a it is a row of kind ollama, so these tests use
+  // those rows, and put the two settings back after each test.
+  const text = (overrides: Partial<SettingsState>) => initialState({ rows: OLLAMA, ...overrides });
+  let saved: { keepAlive: unknown; temperature: unknown };
   beforeEach(() => {
+    saved = { keepAlive: config.get('ollamaKeepAlive'), temperature: config.get('temperature') };
     config.set('ollamaKeepAlive', '');
     config.set('temperature', 1);
   });
+  afterEach(() => {
+    config.set('ollamaKeepAlive', saved.keepAlive as string);
+    config.set('temperature', saved.temperature as number);
+  });
 
   it('goes into a text field whole, and Enter saves it', () => {
-    const idx = indexOf('ollamaKeepAlive');
-    let state = handleSettingsKey('enter', false, initialState({ selectedIndex: idx })).newState;
+    const idx = indexOf('ollamaKeepAlive', OLLAMA);
+    let state = handleSettingsKey('enter', false, text({ selectedIndex: idx })).newState;
     expect(state.editValue).toBe('');
     state = handleSettingsKey('http://localhost:8080/v1', false, state, true).newState;
     expect(state.editValue).toBe('http://localhost:8080/v1');
@@ -143,14 +159,14 @@ describe('handleSettingsKey — text that arrives in one read', () => {
   });
 
   it('is added to what was typed before it', () => {
-    const idx = indexOf('ollamaKeepAlive');
-    const state = initialState({ selectedIndex: idx, editing: true, editValue: 'http://' });
+    const idx = indexOf('ollamaKeepAlive', OLLAMA);
+    const state = text({ selectedIndex: idx, editing: true, editValue: 'http://' });
     expect(handleSettingsKey('host:1234', false, state, true).newState.editValue).toBe('http://host:1234');
   });
 
   it('is text even when it spells a key name', () => {
-    const idx = indexOf('ollamaKeepAlive');
-    const state = initialState({ selectedIndex: idx, editing: true, editValue: 'x' });
+    const idx = indexOf('ollamaKeepAlive', OLLAMA);
+    const state = text({ selectedIndex: idx, editing: true, editValue: 'x' });
     for (const word of ['enter', 'escape', 'backspace']) {
       const r = handleSettingsKey(word, false, state, true);
       expect(r.newState.editing).toBe(true);
@@ -161,8 +177,8 @@ describe('handleSettingsKey — text that arrives in one read', () => {
   });
 
   it('keeps a field on one line', () => {
-    const idx = indexOf('ollamaKeepAlive');
-    const state = initialState({ selectedIndex: idx, editing: true, editValue: '' });
+    const idx = indexOf('ollamaKeepAlive', OLLAMA);
+    const state = text({ selectedIndex: idx, editing: true, editValue: '' });
     expect(handleSettingsKey('http://a\n:1\tb', false, state, true).newState.editValue).toBe('http://a:1b');
   });
 
@@ -292,7 +308,7 @@ describe('handleSettingsKey — rate-limit side effect', () => {
 
 describe('the Telegram run notices row', () => {
   const KEY = 'telegramNoticeAfter';
-  const row = () => SETTINGS[indexOf(KEY)];
+  const row = () => GENERIC[indexOf(KEY)];
   const press = (key: string) => handleSettingsKey(key, false, initialState({ selectedIndex: indexOf(KEY) }));
   /** Stored as a hand edit, an older build or a newer one might have left it. */
   const store = (value: unknown) => config.set(KEY, value as number);
@@ -390,16 +406,16 @@ describe('the Telegram run notices row', () => {
 describe('the Omarchy row', () => {
   it('is not offered off Omarchy, where it would switch nothing', () => {
     // This worker's HOME has no ~/.local/state/omarchy; Settings.omarchy.test.ts
-    // covers the row where there is one.
-    expect(SETTINGS.some(s => s.key === 'followOmarchyTheme')).toBe(false);
+    // covers the row where there is one. Not for any kind of provider (step 3.5c3a: the rows of every kind).
+    expect(ALL_SETTING_ROWS.some(s => s.key === 'followOmarchyTheme')).toBe(false);
   });
 
   it('nor is the Agents panel row, which would have no panel to show Codeep in', () => {
-    expect(SETTINGS.some(s => s.key === 'omarchyAgentsPanel')).toBe(false);
+    expect(ALL_SETTING_ROWS.some(s => s.key === 'omarchyAgentsPanel')).toBe(false);
   });
 
   it('nor is the live status row, which would have no plugin to read it', () => {
-    expect(SETTINGS.some(s => s.key === 'omarchyLiveStatus')).toBe(false);
+    expect(ALL_SETTING_ROWS.some(s => s.key === 'omarchyLiveStatus')).toBe(false);
   });
 });
 
@@ -407,7 +423,7 @@ describe('the desktop notifications row', () => {
   // Offered where notify-send can be: Linux. Settings.desktopNotifications.test.ts
   // covers what the row does, on every platform.
   it.skipIf(process.platform === 'linux')('is not offered where there is no notify-send', () => {
-    expect(SETTINGS.some(s => s.key === 'desktopNotifications')).toBe(false);
+    expect(ALL_SETTING_ROWS.some(s => s.key === 'desktopNotifications')).toBe(false);
   });
 });
 
@@ -423,35 +439,81 @@ describe('select options match the values they read back', () => {
    * the type system objects: `SettingItem.getValue` returns
    * `string | number | boolean`, and `options[].value` is the same union, so
    * the two sides are free to disagree.
+   *
+   * Step 3.5c3a (critic F2): over the rows of EVERY kind (ALL_SETTING_ROWS), and named by label, since the five OpenRouter rows share one key. The three
+   * OpenRouter choices have one `null` option, "OpenRouter decides" (the field is absent); the other options of a row share ONE type that is not null,
+   * and no other row has a null option.
    */
-  it.each(SETTINGS.filter(s => s.type === 'select').map(s => [s.key, s] as const))(
+  const SELECTS = ALL_SETTING_ROWS.filter(s => s.type === 'select').map(s => [s.label, s] as const);
+  const TRI_STATE = ['OpenRouter: Fallbacks', 'OpenRouter: Data Collection', 'OpenRouter: Require Parameters'];
+
+  it.each(SELECTS)(
     '%s offers its own current value',
-    (_key, setting) => {
+    (_label, setting) => {
       const current = setting.getValue();
       const values = (setting.options ?? []).map(o => o.value);
 
       expect(values.length).toBeGreaterThan(1);
       // Strict membership. `includes` uses SameValueZero, so 'true' does not
-      // match true — which is the whole point of the check.
+      // match true - which is the whole point of the check.
       expect(values).toContain(current);
     },
   );
 
-  it.each(SETTINGS.filter(s => s.type === 'select').map(s => [s.key, s] as const))(
-    '%s keeps one type across all its options',
-    (_key, setting) => {
-      const types = new Set((setting.options ?? []).map(o => typeof o.value));
+  it.each(SELECTS)(
+    '%s keeps one type, not null, across all its other options',
+    (label, setting) => {
+      const values = (setting.options ?? []).map(o => o.value);
+      const types = new Set(values.filter(v => v !== null).map(v => typeof v));
       expect([...types]).toHaveLength(1);
-      expect(types.has(typeof setting.getValue())).toBe(true);
+      expect(types.has('object')).toBe(false);
+      const current = setting.getValue();
+      if (current !== null) expect(types.has(typeof current)).toBe(true);
+      // exactly one null option on the three OpenRouter choices, none anywhere else
+      expect(values.filter(v => v === null)).toHaveLength(TRI_STATE.includes(label) ? 1 : 0);
     },
   );
+
+  it('the null option is labelled OpenRouter decides, and getValue() is null exactly when it is the current option', () => {
+    const tri = ALL_SETTING_ROWS.filter(s => s.options?.some(o => o.value === null));
+    expect(tri.map(s => s.label)).toEqual(TRI_STATE);
+    const store = config as unknown as { get(k: string): unknown; set(k: string, v: unknown): void; delete(k: string): void };
+    const before = store.get('openrouterPreferences');
+    try {
+      for (const setting of tri) {
+        expect(setting.options!.find(o => o.value === null)!.label).toBe('OpenRouter decides');
+        store.delete('openrouterPreferences');
+        expect(setting.getValue(), setting.label).toBeNull();
+        expect(settingValueText(setting), setting.label).toBe('OpenRouter decides');
+        for (const option of setting.options!.filter(o => o.value !== null)) {
+          handleSettingsKey('right', false, initialState({ rows: [setting] }));
+          expect(setting.getValue(), `${setting.label} ${option.label}`).toBe(option.value);
+          expect(settingValueText(setting)).toBe(option.label);
+        }
+      }
+    } finally {
+      if (before === undefined) store.delete('openrouterPreferences'); else store.set('openrouterPreferences', before);
+    }
+  });
+
+  it('no row but the three OpenRouter choices has a null option', () => {
+    const others = ALL_SETTING_ROWS.filter(s => !TRI_STATE.includes(s.label));
+    expect(others.filter(s => (s.options ?? []).some(o => o.value === null)).map(s => s.label)).toEqual([]);
+  });
 });
 
 describe('the settings of Codeep 3 addresses (step 3.6a O6)', () => {
-  it('ollamaUrl and customBaseUrl are not offered any more: the migration wrote them into providers.json once', () => {
-    expect(SETTINGS.map((s) => s.key)).not.toContain('ollamaUrl');
-    expect(SETTINGS.map((s) => s.key)).not.toContain('customBaseUrl');
-    expect(SETTINGS.map((s) => s.key)).toContain('ollamaNativeApi');
+  // step 3.5c3a: for every kind of provider; the Ollama rows are offered for kind ollama only (and are among all the rows)
+  it.each(KINDS)('ollamaUrl and customBaseUrl are not offered any more for kind %s: the migration wrote them into providers.json once', (kind) => {
+    expect(settingsFor(kind).map((s) => s.key)).not.toContain('ollamaUrl');
+    expect(settingsFor(kind).map((s) => s.key)).not.toContain('customBaseUrl');
+    expect(settingsFor(kind).map((s) => s.key).includes('ollamaNativeApi')).toBe(kind === 'ollama');
+  });
+
+  it('nor among the rows of all kinds', () => {
+    expect(ALL_SETTING_ROWS.map((s) => s.key)).not.toContain('ollamaUrl');
+    expect(ALL_SETTING_ROWS.map((s) => s.key)).not.toContain('customBaseUrl');
+    expect(ALL_SETTING_ROWS.map((s) => s.key)).toContain('ollamaNativeApi');
   });
 });
 
@@ -459,7 +521,7 @@ describe('the settings of Codeep 3 addresses (step 3.6a O6)', () => {
 // goes to it, Right from it to 0.0, Left on it stays; Enter edits from an empty field, and an empty field + Enter chooses Default again.
 describe('the temperature row and its Default (step 3.6b O5)', () => {
   const idx = () => indexOf('temperature');
-  const row = () => SETTINGS[idx()];
+  const row = () => GENERIC[idx()];
   const press = (key: string) => handleSettingsKey(key, false, initialState({ selectedIndex: idx() }));
   afterEach(() => { config.set('temperature', null); });
 
@@ -535,7 +597,8 @@ describe('the temperature row and its Default (step 3.6b O5)', () => {
   });
 
   it('only the temperature row has a Default: an empty Max Tokens field + Enter writes nothing', () => {
-    expect(SETTINGS.filter((s) => s.unset !== undefined).map((s) => s.key)).toEqual(['temperature']);
+    // the rows of every kind (step 3.5c3a): an OpenRouter row that is not set says so without `unset`
+    expect(ALL_SETTING_ROWS.filter((s) => s.unset !== undefined).map((s) => s.key)).toEqual(['temperature']);
     const tokens = indexOf('maxTokens');
     config.set('maxTokens', 4096);
     const r = handleSettingsKey('enter', false, initialState({ selectedIndex: tokens, editing: true, editValue: '' }));

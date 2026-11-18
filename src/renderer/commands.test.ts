@@ -1950,6 +1950,31 @@ describe('/thinking, /login and /rewind ask the registry for the protocol and th
     });
   });
 
+  // Step 3.5c3a A1: OpenRouter's routing preferences are rows of /settings (App.settingsRows.test.ts); the command went to the removed table. Its arguments
+  // are not read: `prefer x` gets the same one sentence, and the stored preferences stay as they were.
+  describe('the removed openrouter command', () => {
+    it('answers with the sentence that points at /settings, and writes nothing', async () => {
+      const store = config as unknown as { get(k: string): unknown; set(k: string, v: unknown): void; delete(k: string): void };
+      const before = store.get('openrouterPreferences');
+      try {
+        store.set('openrouterPreferences', { order: ['Kept'], allow_fallbacks: false });
+        config.set('provider', 'z.ai');
+        const { ctx, notices, shown, messages } = pickers(projectDir);
+        await handleCommand('openrouter', ['prefer', 'x'], ctx);
+        await vi.waitFor(() => expect(notices).toEqual(["/openrouter was removed in Codeep 4.0: OpenRouter's routing preferences are rows of /settings while an OpenRouter provider is in use."]));
+        expect(shown).toEqual([]);
+        expect(messages).toEqual([]);
+        expect(store.get('openrouterPreferences')).toEqual({ order: ['Kept'], allow_fallbacks: false });
+        await handleCommand('openrouter', ['clear'], ctx);
+        await vi.waitFor(() => expect(notices).toHaveLength(2));
+        expect(notices[1]).toBe(notices[0]);
+        expect(store.get('openrouterPreferences')).toEqual({ order: ['Kept'], allow_fallbacks: false });
+      } finally {
+        if (before === undefined) store.delete('openrouterPreferences'); else store.set('openrouterPreferences', before);
+      }
+    });
+  });
+
   describe('/thinking: the note about agent turns is decided by the model the registry resolves', () => {
     it('GPT-6 Sol on a provider only the registry knows, with the switch on chat, tells the user that agent turns send reasoning off', async () => {
       setProviderSource(sourceWith([providerOnly('gw-x', [chatEntry])]));

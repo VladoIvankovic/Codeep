@@ -128,8 +128,8 @@ transport-agnostic `McpServer` shape).
 - **Google AI** — Gemini models (Pro, Flash)
 - **MiniMax** — MiniMax models (Coding Plan & pay-per-use API, international & China)
 - **Ollama** — Run any model locally or on a remote server, no API key required. Models are fetched dynamically from your Ollama instance.
-- **OpenRouter** — One key, 100+ models from Anthropic, OpenAI, Google, Meta, Mistral, DeepSeek, Qwen, xAI and more. Per-call cost reported directly by OpenRouter (matches their dashboard exactly). Use `openrouter/auto` to let OpenRouter pick the best model. Tune routing with `/openrouter prefer|ignore|fallbacks|privacy`.
-- **Custom (OpenAI-compatible)** — Point Codeep at any self-hosted or proxied OpenAI-compatible endpoint (vLLM, LiteLLM, LM Studio, text-generation-webui). Set the base URL in `/settings` → **Custom Base URL** (config key `customBaseUrl`, e.g. `http://host:8000/v1`), then pick your model with `/model` (fetched from the server's `/models`). No API key required unless your endpoint enforces one. The `openai` provider also honors the `OPENAI_BASE_URL` env var for proxies that serve `gpt-*` model names.
+- **OpenRouter** — One key, 100+ models from Anthropic, OpenAI, Google, Meta, Mistral, DeepSeek, Qwen, xAI and more. Per-call cost reported directly by OpenRouter (matches their dashboard exactly). Use `openrouter/auto` to let OpenRouter pick the best model. Tune routing in `/settings` while an OpenRouter provider is in use: **OpenRouter: Prefer**, **Ignore**, **Fallbacks**, **Data Collection** and **Require Parameters**.
+- **Custom (OpenAI-compatible)** — Point Codeep at any self-hosted or proxied OpenAI-compatible endpoint (vLLM, LiteLLM, LM Studio, text-generation-webui). Change its address with `codeep provider set-url custom <address>` (e.g. `http://host:8000/v1`), or in `providers.json` (`~/.codeep/providers.json`), then pick your model with `/model` (fetched from the server's `/models`). No API key required unless your endpoint enforces one. A Codeep 3 address (`customBaseUrl`, `ollamaUrl`, and the `OPENAI_BASE_URL` env var of the `openai` provider) is written into `providers.json` once, at the first start of Codeep 4; after that the file is the only source of an address.
 - Switch between providers with `/provider`
 - Configure different API keys per provider
 - Both OpenAI-compatible and Anthropic API protocols supported
@@ -249,7 +249,7 @@ Codeep works as a **full AI coding agent** that autonomously:
 ### Context Persistence
 - **Save conversations** - Continue where you left off
 - **Per-project context** - Each project maintains its own history
-- **Automatic summarization** - When prior history overflows the agent's context budget, the dropped (oldest) messages are condensed into a short recap (decisions, constraints, unfinished threads) instead of being silently truncated — so long sessions don't forget how they started. One cheap LLM call, made only on overflow and cached per session; opt out with `autoSummarizeHistory: false` (`/settings`)
+- **Automatic summarization** - When prior history overflows the agent's context budget, the dropped (oldest) messages are condensed into a short recap (decisions, constraints, unfinished threads) instead of being silently truncated — so long sessions don't forget how they started. One cheap LLM call, made only on overflow and cached per session; opt out by setting `autoSummarizeHistory: false` in the config (it is not a `/settings` row)
 
 ### Web & MCP Tools
 - Agent can fetch documentation and web content
@@ -1021,7 +1021,7 @@ Tasks are loaded into the agent context so the AI sees them automatically on the
 | `/model` | Switch AI model |
 | `/model <name>` | Load a saved provider+model profile (e.g. `/model fast`) |
 | `/lang` | Set response language (12 languages supported) |
-| `/settings` | Adjust temperature, max tokens, timeout, rate limits |
+| `/settings` | Adjust temperature, max tokens, thinking effort, timeouts, rate limits, agent and Telegram behaviour; the rows of the provider in use (OpenRouter routing, Ollama) |
 
 ### Session Management
 
@@ -1259,25 +1259,49 @@ With write access enabled:
 
 ### Settings (`/settings`)
 
+The rows, in the order `/settings` shows them. The OpenRouter rows are shown only while a provider of kind `openrouter` is in use, the Ollama rows only while a provider of kind `ollama` is; a value you set there is kept while another provider is in use, and applies again when you go back to one of that kind.
+
 | Setting | Default | Description |
 |---------|---------|-------------|
-| Temperature | 0.7 | Response creativity (0.0 - 2.0) |
-| Max Tokens | 8192 | Maximum response length |
-| API Timeout | 60000ms | Request timeout |
-| API Rate Limit | 30/min | Max API calls per minute |
-| Command Rate Limit | 100/min | Max commands per minute |
-| Agent Mode | ON | `ON` = agent runs automatically (requires write permission via `/grant`), `Manual` = use /agent |
-| Agent API Timeout | 180000ms | Timeout per agent API call (auto-adjusted for complexity) |
-| Agent Max Duration | 20 min | Maximum time for agent to run (5-60 min) |
-| Agent Max Iterations | 50 | Maximum agent iterations (10-500). Modern models finish typical tasks in 3–8 iterations — raise for large autonomous refactors. |
+| Temperature | Default (not sent) | Response creativity (0.0 - 2.0, in steps of 0.1). `Default (not sent)`, the step below 0.0, sends no temperature: the model's own default applies |
+| Max Tokens | 32768 | Maximum response length (256 - 32768) |
+| Thinking Effort | Auto (model default) | `Auto (model default)`, `Low`, `Medium`, `High` or `Max` (also `/thinking`) |
+| API Timeout (ms) | 60000 | Request timeout (5000 - 300000) |
+| API Rate Limit (/min) | 240 | Max API calls per minute |
+| Command Rate Limit (/min) | 120 | Max commands per minute |
+| Auto Save Sessions | On | Save the conversation as you go |
+| Auto Session Titles | On | Name a saved session with a small background API call (uses the active model) |
+| Agent Mode | ON | `ON` = agent runs automatically (requires write permission via `/grant`), `Manual` = use /agent, `OFF` |
 | Agent Confirmation | Dangerous | `Never`, `Dangerous` (default), or `Always` |
-| Agent Auto-Commit | Off | Automatically commit after agent completes |
-| Agent Branch | Off | Create new branch for agent commits |
+| Answer confirmations on Telegram | OFF | Also send a pending confirmation to Telegram, so it can be answered away from the desk (interactive runs only) |
+| Start tasks from Telegram | OFF | A message from the configured chat becomes a prompt |
+| Send terminal answers to Telegram | OFF | Also put the agent's answer in the run-finished message of a run started at the terminal (a run started from the phone always gets its answer) |
+| Telegram run notices after | 1 minute | How long a run started at the terminal must take before it sends its "finished" notice: `Right away`, 15 or 30 seconds, 1 or 5 minutes |
+| Telegram chat ID | (empty) | The single chat allowed to answer (the bot token is kept in the keychain) |
+| Confirm: delete_file | ON | With Agent Confirmation `Dangerous`: ask before the agent deletes a file |
+| Confirm: execute_command | ON | With Agent Confirmation `Dangerous`: ask before the agent runs a command |
+| Confirm: write_file / edit_file | OFF | With Agent Confirmation `Dangerous`: ask before the agent writes or edits a file |
+| OpenRouter: Prefer | OpenRouter decides | Only while an OpenRouter provider is in use: the upstream providers to try first, in order, separated by commas (at most 20 names of at most 64 characters). An empty field + Enter removes them |
+| OpenRouter: Ignore | OpenRouter decides | Only while an OpenRouter provider is in use: upstream providers never to route through, as for Prefer |
+| OpenRouter: Fallbacks | OpenRouter decides | Only while an OpenRouter provider is in use: `Allowed` or `Disabled` (fall back to other upstream providers when the preferred ones fail) |
+| OpenRouter: Data Collection | OpenRouter decides | Only while an OpenRouter provider is in use: `Deny` routes only to upstream providers that do not store your data, `Allow` lets the others be used too |
+| OpenRouter: Require Parameters | OpenRouter decides | Only while an OpenRouter provider is in use: `On` routes only to upstream providers that support every parameter of the request, `Off` does not require it |
+| Ollama Native API (beta) | Off | Only while an Ollama provider is in use: `On` talks to Ollama's native `/api/chat` (sends `num_ctx` and `keep_alive`) instead of the OpenAI-compatible `/v1` |
+| Ollama Keep-Alive | 30m | Only while an Ollama provider is in use, with the native API: how long Ollama keeps the model loaded |
+| Ollama Context (num_ctx, 0=auto) | 0 | Only while an Ollama provider is in use, with the native API: the context window to ask for; 0 asks Ollama for the model's own |
+| Agent API Timeout (ms) | 600000 | Timeout per agent API call (30000 - 3600000; auto-adjusted for complexity) |
+| Agent Max Duration (min) | 480 | Maximum time for an agent run (5 - 1440 min) |
+| Agent Max Iterations | 50 | Maximum agent iterations (10-500). Modern models finish typical tasks in 3–8 iterations — raise for large autonomous refactors. |
 | Agent Auto-Verify | Off | `Off`, `Build only`, `Typecheck only`, `Test only`, or `Build + Typecheck + Test` |
+| Agent Auto-Review | Off | `On`: after a run that changed files, a reviewer sub-agent checks the changes (one more model pass) |
+| Agent Auto-Commit | Off | Automatically commit after agent completes |
+| Auto-Commit on New Branch | Off | Create new branch for agent commits |
 | Agent Max Fix Attempts | 1 | Max attempts to auto-fix errors when Auto-Verify is enabled. More than 1 usually means the agent is stuck — bail and let the user decide. |
+| Agent Interactive Mode | On | A vague task gets clarifying questions before the run |
+| Sync API Keys to Cloud (server-readable) | Off | `On (push/sync to codeep.dev)` also stores your API keys in your Codeep account; `Off (keychain only)` keeps them on this computer |
+| Desktop notifications | Auto | On Linux with `notify-send` installed (the row is not shown elsewhere): a desktop notification when a run ends after 30 seconds, or an approval or a question has waited 10 — see [Desktop notifications](#desktop-notifications). Not set, it is On on [Omarchy](https://omarchy.org) and Off elsewhere; `On` and `Off` are what you chose, and win. |
 | Follow Omarchy theme | On | On [Omarchy](https://omarchy.org) only (the row is not shown elsewhere): paint Codeep's own colours — the brand red, the greys, the code colours — from the current Omarchy theme, and switch with it while Codeep runs. `Off` keeps Codeep's colours. Codeep only reads `~/.local/state/omarchy/current/theme/colors.toml`, and watches it for the next switch. |
 | Show in Omarchy's Agents panel | On | On [Omarchy](https://omarchy.org) only (the row is not shown elsewhere): list Codeep in the bar's Agents panel, from a record of its usage counts — see [Omarchy's Agents panel](#omarchys-agents-panel). `Off` removes the record. |
-| Desktop notifications | Auto | On Linux with `notify-send` installed (the row is not shown elsewhere): a desktop notification when a run ends after 30 seconds, or an approval or a question has waited 10 — see [Desktop notifications](#desktop-notifications). Not set, it is On on [Omarchy](https://omarchy.org) and Off elsewhere; `On` and `Off` are what you chose, and win. |
 | Share live status with Omarchy plugins | On | On [Omarchy](https://omarchy.org) only (the row is not shown elsewhere): keep a small file saying whether Codeep is idle, working or waiting for you, for a bar plugin to read — see [Live status for desktop integrations](#live-status-for-desktop-integrations). `Off` removes the file. |
 
 **Colours.** Codeep's own colours are the three tiles of its logo (red `#F02A30`, amber `#FFB20F`, teal `#00AFB9`)

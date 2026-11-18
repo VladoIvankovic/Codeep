@@ -26,10 +26,12 @@ vi.mock('../desktopAttention', async (importOriginal) => {
 });
 
 import { config } from '../../config/index';
-import { SETTINGS, handleSettingsKey } from './Settings';
+import { settingsFor, handleSettingsKey } from './Settings';
 
+// Step 3.5c3a A6: the rows of a generic provider (the kind of the default provider); this row does not depend on the kind.
+const SETTINGS = settingsFor('generic');
 const row = () => SETTINGS.findIndex(s => s.key === 'desktopNotifications');
-const state = () => ({ selectedIndex: row(), editing: false, editValue: '' });
+const state = () => ({ rows: SETTINGS, selectedIndex: row(), editing: false, editValue: '' });
 
 beforeEach(() => {
   config.delete('desktopNotifications');
@@ -87,5 +89,21 @@ describe('Desktop notifications', () => {
     expect(config.get('desktopNotifications')).toBe(false);
     handleSettingsKey('enter', false, state());
     expect(config.get('desktopNotifications')).toBe(true);
+  });
+});
+
+// Step 3.5c3a review F-1: on a machine that offers the row (here by the mock above, on every platform), it comes after the rows of the kind, for every kind.
+describe('Desktop notifications and the rows of each kind', () => {
+  it('is the last row for a generic, google, openrouter and ollama provider, after the rows of the kind', () => {
+    for (const kind of ['generic', 'google', 'openrouter', 'ollama'] as const) {
+      const keys = settingsFor(kind).map(s => s.key as string);
+      const at = keys.indexOf('desktopNotifications');
+      expect(at, kind).toBe(keys.length - 1 - keys.slice(at + 1).filter(k => k.startsWith('omarchy') || k === 'followOmarchyTheme').length);
+      const kindRows = kind === 'openrouter' ? keys.filter(k => k === 'openrouterPreferences') : kind === 'ollama' ? keys.filter(k => k.startsWith('ollama')) : [];
+      expect(kindRows.length, kind).toBe(kind === 'openrouter' ? 5 : kind === 'ollama' ? 3 : 0);
+      const lastKindRow = Math.max(-1, ...keys.map((k, i) => (k === 'openrouterPreferences' || k.startsWith('ollama') ? i : -1)));
+      expect(lastKindRow, kind).toBeLessThan(at);
+      expect(keys.indexOf('syncKeysToCloud'), kind).toBeLessThan(at);
+    }
   });
 });

@@ -41,7 +41,7 @@ import { getCurrentVersion } from '../utils/update';
 import { REASONING_TIERS, type ReasoningTier } from '../config/reasoningTiers';
 import type { OpenAIWire } from '../config/openaiWire';
 import { agentTurnReasoningNoteFor } from '../config/providerWire';
-import { listProviders, protocolIdOf, providerInfo, replacementFor, resolveFor } from '../config/providerRegistry';
+import { listProviders, protocolIdOf, providerInfo, providerKind, replacementFor, resolveFor } from '../config/providerRegistry';
 import { resetModelListCache } from '../config/modelList';
 import { availableTiers, displayTier, reasoningFields, selectableTiers } from '../providers/index';
 import { setProjectContext } from '../api/index';
@@ -687,7 +687,11 @@ export async function handleCommand(
     }
 
     case 'settings': {
-      ctx.app.showSettings();
+      // The rows depend on the KIND of the provider in use (step 3.5c3a A6): OpenRouter's routing rows for kind openrouter, the Ollama rows for kind ollama. Read
+      // from the stored id without getCurrentProvider, which may write a fallback provider; decided now and kept until the panel closes (Q3). Settings.ts is
+      // imported here, not at the top, so its checks at import (Omarchy, notify-send) stay out of every harness that imports this module (critic N3).
+      const { settingsFor } = await import('./components/Settings');
+      ctx.app.showSettings(settingsFor(providerKind(config.get('provider'))));
       break;
     }
 
@@ -1230,52 +1234,6 @@ Format: use headers per category, only include categories where you found issues
     case 'checkpoints': {
       const { listCheckpoints, formatCheckpointList } = await import('../utils/checkpoints');
       ctx.app.addMessage({ role: 'system', content: formatCheckpointList(listCheckpoints(ctx.projectPath)) });
-      break;
-    }
-
-    case 'openrouter': {
-      const { readOpenRouterPreferences, writeOpenRouterPreferences, formatOpenRouterPreferences } = await import('../utils/openrouterPrefs');
-      const sub = args[0]?.toLowerCase();
-      const current = readOpenRouterPreferences();
-
-      if (!sub || sub === 'show') {
-        ctx.app.addMessage({ role: 'system', content: formatOpenRouterPreferences(current) });
-        break;
-      }
-      if (sub === 'clear') {
-        writeOpenRouterPreferences(null);
-        ctx.app.notify('OpenRouter preferences cleared');
-        break;
-      }
-      if (sub === 'prefer') {
-        const list = args.slice(1).join(' ').split(',').map(s => s.trim()).filter(Boolean);
-        if (list.length === 0) { ctx.app.notify('Usage: /openrouter prefer <p1>[,<p2>...]'); break; }
-        writeOpenRouterPreferences({ ...current, order: list });
-        ctx.app.notify(`OpenRouter preference: ${list.join(' → ')}`);
-        break;
-      }
-      if (sub === 'ignore') {
-        const list = args.slice(1).join(' ').split(',').map(s => s.trim()).filter(Boolean);
-        if (list.length === 0) { ctx.app.notify('Usage: /openrouter ignore <p1>[,<p2>...]'); break; }
-        writeOpenRouterPreferences({ ...current, ignore: list });
-        ctx.app.notify(`OpenRouter ignoring: ${list.join(', ')}`);
-        break;
-      }
-      if (sub === 'fallbacks') {
-        const val = args[1]?.toLowerCase();
-        if (val !== 'on' && val !== 'off') { ctx.app.notify('Usage: /openrouter fallbacks on|off'); break; }
-        writeOpenRouterPreferences({ ...current, allow_fallbacks: val === 'on' });
-        ctx.app.notify(`Fallbacks ${val}`);
-        break;
-      }
-      if (sub === 'privacy') {
-        const val = args[1]?.toLowerCase();
-        if (val !== 'strict' && val !== 'allow') { ctx.app.notify('Usage: /openrouter privacy strict|allow'); break; }
-        writeOpenRouterPreferences({ ...current, data_collection: val === 'strict' ? 'deny' : 'allow' });
-        ctx.app.notify(`Privacy: ${val}`);
-        break;
-      }
-      ctx.app.notify(`Unknown subcommand: ${sub}`);
       break;
     }
 

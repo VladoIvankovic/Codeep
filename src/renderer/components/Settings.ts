@@ -10,33 +10,61 @@ import { applyOmarchyAgentsPanel } from '../omarchyAgents';
 import { applyOmarchyLiveStatus } from '../omarchyStatus';
 import { desktopNotificationsEnabled, desktopNotificationsOffered } from '../desktopAttention';
 import { NOTICE_DELAY_CHOICES_S, noticeDelayLabel, validNoticeDelaySeconds } from '../../utils/telegramNotify';
+import { readOpenRouterPreferences, setOpenRouterPreference, type OpenRouterPreferences } from '../../utils/openrouterPrefs';
+import { safeText } from '../../providers/util';
+import type { ProviderKind } from '../../providers/index';
 
 // Primary color: #f02a30 (Codeep red)
+
+/** A value a row reads or writes; null is "not set" (see `getValue`). */
+export type SettingValue = string | number | boolean | null;
 
 export interface SettingItem {
   /** Must be a known config key — typed as `keyof ConfigSchema` so adding a
    *  setting with an unknown key is a compile error, not a silent runtime
-   *  no-op. */
+   *  no-op. The five OpenRouter rows share one key, `openrouterPreferences`,
+   *  and write their own field of it (`write`). */
   key: keyof ConfigSchema;
   label: string;
-  /** null only for a number setting with `unset` (the value is not set). */
-  getValue: () => string | number | boolean | null;
-  type: 'number' | 'select' | 'text';
+  /**
+   * null is "not set": a number setting with `unset` (the value is not set), a `list` row with no names, and the `null` option of a select (only "OpenRouter
+   * decides", step 3.5c3a). A `list` row gives its names joined with ", ", as they are stored.
+   */
+  getValue: () => SettingValue;
+  /** `list` (step 3.5c3a): names separated by commas, edited as text; an empty field + Enter removes them. */
+  type: 'number' | 'select' | 'text' | 'list';
   min?: number;
   max?: number;
   step?: number;
-  options?: { value: string | number | boolean; label: string }[];
+  /** A `null` value is allowed only for the option "OpenRouter decides" (the field is absent). */
+  options?: { value: string | number | boolean | null; label: string }[];
   /**
    * A number setting that may also be NOT SET (stored as null), step 3.6b O5: the step below `min`. The row shows `label`; Left at `min` goes
    * to it, Right from it goes to `min`, Left on it stays; Enter edits it from an empty field, and an empty field + Enter chooses it again
    * (the notice is "<label of the row>: <notice>").
    */
   unset?: { label: string; notice: string };
+  /**
+   * The row's own writer, used instead of `config.set(key, value)`: the OpenRouter rows set ONE field of `openrouterPreferences` through
+   * utils/openrouterPrefs.ts (null removes the field; a `list` row is handed the names). A row with a writer takes its current value from `getValue`
+   * only, never from the stored key (which is the whole object: critic F13 c).
+   */
+  write?: (value: SettingValue | readonly string[]) => void;
 }
+
+/** What an OpenRouter row shows, and its select option, while the field is not set: OpenRouter routes as it likes (nothing is sent). */
+export const OPENROUTER_DECIDES = 'OpenRouter decides';
+/** At most this many names in a `list` row, each at most this many characters (code points) long (step 3.5c3a A3). */
+export const LIST_MAX_NAMES = 20;
+export const LIST_MAX_NAME_LENGTH = 64;
+/** A `list` row shows its names cut after this many characters. */
+const LIST_SHOWN_MAX = 60;
 
 /** What the row shows for the setting's current value (the value being edited is the caller's). */
 export function settingValueText(setting: SettingItem): string {
   const value = setting.getValue();
+  // the names as stored, terminal-safe (a name written into the configuration by hand may hold an escape) and cut; the only list rows are OpenRouter's
+  if (setting.type === 'list') return value === null ? OPENROUTER_DECIDES : safeText(String(value), LIST_SHOWN_MAX);
   if (value === null && setting.unset) return setting.unset.label;
   if (setting.type === 'select' && setting.options) {
     const option = setting.options.find(o => o.value === value);
@@ -72,7 +100,12 @@ function steppedNumber(setting: SettingItem, current: number | null, key: 'left'
  * instead of seven. (Per-key value safety would need a generic `SettingItem<K>`
  * authored via a `defineSetting<K>` helper — tracked as a follow-up.)
  */
-function writeSetting(setting: SettingItem, value: string | number | boolean | null): void {
+function writeSetting(setting: SettingItem, value: SettingValue | readonly string[]): void {
+  // a row with its own writer (the OpenRouter rows: one field of one key, step 3.5c3a A3) never goes through config.set with its key
+  if (setting.write) {
+    setting.write(value);
+    return;
+  }
   config.set(setting.key, value as ConfigSchema[typeof setting.key]);
   // A value chosen here is a decision about this run too, so it ends what
   // `codeep --yolo` pinned for it (agentConfirmation.ts). Otherwise the row
@@ -100,6 +133,9 @@ function writeSetting(setting: SettingItem, value: string | number | boolean | n
  * The same goes for a stored value the row does not offer.
  */
 function currentOf(setting: SettingItem): unknown {
+  // A row with its own writer reads its own field: its key holds the whole OpenRouter object, which a hand edit can turn into an option's value
+  // (`"openrouterPreferences": true` would cycle Fallbacks on from Allowed while the row shows OpenRouter decides; critic F13 c).
+  if (setting.write) return setting.getValue();
   const stored = config.get(setting.key);
   // A stored value the row does not offer — a hand-edited 45, a string — is
   // what the row shows as something else (`getValue`), so cycling goes on from
@@ -160,7 +196,85 @@ const NOTIFICATION_SETTINGS: SettingItem[] = desktopNotificationsOffered() ? [{
   ],
 }] : [];
 
-export const SETTINGS: SettingItem[] = [
+/**
+ * A character a name in an OpenRouter list may not hold, and that the editor leaves out of the names it opens with: what safeText marks (control, line
+ * separator, direction and invisible characters) and what draws nothing (default-ignorable code points, the Hangul fillers, the Braille blank), as for a
+ * model id (config/modelList.ts isUsableModelId).
+ */
+function hiddenChar(ch: string): boolean {
+  const c = ch.codePointAt(0) as number;
+  return safeText(ch, 1) !== ch || /\p{Default_Ignorable_Code_Point}/u.test(ch) || c === 0x115f || c === 0x1160 || c === 0x2800 || c === 0x3164 || c === 0xffa0;
+}
+
+/** The names a list field holds: split at the commas, trimmed, empty ones dropped, and a repeat dropped (the first stays; case counts: `A, a` is two names). */
+function listNames(text: string): string[] {
+  const names: string[] = [];
+  for (const part of text.split(',')) {
+    const name = part.trim();
+    if (name !== '' && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
+/** Why `names` cannot be written to the row, or null: more than LIST_MAX_NAMES names, a name over LIST_MAX_NAME_LENGTH characters, or a hidden character. */
+function listRefusal(label: string, names: readonly string[]): string | null {
+  // Each sentence fits the status bar of an 80-column terminal whole, behind the --yolo badge too (72 characters with an 18-character label; review C-1).
+  if (names.length > LIST_MAX_NAMES) return `${label}: at most ${LIST_MAX_NAMES} names, not ${names.length}. Nothing was saved.`;
+  if (names.some((name) => Array.from(name).length > LIST_MAX_NAME_LENGTH)) return `${label}: a name is at most ${LIST_MAX_NAME_LENGTH} characters. Nothing was saved.`;
+  if (names.some((name) => Array.from(name).some(hiddenChar))) return `${label}: a name holds a hidden character. Nothing was saved.`;
+  return null;
+}
+
+/** The text the editor of a list row opens with: the stored names without hidden characters (they are not drawn raw), joined with ", ", not cut. */
+function listEditText(setting: SettingItem): string {
+  const value = setting.getValue();
+  return value === null ? '' : Array.from(String(value)).filter((ch) => !hiddenChar(ch)).join('');
+}
+
+/** A row of OpenRouter's routing names (`order` or `ignore`): one field of `openrouterPreferences`, edited as a comma list. */
+function routingNames(field: 'order' | 'ignore', label: string): SettingItem {
+  return {
+    key: 'openrouterPreferences',
+    label,
+    getValue: () => {
+      const names = readOpenRouterPreferences()?.[field];
+      return names ? names.join(', ') : null;
+    },
+    type: 'list',
+    write: (value) => setOpenRouterPreference(field, Array.isArray(value) ? [...value] : undefined),
+  };
+}
+
+/** A choice of OpenRouter's routing (`allow_fallbacks`, `data_collection`, `require_parameters`): its first option, null, leaves the field out. */
+function routingChoice<K extends 'allow_fallbacks' | 'data_collection' | 'require_parameters'>(
+  field: K,
+  label: string,
+  choices: { value: NonNullable<OpenRouterPreferences[K]>; label: string }[],
+): SettingItem {
+  return {
+    key: 'openrouterPreferences',
+    label,
+    getValue: () => readOpenRouterPreferences()?.[field] ?? null,
+    type: 'select',
+    options: [{ value: null, label: OPENROUTER_DECIDES }, ...choices],
+    write: (value) => setOpenRouterPreference(field, value === null ? undefined : (value as OpenRouterPreferences[K])),
+  };
+}
+
+/**
+ * OpenRouter's routing preferences (step 3.5c3a A3; /openrouter of 3.x), offered while the provider in use is of kind openrouter. One value for every
+ * provider of that kind; a field that is not set is not sent. Kept while another kind is in use, and sent again when an OpenRouter provider is (A5).
+ */
+const OPENROUTER_SETTINGS: SettingItem[] = [
+  routingNames('order', 'OpenRouter: Prefer'),
+  routingNames('ignore', 'OpenRouter: Ignore'),
+  routingChoice('allow_fallbacks', 'OpenRouter: Fallbacks', [{ value: true, label: 'Allowed' }, { value: false, label: 'Disabled' }]),
+  routingChoice('data_collection', 'OpenRouter: Data Collection', [{ value: 'allow', label: 'Allow' }, { value: 'deny', label: 'Deny' }]),
+  routingChoice('require_parameters', 'OpenRouter: Require Parameters', [{ value: true, label: 'On' }, { value: false, label: 'Off' }]),
+];
+
+/** The rows before the rows of the provider's kind, in the order of 3.x. */
+const LEADING_SETTINGS: SettingItem[] = [
   {
     key: 'temperature',
     label: 'Temperature',
@@ -346,8 +460,15 @@ export const SETTINGS: SettingItem[] = [
       { value: true, label: 'ON' },
     ],
   },
-  // `ollamaUrl` and `customBaseUrl` are not offered since step 3.6a: the migration wrote their value into providers.json once and nothing reads them any more (Codeep 4.1 deletes
-  // them from the configuration; the Mac keeps its own). An address is changed with `codeep provider set-url <id> <address>`.
+];
+
+/**
+ * The Ollama rows, offered while the provider in use is of kind ollama (step 3.5c3a A4): only an Ollama provider reads them (api/index.ts and
+ * utils/agentChat.ts gate them by kind). Kept while another kind is in use (A5).
+ */
+// `ollamaUrl` and `customBaseUrl` are not offered since step 3.6a: the migration wrote their value into providers.json once and nothing reads them any more (Codeep 4.1 deletes
+// them from the configuration; the Mac keeps its own). An address is changed with `codeep provider set-url <id> <address>`.
+const OLLAMA_SETTINGS: SettingItem[] = [
   {
     key: 'ollamaNativeApi',
     label: 'Ollama Native API (beta)',
@@ -370,6 +491,10 @@ export const SETTINGS: SettingItem[] = [
     getValue: () => String(config.get('ollamaNumCtx') ?? 0),
     type: 'text',
   },
+];
+
+/** The rows after the rows of the provider's kind, in the order of 3.x. */
+const TRAILING_SETTINGS: SettingItem[] = [
   {
     key: 'agentApiTimeout',
     label: 'Agent API Timeout (ms)',
@@ -471,11 +596,31 @@ export const SETTINGS: SettingItem[] = [
       { value: true, label: 'On (push/sync to codeep.dev)' },
     ],
   },
-  ...NOTIFICATION_SETTINGS,
-  ...OMARCHY_SETTINGS,
+];
+
+/** The rows only a provider of this kind reads (step 3.5c3a A4, A6): compared by KIND, never by a provider's id. */
+function kindSettings(kind: ProviderKind): readonly SettingItem[] {
+  if (kind === 'openrouter') return OPENROUTER_SETTINGS;
+  if (kind === 'ollama') return OLLAMA_SETTINGS;
+  return [];
+}
+
+/**
+ * The rows of /settings while a provider of `kind` is in use (step 3.5c3a A6): the common rows in the order of 3.x, the rows of the kind where the
+ * Ollama rows were, then the desktop and Omarchy rows (decided when this module loads). commands.ts decides the kind when /settings opens.
+ */
+export function settingsFor(kind: ProviderKind): readonly SettingItem[] {
+  return [...LEADING_SETTINGS, ...kindSettings(kind), ...TRAILING_SETTINGS, ...NOTIFICATION_SETTINGS, ...OMARCHY_SETTINGS];
+}
+
+/** Every row of every kind, each once. For tests (the checks that must hold for every row); the panel shows `settingsFor(kind)`. */
+export const ALL_SETTING_ROWS: readonly SettingItem[] = [
+  ...LEADING_SETTINGS, ...OPENROUTER_SETTINGS, ...OLLAMA_SETTINGS, ...TRAILING_SETTINGS, ...NOTIFICATION_SETTINGS, ...OMARCHY_SETTINGS,
 ];
 
 export interface SettingsState {
+  /** The rows the panel shows, decided when it opened (settingsFor); the selected index is kept inside them at every key. */
+  rows: readonly SettingItem[];
   selectedIndex: number;
   editing: boolean;
   editValue: string;
@@ -485,18 +630,24 @@ export interface SettingsState {
  * What typing `text` into the field would put there: a number takes digits
  * and points, a text field any character but control ones. A field is one
  * line, so the line breaks of a multi-line paste go too (a paste is never
- * sent by a newline in it).
+ * sent by a newline in it). In a list row a line break or a tab between
+ * names separates them, as a comma does: names pasted one per line stay
+ * apart (step 3.5c3a review C-2).
  */
 function typedText(setting: SettingItem, text: string): string {
+  const separated = setting.type === 'list' ? text.replace(/[\t\r\n]+/g, ', ') : text;
   const keep = setting.type === 'number'
     ? (ch: string) => /^[0-9.]$/.test(ch)
     : (ch: string) => !/[\x00-\x1f\x7f]/.test(ch);
-  return Array.from(text).filter(keep).join('');
+  return Array.from(separated).filter(keep).join('');
 }
 
 /**
  * Handle settings key
- * Returns: { handled: boolean, close: boolean, notify?: string }
+ * Returns: { handled: boolean, close: boolean, notify?: string, warn?: string }
+ *
+ * `state.rows` are the rows the panel shows; the selected index is kept inside them at EVERY key (a list shorter than the index, or an empty one, never
+ * throws). `warn` is a refusal (a list row's names that cannot be written): the App shows it as a warning, and the editor stays open with what was typed.
  */
 export function handleSettingsKey(
   key: string,
@@ -504,8 +655,16 @@ export function handleSettingsKey(
   state: SettingsState,
   /** KeyEvent.isPaste: `key` is text that came in one read, not a key name. */
   isPaste = false,
-): { handled: boolean; close: boolean; notify?: string; newState: SettingsState } {
-  const newState = { ...state };
+): { handled: boolean; close: boolean; notify?: string; warn?: string; newState: SettingsState } {
+  const rows = state.rows;
+  // No rows (the App's state before /settings ever opened): nothing to edit or move to; Esc still closes.
+  if (rows.length === 0) {
+    const newState = { ...state, selectedIndex: 0, editing: false, editValue: '' };
+    return { handled: true, close: !isPaste && key === 'escape', newState };
+  }
+  const selectedIndex = Math.max(0, Math.min(rows.length - 1, state.selectedIndex));
+  const newState = { ...state, selectedIndex };
+  const setting = rows[selectedIndex];
 
   // A paste, or keys typed faster than the terminal is read, arrives as one
   // text event. It is text even when it spells a key name ("enter",
@@ -516,11 +675,11 @@ export function handleSettingsKey(
   // value. That Enter is its own event and still saves, like typing.
   if (isPaste) {
     if (state.editing) {
-      newState.editValue = state.editValue + typedText(SETTINGS[state.selectedIndex], key);
+      newState.editValue = state.editValue + typedText(setting, key);
     }
     return { handled: true, close: false, newState };
   }
-  
+
   // Escape
   if (key === 'escape') {
     if (state.editing) {
@@ -530,11 +689,10 @@ export function handleSettingsKey(
     }
     return { handled: true, close: true, newState };
   }
-  
+
   if (state.editing) {
     // Editing mode
     if (key === 'enter') {
-      const setting = SETTINGS[state.selectedIndex];
       if (setting.type === 'number' && setting.unset && state.editValue.trim() === '') {
         writeSetting(setting, null);
         newState.editing = false;
@@ -554,6 +712,23 @@ export function handleSettingsKey(
           return { handled: true, close: false, notify: `${setting.label}: ${clamped}`, newState };
         }
       }
+      if (setting.type === 'list') {
+        const names = listNames(state.editValue);
+        // An empty field (or only commas and spaces) removes the field: OpenRouter decides again.
+        if (names.length === 0) {
+          writeSetting(setting, null);
+          newState.editing = false;
+          newState.editValue = '';
+          return { handled: true, close: false, notify: `${setting.label}: ${OPENROUTER_DECIDES}`, newState };
+        }
+        // Refused: nothing is written, and the editor stays open with what was typed.
+        const refusal = listRefusal(setting.label, names);
+        if (refusal !== null) return { handled: true, close: false, warn: refusal, newState };
+        writeSetting(setting, names);
+        newState.editing = false;
+        newState.editValue = '';
+        return { handled: true, close: false, notify: `${setting.label}: ${safeText(names.join(', '), LIST_SHOWN_MAX)}`, newState };
+      }
       if (setting.type === 'text' && state.editValue.trim()) {
         writeSetting(setting, state.editValue.trim());
         newState.editing = false;
@@ -570,8 +745,7 @@ export function handleSettingsKey(
       return { handled: true, close: false, newState };
     }
 
-    const setting = SETTINGS[state.selectedIndex];
-    if (setting.type === 'text' && key.length === 1) {
+    if ((setting.type === 'text' || setting.type === 'list') && key.length === 1) {
       newState.editValue = state.editValue + key;
       return { handled: true, close: false, newState };
     }
@@ -583,33 +757,31 @@ export function handleSettingsKey(
 
     return { handled: true, close: false, newState };
   }
-  
+
   // Navigation mode
   if (key === 'up') {
-    newState.selectedIndex = Math.max(0, state.selectedIndex - 1);
+    newState.selectedIndex = Math.max(0, selectedIndex - 1);
     return { handled: true, close: false, newState };
   }
-  
+
   if (key === 'down') {
-    newState.selectedIndex = Math.min(SETTINGS.length - 1, state.selectedIndex + 1);
+    newState.selectedIndex = Math.min(rows.length - 1, selectedIndex + 1);
     return { handled: true, close: false, newState };
   }
-  
+
   if (key === 'left' || key === 'right') {
-    const setting = SETTINGS[state.selectedIndex];
-    
     if (setting.type === 'number') {
       const value = setting.getValue();
       const newValue = steppedNumber(setting, value === null && setting.unset ? null : Number(value), key);
       writeSetting(setting, newValue);
-      
+
       if (setting.key === 'rateLimitApi' || setting.key === 'rateLimitCommands') {
         updateRateLimits();
       }
-      
+
       return { handled: true, close: false, newState };
     }
-    
+
     if (setting.type === 'select' && setting.options) {
       const current = currentOf(setting);
       const currentIdx = setting.options.findIndex(o => o.value === current);
@@ -619,13 +791,11 @@ export function handleSettingsKey(
       writeSetting(setting, setting.options[newIdx].value);
       return { handled: true, close: false, newState };
     }
-    
+
     return { handled: true, close: false, newState };
   }
-  
+
   if (key === 'enter') {
-    const setting = SETTINGS[state.selectedIndex];
-    
     if (setting.type === 'number' || setting.type === 'text') {
       const value = setting.getValue();
       newState.editing = true;
@@ -634,21 +804,27 @@ export function handleSettingsKey(
       return { handled: true, close: false, newState };
     }
 
+    if (setting.type === 'list') {
+      newState.editing = true;
+      newState.editValue = listEditText(setting);
+      return { handled: true, close: false, newState };
+    }
+
     if (setting.type === 'select' && setting.options) {
       const current = currentOf(setting);
       const currentIdx = setting.options.findIndex(o => o.value === current);
       const newIdx = (currentIdx + 1) % setting.options.length;
       writeSetting(setting, setting.options[newIdx].value);
-      return { 
-        handled: true, 
-        close: false, 
+      return {
+        handled: true,
+        close: false,
         notify: `${setting.label}: ${setting.options[newIdx].label}`,
-        newState 
+        newState
       };
     }
-    
+
     return { handled: true, close: false, newState };
   }
-  
+
   return { handled: false, close: false, newState };
 }

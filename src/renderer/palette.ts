@@ -73,7 +73,7 @@ export const DEFAULT_PALETTE = Object.freeze({
   success: [0, 175, 185],
   /** What follows the access level (`Agent enabled`). A step dimmer teal. */
   successDetail: [0, 140, 148],
-  /** Welcome-banner warnings (⚠ lines). Amber. */
+  /** Welcome-banner warnings (⚠ lines), and a refusal of /settings on the status bar (App.notifyWarn's role 'warning'). Amber. */
   warning: [255, 178, 15],
   /** `inline code` in markdown. Amber. */
   inlineCode: [255, 178, 15],
