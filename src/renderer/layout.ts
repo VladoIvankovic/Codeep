@@ -12,6 +12,27 @@
  * cannot mutate the App's real state through the snapshot.
  */
 
+/**
+ * The /login provider step (step 3.5c3b L2): the separator, the title, the lines under it (`loginNoteRows`), a blank row, the window of the list, a blank row and
+ * the hint. The panel is at most LOGIN_PANEL_ROWS rows; the window gets what the lines under the title leave, at least LOGIN_MIN_WINDOW rows, never more than the list.
+ */
+export const LOGIN_FIXED_ROWS = 5;
+export const LOGIN_PANEL_ROWS = 16;
+export const LOGIN_MIN_WINDOW = 3;
+export function loginWindowRows(count: number, noteRows: number): number {
+  return Math.min(Math.max(count, 0), Math.max(LOGIN_MIN_WINDOW, LOGIN_PANEL_ROWS - LOGIN_FIXED_ROWS - noteRows));
+}
+
+/**
+ * The /logout picker (step 3.5c3b L5): the separator, the title, a blank row, the window of providers, "Logout from all providers", "Cancel", a blank row and the hint,
+ * all inside the panel (it was `min(n + 6, 12)`: the hint never fitted, and from 8 providers "Cancel" fell off too). The window scrolls.
+ */
+export const LOGOUT_FIXED_ROWS = 7;
+export const LOGOUT_WINDOW = 7;
+export function logoutWindowRows(count: number): number {
+  return Math.min(Math.max(count, 0), LOGOUT_WINDOW);
+}
+
 /** Read-only snapshot of the fields `bottomPanelHeight` consults. */
 export interface LayoutSnapshot {
   readonly height: number;
@@ -31,6 +52,8 @@ export interface LayoutSnapshot {
   readonly loginOpen: boolean;
   readonly loginStep: 'provider' | 'apikey';
   readonly loginProviderCount: number;
+  /** The rows of the lines under the /login title (the address of the key, the http:// warning) at this width; 0 for the Telegram token (step 3.5c3b L2). */
+  readonly loginNoteRows: number;
   readonly menuOpen: boolean;
   readonly menuItemCount: number;
   readonly settingsOpen: boolean;
@@ -76,12 +99,12 @@ export function bottomPanelHeight(s: LayoutSnapshot): number {
     return 10; // Export dialog
   }
   if (s.logoutOpen) {
-    return Math.min(s.logoutProviderCount + 6, 12); // Logout picker
+    return logoutWindowRows(s.logoutProviderCount) + LOGOUT_FIXED_ROWS; // Logout picker
   }
   if (s.loginOpen) {
     return s.loginStep === 'provider'
-      ? Math.min(s.loginProviderCount + 5, 14)
-      : 8; // Login dialog
+      ? loginWindowRows(s.loginProviderCount, s.loginNoteRows) + LOGIN_FIXED_ROWS + s.loginNoteRows
+      : 8 + s.loginNoteRows; // Login dialog: the key step, with the lines under its heading
   }
   if (s.menuOpen) {
     return Math.min(s.menuItemCount + 4, 14);

@@ -78,7 +78,7 @@ describe.skipIf(SHELLS.length === 0)('the command a sentence tells the user to p
   it('the hostile host is accepted unchanged by originOf (the premise), and a benign origin pasted into the shells runs nothing (the control)', () => {
     expect(originOf(HOSTILE)).toBe(HOSTILE_ORIGIN);
     expect(isPlainOrigin(HOSTILE_ORIGIN)).toBe(false);
-    const benign = missingKeySentence({ providerId: 'openai', origin: 'https://proxy.example.test', unapprovedVariable: 'OPENAI_API_KEY', otherOrigin: null });
+    const benign = missingKeySentence({ providerId: 'openai', providerName: 'OpenAI', origin: 'https://proxy.example.test', unapprovedVariable: 'OPENAI_API_KEY', otherOrigin: null });
     for (const shell of SHELLS) {
       const r = paste(shell, commandIn(benign));
       expect(r.ran, shell).toBe(false);

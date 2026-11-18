@@ -34,6 +34,9 @@
  *   35c1-model-menu-fetched     (3.5c1 O7 (a)-(j), texts) /model over the four providers with `models.endpoint`: one set of texts with the provider's name; a failure shows the listed models
  *                                                       (ModelScope, OpenRouter) or one sentence with the URL, the reason and the two ways out (custom, Ollama); the URLs do not move
  *   35c1-model-menu-unavailable (3.5c1 O7, review F09)  /model for a stored provider the source does not have: a sentence instead of an empty picker
+ * Step 3.5c3b (L1; the fields of one item, as 20q11-key-link and login-flag-absent, with a field pattern of its own so the three never accept the same difference). Entry:
+ *   35c3-login-key-origin       (3.5c3b L1, L2)         a /login item gains `keyOrigin` (the written-out origin of each of the 24 built-ins in the two login cells) and, for the
+ *                                                       custom endpoint alone, `keyOptional: true`; nothing else of the case moves
  */
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -166,6 +169,64 @@ function acceptsPullBoundRecords(d: CellDifference): boolean {
   return sorted(expected) === sorted(after);
 }
 
+// ---- step 3.5c3b: the two fields a login item gains (L1). A field regex and an item reader of their own: the two entries above keep theirs.
+
+const LOGIN_KEY_FIELD = /^calls\[(\d+)\]\[1\]\[(\d+)\]\.(keyOrigin|keyOptional)$/;
+
+/** The id of the login item a `keyOrigin` / `keyOptional` difference is about, from the live cells (the first call only: /login records one showLogin). */
+function loginKeyItemId(d: CellDifference): string | null {
+  const at = LOGIN_KEY_FIELD.exec(d.field);
+  if (!at || at[1] !== '0' || d.spec.kind !== 'login') return null;
+  const call: unknown = (Array.isArray(d.newCells.calls) ? d.newCells.calls : [])[0];
+  if (!Array.isArray(call) || call[0] !== 'showLogin') return null;
+  const items: unknown = call[1];
+  const item = Array.isArray(items) ? asRecord(items[Number(at[2])]) : {};
+  return typeof item.id === 'string' ? item.id : null;
+}
+
+/**
+ * The origin a key for each of the 24 built-in providers is bound to in the two login cells (identity.ts: active z.ai or ollama, protocol `openai`, the 3.x settings
+ * customBaseUrl http://custom.example.test/v1 and ollamaUrl http://ollama.example.test:11434 migrated into the file), written out: the table of the 3.5c3 facts (B2 H6),
+ * measured equal in step35c3b/evidence/corpora/origin-table-measured.txt. Never read from a template or from the code under test.
+ */
+export const LOGIN_KEY_ORIGINS: Readonly<Record<string, string>> = {
+  'anthropic': 'https://api.anthropic.com',
+  'custom': 'http://custom.example.test',
+  'deepseek': 'https://api.deepseek.com',
+  'google': 'https://generativelanguage.googleapis.com',
+  'grok': 'https://api.x.ai',
+  'kimi': 'https://api.kimi.com',
+  'kimi-api': 'https://api.moonshot.ai',
+  'kimi-cn': 'https://api.moonshot.cn',
+  'minimax': 'https://api.minimax.io',
+  'minimax-api': 'https://api.minimax.io',
+  'minimax-cn': 'https://api.minimaxi.com',
+  'modelscope': 'https://api-inference.modelscope.cn',
+  'ollama': 'http://ollama.example.test:11434',
+  'openai': 'https://api.openai.com',
+  'openrouter': 'https://openrouter.ai',
+  'qwen': 'https://coding-intl.dashscope.aliyuncs.com',
+  'qwen-api': 'https://dashscope-intl.aliyuncs.com',
+  'qwen-cn': 'https://coding.dashscope.aliyuncs.com',
+  'qwen-cn-api': 'https://dashscope.aliyuncs.com',
+  'qwen-token-plan': 'https://token-plan.ap-southeast-1.maas.aliyuncs.com',
+  'z.ai': 'https://api.z.ai',
+  'z.ai-api': 'https://api.z.ai',
+  'z.ai-cn': 'https://open.bigmodel.cn',
+  'z.ai-cn-api': 'https://open.bigmodel.cn',
+};
+/** The built-in providers whose key is optional (auth `bearer-optional`): the custom endpoint alone, written out. */
+const KEY_OPTIONAL_IDS: readonly string[] = ['custom'];
+
+/** 35c3-login-key-origin: a field the item did not have appears, with exactly the written-out value for that item. */
+export function acceptsLoginKeyOrigin(d: CellDifference): boolean {
+  const at = LOGIN_KEY_FIELD.exec(d.field);
+  const id = loginKeyItemId(d);
+  if (at === null || id === null || d.old !== '<absent>' || !Object.prototype.hasOwnProperty.call(LOGIN_KEY_ORIGINS, id)) return false;
+  if (at[3] === 'keyOrigin') return d.new === LOGIN_KEY_ORIGINS[id];
+  return KEY_OPTIONAL_IDS.includes(id) && d.new === true;
+}
+
 function acceptsLoginFlag(d: CellDifference): boolean {
   const at = LOGIN_ITEM_FIELD.exec(d.field);
   // absent before, false now; a key flag that was true, or becomes true, is a real change
@@ -252,6 +313,16 @@ export const ALLOWANCES: readonly Allowance[] = [
     accepts: (d) => acceptsLoginFlag(d),
     mustHitProviders: [],
     mustHitKinds: ['login'],
+  },
+  {
+    id: '35c3-login-key-origin',
+    schema: '3.5c3b L1, L2 (the A-1 criterion of 3.5b1)',
+    reason: 'A /login item says where a key for its provider is bound (`keyOrigin`, the address the panel shows in both steps and the key is stored for), and the item of a provider whose key is optional says so (`keyOptional: true`, the custom endpoint). Every other field of every item, and every other cell, stays',
+    accepts: (d) => acceptsLoginKeyOrigin(d),
+    mustHitProviders: ['z.ai', 'ollama'],
+    mustHitKinds: ['login'],
+    label: loginKeyItemId,
+    expectLabels: Object.keys(LOGIN_KEY_ORIGINS),
   },
   {
     id: '35c1-provider-protocols',

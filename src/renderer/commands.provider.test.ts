@@ -302,7 +302,8 @@ describe('/provider use <id> [protocol] (O2)', () => {
     expect(await use('duo-x', 'anthropic')).toEqual(['Provider: Name of duo-x (anthropic)', `No key for Name of duo-x at ${CLAUDE}: run /login to store one.`]);
     await setApiKey('sk-claude-0123456789', 'duo-x', CLAUDE);
     // a key stored for the OTHER origin: the request path's own sentence, which says so (keyMissingMessage), still with the origin and /login
-    expect(await use('duo-x', 'openai-chat')).toEqual(['Provider: Name of duo-x (openai-chat)', `A key is stored for duo-x at ${CLAUDE}, not for https://chat.example.test. Run /login to store one for this address.`]);
+    // (re-pinned in step 3.5c3b, L6: the sentence names the provider, not its id)
+    expect(await use('duo-x', 'openai-chat')).toEqual(['Provider: Name of duo-x (openai-chat)', `A key is stored for Name of duo-x at ${CLAUDE}, not for https://chat.example.test. Run /login to store one for this address.`]);
     expect(await use('duo-x', 'anthropic')).toEqual(['Provider: Name of duo-x (anthropic)']);
   });
 

@@ -116,7 +116,8 @@ describe('config API key storage — secure, no plaintext, bound to (provider, o
       expect(keyMissingMessage('openai', PROXY)).toBe(`OPENAI_API_KEY is set but is not approved for ${PROXY}. Approve it with \`codeep keys approve openai ${PROXY} OPENAI_API_KEY\`, or run /login to store a key for this address.`);
       // 2. approved for the proxy: the variable is no longer the reason; the key stored for another origin is
       approveEnvKey({ id: 'openai', origin: PROXY, variable: 'OPENAI_API_KEY' });
-      expect(keyMissingMessage('openai', PROXY)).toBe(`A key is stored for openai at https://api.openai.com, not for ${PROXY}. Run /login to store one for this address.`);
+      // (re-pinned in step 3.5c3b, L6: the sentence names the provider, not its id)
+      expect(keyMissingMessage('openai', PROXY)).toBe(`A key is stored for OpenAI at https://api.openai.com, not for ${PROXY}. Run /login to store one for this address.`);
       // the slot of the address itself is never "another" origin
       expect(keyMissingMessage('openai', 'https://api.openai.com')).toBe('API key not configured');
       // 3. nothing at all

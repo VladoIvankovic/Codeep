@@ -265,6 +265,83 @@ describe('login-flag-absent', () => {
   });
 });
 
+// Step 3.5c3b: the two new fields of a login item. Each control below fails under a mutant that widens the entry (another origin, another field, another kind
+// of case, keyOptional on an item that is not custom or with the value false, an old value that was there, another call, an item the table does not hold).
+describe('35c3-login-key-origin', () => {
+  const a = allowance('35c3-login-key-origin');
+  const KEYED = [
+    { id: 'z.ai', name: 'Z.AI', description: 'd', noApiKey: false, keyOrigin: 'https://api.z.ai' },
+    { id: 'custom', name: 'Custom', description: 'd', noApiKey: true, keyOptional: true, keyOrigin: 'http://custom.example.test' },
+    { id: 'anthropic', name: 'Anthropic', description: 'd', noApiKey: false, keyOrigin: 'https://api.anthropic.com' },
+    { id: 'not-built-in', name: 'N', description: 'd', noApiKey: false, keyOrigin: 'https://n.example.test' },
+    { id: 'ollama', name: 'Ollama', description: 'd', noApiKey: true, keyOrigin: 'http://ollama.example.test:11434' },
+  ];
+  const field = (i: number, name: string, oldValue: unknown, newValue: unknown, s: ISpec = loginSpec, cells: Cells = loginCells(KEYED), call = 0) =>
+    diff(s, `calls[${call}][1][${i}].${name}`, oldValue, newValue, {}, cells);
+
+  it('accepts the real thing: keyOrigin appearing with the item\'s written-out origin, keyOptional true appearing on custom; the label is the item\'s id', () => {
+    for (const [i, origin] of [[0, 'https://api.z.ai'], [1, 'http://custom.example.test'], [2, 'https://api.anthropic.com'], [4, 'http://ollama.example.test:11434']] as const) {
+      const d = field(i, 'keyOrigin', '<absent>', origin);
+      expect(a.accepts(d, live()), origin).toBe(true);
+      expect(classify(d, live()), origin).toBe('35c3-login-key-origin');
+      expect(a.label!(d)).toBe(KEYED[i].id);
+    }
+    expect(classify(field(1, 'keyOptional', '<absent>', true), live())).toBe('35c3-login-key-origin');
+    expect(classify(field(1, 'keyOrigin', '<absent>', 'http://custom.example.test', spec('login', 'ollama', '', '', 'catalogue')), live())).toBe('35c3-login-key-origin');
+  });
+
+  it('does not accept another origin: a foreign host, another item\'s origin, the origin with a path, a null origin', () => {
+    expect(a.accepts(field(0, 'keyOrigin', '<absent>', 'https://evil.example'), live())).toBe(false);
+    expect(a.accepts(field(0, 'keyOrigin', '<absent>', 'https://api.anthropic.com'), live())).toBe(false);
+    expect(a.accepts(field(0, 'keyOrigin', '<absent>', 'https://api.z.ai/v1'), live())).toBe(false);
+    expect(a.accepts(field(0, 'keyOrigin', '<absent>', null), live())).toBe(false);
+    expect(a.accepts(field(1, 'keyOrigin', '<absent>', 'http://localhost:8000'), live())).toBe(false); // the template's own address, not the migrated one
+  });
+
+  it('does not accept a field that was there before (the old value a string, undefined or false), nor one that disappears', () => {
+    expect(a.accepts(field(0, 'keyOrigin', 'https://api.z.ai.evil', 'https://api.z.ai'), live())).toBe(false);
+    expect(a.accepts(field(0, 'keyOrigin', '<undefined>', 'https://api.z.ai'), live())).toBe(false);
+    expect(a.accepts(field(1, 'keyOptional', false, true), live())).toBe(false);
+    expect(a.accepts(field(0, 'keyOrigin', 'https://api.z.ai', '<absent>'), live())).toBe(false);
+  });
+
+  it('does not accept keyOptional on an item that is not custom, or with any value but true', () => {
+    expect(a.accepts(field(0, 'keyOptional', '<absent>', true), live())).toBe(false);
+    expect(a.accepts(field(4, 'keyOptional', '<absent>', true), live())).toBe(false); // Ollama takes no key: none, not optional
+    expect(a.accepts(field(1, 'keyOptional', '<absent>', false), live())).toBe(false);
+    expect(a.accepts(field(1, 'keyOptional', '<absent>', 'true'), live())).toBe(false);
+    expect(a.accepts(field(1, 'keyOptional', '<absent>', '<undefined>'), live())).toBe(false);
+  });
+
+  it('does not accept another field, another kind of case, another call, or an item the table does not hold', () => {
+    for (const other of ['refusal', 'noApiKey', 'subscribeUrl', 'name', 'description', 'keyOrigins', 'keyorigin']) {
+      expect(a.accepts(field(0, other, '<absent>', 'https://api.z.ai'), live()), other).toBe(false);
+    }
+    expect(a.accepts(field(1, 'refusal', '<absent>', true), live())).toBe(false);
+    expect(a.accepts(field(0, 'keyOrigin', '<absent>', 'https://api.z.ai', spec('provider', 'z.ai', '', '', 'catalogue')), live())).toBe(false);
+    expect(a.accepts(field(0, 'keyOrigin', '<absent>', 'https://api.z.ai', spec('logout', 'z.ai', 'all', '', 'catalogue')), live())).toBe(false);
+    const twoCalls: Cells = { calls: [['showLogin', KEYED], ['showLogin', KEYED]], ended: 'ok', urls: [], writes: [] };
+    expect(a.accepts(field(0, 'keyOrigin', '<absent>', 'https://api.z.ai', loginSpec, twoCalls, 1), live())).toBe(false);
+    expect(a.accepts(field(3, 'keyOrigin', '<absent>', 'https://n.example.test'), live())).toBe(false);
+    expect(a.accepts(field(9, 'keyOrigin', '<absent>', 'https://api.z.ai'), live())).toBe(false);
+    const notLogin: Cells = { calls: [['showSelect', KEYED]], ended: 'ok', urls: [], writes: [] };
+    expect(a.accepts(field(0, 'keyOrigin', '<absent>', 'https://api.z.ai', loginSpec, notLogin), live())).toBe(false);
+  });
+
+  it('is about exactly the 24 built-in providers (expectLabels), and it never accepts a difference the two older login entries accept, nor they one of its', () => {
+    expect([...a.expectLabels!].sort()).toEqual(['anthropic', 'custom', 'deepseek', 'google', 'grok', 'kimi', 'kimi-api', 'kimi-cn', 'minimax', 'minimax-api', 'minimax-cn', 'modelscope',
+      'ollama', 'openai', 'openrouter', 'qwen', 'qwen-api', 'qwen-cn', 'qwen-cn-api', 'qwen-token-plan', 'z.ai', 'z.ai-api', 'z.ai-cn', 'z.ai-cn-api']);
+    expect(a.mustHitKinds).toEqual(['login']);
+    const theirs = [diff(loginSpec, 'calls[0][1][0].noApiKey', '<undefined>', false, {}, loginCells(ITEMS)), link(1, 'https://z.ai/subscribe?ic=X', 'https://z.ai/subscribe')];
+    for (const d of theirs) expect(a.accepts(d, live()), d.field).toBe(false);
+    const ours = [field(0, 'keyOrigin', '<absent>', 'https://api.z.ai'), field(1, 'keyOptional', '<absent>', true)];
+    for (const d of ours) {
+      expect(allowance('20q11-key-link').accepts(d, live()), d.field).toBe(false);
+      expect(allowance('login-flag-absent').accepts(d, live()), d.field).toBe(false);
+    }
+  });
+});
+
 // Step 3.3e: the two snapshot entries, with their controls
 describe('12-target-stand-in-key and 3-target-no-entry-auth: the snapshot cells of a keyless provider and of the provider without an OpenAI entry', () => {
   const target = (provider: string) => spec('target', provider, '', '', 'catalogue');

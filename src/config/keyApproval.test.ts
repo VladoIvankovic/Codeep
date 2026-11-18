@@ -144,10 +144,10 @@ describe('approveCommand: the words the program prints (moved here from the keys
   });
 
   it('missingKeySentence (N4 sentence 1) inherits it, and shows a long variable name cut while the command keeps the whole name', () => {
-    const hostile = missingKeySentence({ providerId: 'gw', origin: 'https://a.example;{touch,x};y.example', unapprovedVariable: 'GW_TOKEN', otherOrigin: null });
+    const hostile = missingKeySentence({ providerId: 'gw', providerName: 'GW', origin: 'https://a.example;{touch,x};y.example', unapprovedVariable: 'GW_TOKEN', otherOrigin: null });
     expect(hostile).toBe('GW_TOKEN is set but is not approved for https://a.example;{touch,x};y.example. Approve it with `codeep keys approve gw "<address>" GW_TOKEN`, or run /login to store a key for this address.');
     const long = `V_${'A'.repeat(100)}`;
-    const sentence = missingKeySentence({ providerId: 'gw', origin: 'https://gw.example.test', unapprovedVariable: long, otherOrigin: null });
+    const sentence = missingKeySentence({ providerId: 'gw', providerName: 'GW', origin: 'https://gw.example.test', unapprovedVariable: long, otherOrigin: null });
     expect(sentence).toBe(`${long.slice(0, 61)}... is set but is not approved for https://gw.example.test. Approve it with \`codeep keys approve gw https://gw.example.test ${long}\`, or run /login to store a key for this address.`);
   });
 });
@@ -155,9 +155,10 @@ describe('approveCommand: the words the program prints (moved here from the keys
 describe('missingKeySentence: the one sentence for "no key for this (provider, address)" (step 3.5a N4)', () => {
   const ORIGIN = 'http://proxy.example.test';
   const OTHER = 'https://api.openai.com';
-  const base = { providerId: 'openai', origin: ORIGIN, unapprovedVariable: null, otherOrigin: null };
+  const base = { providerId: 'openai', providerName: 'OpenAI', origin: ORIGIN, unapprovedVariable: null, otherOrigin: null };
   const VARIABLE_SENTENCE = `OPENAI_API_KEY is set but is not approved for ${ORIGIN}. Approve it with \`codeep keys approve openai ${ORIGIN} OPENAI_API_KEY\`, or run /login to store a key for this address.`;
-  const ORIGIN_SENTENCE = `A key is stored for openai at ${OTHER}, not for ${ORIGIN}. Run /login to store one for this address.`;
+  // Re-pinned in step 3.5c3b (L6, Q9): the prose names the provider (its name), the id stays only inside a command
+  const ORIGIN_SENTENCE = `A key is stored for OpenAI at ${OTHER}, not for ${ORIGIN}. Run /login to store one for this address.`;
 
   it('1. a variable that is set and not approved: names it, the address and the command', () => {
     expect(missingKeySentence({ ...base, unapprovedVariable: 'OPENAI_API_KEY' })).toBe(VARIABLE_SENTENCE);
@@ -177,12 +178,18 @@ describe('missingKeySentence: the one sentence for "no key for this (provider, a
   });
 
   it('with no address there is nothing to approve and nothing to compare: the plain sentence, whatever else is known', () => {
-    expect(missingKeySentence({ providerId: 'openai', origin: null, unapprovedVariable: 'OPENAI_API_KEY', otherOrigin: OTHER })).toBe('API key not configured');
+    expect(missingKeySentence({ providerId: 'openai', providerName: 'OpenAI', origin: null, unapprovedVariable: 'OPENAI_API_KEY', otherOrigin: OTHER })).toBe('API key not configured');
   });
 
   it('the provider and the address in the text are the ones given (not a fixed provider)', () => {
-    expect(missingKeySentence({ providerId: 'gw-x', origin: 'https://gw.example.test:8443', unapprovedVariable: 'GW_KEY', otherOrigin: null }))
+    expect(missingKeySentence({ providerId: 'gw-x', providerName: 'Gateway X', origin: 'https://gw.example.test:8443', unapprovedVariable: 'GW_KEY', otherOrigin: null }))
       .toBe('GW_KEY is set but is not approved for https://gw.example.test:8443. Approve it with `codeep keys approve gw-x https://gw.example.test:8443 GW_KEY`, or run /login to store a key for this address.');
+  });
+
+  it('step 3.5c3b L6: sentence 2 names the provider by the name it is given, never by its id (the id has no command to stand in there)', () => {
+    const sentence = missingKeySentence({ providerId: 'gw-x', providerName: 'Gateway X', origin: 'https://b.example.test', unapprovedVariable: null, otherOrigin: 'https://a.example.test' });
+    expect(sentence).toBe('A key is stored for Gateway X at https://a.example.test, not for https://b.example.test. Run /login to store one for this address.');
+    expect(sentence).not.toContain('gw-x');
   });
 });
 

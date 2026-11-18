@@ -10,7 +10,7 @@ import { getActionColor, formatActionTarget, getActionLabel } from './components
 import { PRIMARY_COLOR, SPINNER_FRAMES, LOGO_LINES, spinnerTileStyle } from './components/uiConstants';
 import { onPaletteChange, palette } from './palette';
 import { MASCOT_FRAMES, layoutLogoWithMascot, introMascotFrame, drawMascot, drawTileStrip } from './components/mascot';
-import { bottomPanelHeight, chatLayout, scrollWindow, formatTokenCount, statusBarRightHint, activePanel, computeInputDisplay, agentProgressBar, truncateNotification, shouldShowPasteDialog, buildPasteInfo, type LayoutSnapshot } from './layout';
+import { bottomPanelHeight, chatLayout, scrollWindow, formatTokenCount, statusBarRightHint, activePanel, computeInputDisplay, agentProgressBar, truncateNotification, shouldShowPasteDialog, buildPasteInfo, LOGIN_FIXED_ROWS, loginWindowRows, type LayoutSnapshot } from './layout';
 import {
   buildAgentTimelineModel,
   formatElapsed,
@@ -31,7 +31,9 @@ import {
   handleInlineConfirmKey,
   confirmFooter,
   handleLoginKey,
+  type LoginProvider,
 } from './handlers';
+import { loginNoteLines } from './components/LoginPanel';
 import clipboardy from 'clipboardy';
 import { readImageFromClipboard } from '../utils/clipboard.js';
 import { estimateResourceImpact, formatResourceImpact } from '../utils/resourceImpact';
@@ -307,7 +309,9 @@ export class App {
    *  secret that is not a provider API key — a Telegram bot token, say.
    *  Empty for an ordinary login. */
   private secretPrompt = '';
-  private loginProviders: Array<{ id: string; name: string; description?: string; subscribeUrl?: string; noApiKey?: boolean }> = [];
+  private loginProviders: Array<LoginProvider & { description?: string }> = [];
+  /** Whether a stored key also goes to the user's Codeep account (the note under the /login title, step 3.5c3b L2): the command's reader, asked when drawing. */
+  private loginKeysSynced: () => boolean = () => false;
   private loginProviderIndex = 0;
   private loginApiKey = '';
   private loginError = '';
@@ -938,10 +942,12 @@ export class App {
    * Show inline login dialog
    */
   showLogin(
-    providers: Array<{ id: string; name: string; description?: string; subscribeUrl?: string }>,
-    callback: (result: { providerId: string; apiKey: string } | null) => void
+    providers: Array<LoginProvider & { description?: string }>,
+    callback: (result: { providerId: string; apiKey: string } | null) => void,
+    keysSynced: () => boolean = () => false,
   ): void {
     this.loginProviders = providers;
+    this.loginKeysSynced = keysSynced;
     this.loginProviderIndex = 0;
     this.loginStep = 'provider';
     this.loginApiKey = '';
@@ -963,6 +969,7 @@ export class App {
    */
   showSecret(prompt: string, callback: (secret: string | null) => void): void {
     this.loginProviders = [{ id: 'secret', name: prompt }];
+    this.loginKeysSynced = () => false;
     this.loginProviderIndex = 0;
     this.loginStep = 'apikey';
     this.loginApiKey = '';
@@ -1468,6 +1475,7 @@ export class App {
       providerIndex: this.loginProviderIndex,
       providers: this.loginProviders,
       apiKey: this.loginApiKey,
+      secret: this.secretPrompt !== '',
       setStep: (v) => { this.loginStep = v; },
       setProviderIndex: (v) => { this.loginProviderIndex = v; },
       setApiKey: (v) => { this.loginApiKey = v; },
@@ -1700,6 +1708,7 @@ export class App {
       loginOpen: this.loginOpen,
       loginStep: this.loginStep,
       loginProviderCount: this.loginProviders.length,
+      loginNoteRows: this.loginOpen ? this.loginNoteRowCount(width) : 0,
       menuOpen: this.menuOpen,
       menuItemCount: this.menuItems.length,
       settingsOpen: this.settingsOpen,
@@ -1780,7 +1789,7 @@ export class App {
     
     // Inline login renders BELOW status bar
     if (this.loginOpen) {
-      this.renderInlineLogin(statusLine + 1, width);
+      this.renderInlineLogin(statusLine + 1, width, height - statusLine - 1);
     }
     
     // Inline confirm renders BELOW status bar
@@ -3053,30 +3062,69 @@ export class App {
   }
   
   /**
-   * Render inline login dialog
+   * The lines under the /login title for one item at this width (step 3.5c3b L2), none for the Telegram token. The command's reader of key sync is asked once
+   * per frame (`synced`).
    */
-  private renderInlineLogin(startY: number, width: number): void {
+  private loginLinesFor(item: LoginProvider | undefined, width: number, synced: boolean) {
+    if (item === undefined || this.secretPrompt !== '') return [];
+    return loginNoteLines(item, synced, Math.max(1, width - 1));
+  }
+
+  /**
+   * How many rows the lines under the /login title take: in the provider step the most any item needs at this width (so the list does not jump while the mark
+   * moves), in the key step the selected item's. 0 for the Telegram token.
+   */
+  private loginNoteRowCount(width: number): number {
+    if (this.secretPrompt !== '') return 0;
+    const synced = this.loginKeysSynced();
+    if (this.loginStep === 'apikey') return this.loginLinesFor(this.loginProviders[this.loginProviderIndex], width, synced).length;
+    return this.loginProviders.reduce((most, item) => Math.max(most, this.loginLinesFor(item, width, synced).length), 0);
+  }
+
+  /**
+   * Render inline login dialog. Step 3.5c3b L2: directly under the title of BOTH steps, the address the marked provider's key is bound to (or why it is refused),
+   * in teal, and the http:// warning in amber; the provider list is a window centred on the mark, as the inline menu's, with "(a-b/n)" when it does not fit.
+   * `available` is the number of rows the screen has from `startY` down.
+   */
+  private renderInlineLogin(startY: number, width: number, available: number = Number.MAX_SAFE_INTEGER): void {
     let y = startY;
-    
+    const synced = this.secretPrompt === '' && this.loginKeysSynced();
+    const drawNotes = (lines: ReadonlyArray<{ text: string; role: 'info' | 'warning' }>, rows: number) => {
+      for (let i = 0; i < rows; i++) {
+        const line = lines[i];
+        this.screen.writeLine(y++, line?.text ?? '', line === undefined ? '' : line.role === 'warning' ? palette.warning : palette.path);
+      }
+    };
+
     // Separator line
     this.screen.horizontalLine(y++, '─', palette.path);
     
     if (this.loginStep === 'provider') {
       // Provider selection
       this.screen.writeLine(y++, 'Select Provider', palette.path + style.bold);
+      const providers = this.loginProviders;
+      const noteRows = this.loginNoteRowCount(width);
+      drawNotes(this.loginLinesFor(providers[this.loginProviderIndex], width, synced), noteRows);
       y++;
+
+      // The window: what the layout gave the panel, and never more than the screen has below the title and the lines under it
+      const windowRows = Math.max(1, Math.min(loginWindowRows(providers.length, noteRows), available - LOGIN_FIXED_ROWS - noteRows));
+      const visibleStart = providers.length > windowRows
+        ? Math.max(0, Math.min(this.loginProviderIndex - Math.floor(windowRows / 2), providers.length - windowRows))
+        : 0;
+      const visible = providers.slice(visibleStart, visibleStart + windowRows);
 
       // Name column width — pad so descriptions align in a column.
       // Description is clipped to remaining terminal width with an ellipsis;
       // on narrow panes the user still sees the name and a hint of the
       // description rather than a silent overrun past the right edge.
-      const longestName = this.loginProviders.reduce((m, p) => Math.max(m, p.name.length), 0);
+      const longestName = providers.reduce((m, p) => Math.max(m, p.name.length), 0);
       const descStartX = 2 + longestName + 2;
       const descBudget = Math.max(0, width - descStartX - 1);
 
-      for (let i = 0; i < this.loginProviders.length; i++) {
-        const provider = this.loginProviders[i];
-        const isSelected = i === this.loginProviderIndex;
+      for (let i = 0; i < visible.length; i++) {
+        const provider = visible[i];
+        const isSelected = visibleStart + i === this.loginProviderIndex;
         const prefix = isSelected ? '→ ' : '  ';
 
         this.screen.write(0, y, prefix, isSelected ? palette.success : '');
@@ -3091,12 +3139,16 @@ export class App {
       }
 
       y++;
-      this.screen.writeLine(y, '↑↓ Navigate • Enter Select • Esc Cancel', fg.gray);
+      const scrollInfo = providers.length > windowRows ? ` (${visibleStart + 1}-${visibleStart + visible.length}/${providers.length})` : '';
+      this.screen.writeLine(y, `↑↓ Navigate • Enter Select • Esc Cancel${scrollInfo}`, fg.gray);
     } else {
       // API key entry
       const selectedProvider = this.loginProviders[this.loginProviderIndex];
-      const heading = this.secretPrompt || `Enter API Key for ${selectedProvider.name}`;
+      const name = selectedProvider?.name ?? '';
+      const heading = this.secretPrompt || (selectedProvider?.keyOptional ? `API key for ${name} (optional)` : `Enter API Key for ${name}`);
       this.screen.writeLine(y++, heading, palette.path + style.bold);
+      const lines = this.loginLinesFor(selectedProvider, width, synced);
+      drawNotes(lines, lines.length);
       y++;
       
       // API key input (masked)
@@ -3115,10 +3167,11 @@ export class App {
       
       y++;
       const hints = ['Ctrl+V Paste'];
-      if (selectedProvider.subscribeUrl) {
+      if (selectedProvider?.subscribeUrl) {
         hints.push('Ctrl+B Get API key');
       }
-      hints.push('Enter Submit', 'Esc Back');
+      // Esc closes the Telegram token's panel: it has no list to go back to (step 3.5c3b L2)
+      hints.push('Enter Submit', this.secretPrompt ? 'Esc Cancel' : 'Esc Back');
       this.screen.writeLine(y, hints.join(' • '), fg.gray);
     }
   }

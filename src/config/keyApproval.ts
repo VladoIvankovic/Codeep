@@ -56,7 +56,8 @@ function templateOf(id: string): Template | null {
 
 /**
  * The origin of the BUILT-IN template for `id`: the origin of its first protocol (the CLI's own start), or null when there is no template or it has no
- * address (`custom`). It is the origin a bare provider id of the cloud (`user_api_keys.provider`) is read as bound to (SCHEMA 16.2, decision L13).
+ * address (`custom`'s template has one: http://localhost:8000). It is the origin a bare provider id of the cloud (`user_api_keys.provider`) is read as bound to
+ * (SCHEMA 16.2, decision L13).
  */
 export function templateOrigin(id: string): string | null {
   if (!isSlotId(id)) return null;
@@ -120,6 +121,12 @@ export function describeTriple(t: ApprovedTriple): string {
 export const shownName = (name: string): string => (name.length > 64 ? `${name.slice(0, 61)}...` : name);
 
 /**
+ * A provider id that can be printed inside a command a user pastes (the loader's id shape: lower-case letters, digits, `.`, `_`, `-`, at most 48 characters). An id of
+ * another shape (one a test's source gave, a name like `__proto__`) is never put in a command; the sentence names the file instead.
+ */
+export const PASTABLE_ID = /^[a-z0-9][a-z0-9._-]{0,47}$/;
+
+/**
  * The command that approves a triple, for a message to the user. The id and the variable are words the program has checked (an id pattern, an environment-variable
  * name pattern: neither can hold a character a shell reads). The ORIGIN is checked only to be an origin, and the URL parser lets a host hold `; $ ( ) { } , &` and
  * quotes, so an address from a file (or from an override) could turn the pasted line into another command (review C-CV1). An origin that is not plain (see
@@ -132,6 +139,8 @@ export function approveCommand(id: string, origin: string, variable: string): st
 /** What the program knows when a request has no key for (provider, origin): see `missingKeySentence`. */
 export interface MissingKey {
   readonly providerId: string;
+  /** The provider as a sentence names it (ProviderInfo.name, display-safe; step 3.5c3b L6): the prose names the provider, the id is only inside a command. */
+  readonly providerName: string;
   /** The origin the request goes to, null when its address has none. */
   readonly origin: string | null;
   /** The first variable of the provider's `envKey` that is set (and not empty) but not approved for this origin (its NAME), or null. */
@@ -154,7 +163,7 @@ export function missingKeySentence(m: MissingKey): string {
     return `${shownName(m.unapprovedVariable)} is set but is not approved for ${m.origin}. Approve it with \`${approveCommand(m.providerId, m.origin, m.unapprovedVariable)}\`, or run /login to store a key for this address.`;
   }
   if (m.origin !== null && m.otherOrigin !== null) {
-    return `A key is stored for ${m.providerId} at ${m.otherOrigin}, not for ${m.origin}. Run /login to store one for this address.`;
+    return `A key is stored for ${m.providerName} at ${m.otherOrigin}, not for ${m.origin}. Run /login to store one for this address.`;
   }
   return 'API key not configured';
 }

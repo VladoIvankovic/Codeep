@@ -64,6 +64,13 @@ export interface SecureStorage {
   /** Whether the OS keychain is usable (vs the plaintext-config fallback).
    *  Optional — only SmartStorage (what createSecureStorage returns) implements it. */
   isKeychainAvailable?(): Promise<boolean>;
+  /**
+   * The value of `name` for a reader that must not write and must not log (step 3.5c3b review F-1, C-5: `codeep provider list` and `show`): the keychain item read
+   * strictly, WITHOUT the probe that writes and deletes a test item and without a log line, then the plaintext map. `answered` says whether the keychain gave an
+   * answer for the item (a value, an empty value or no item); false when it could not be read, or this process already found it unusable. Optional: only
+   * SmartStorage implements it.
+   */
+  readWithoutProbe?(name: string): Promise<{ value: string | null; answered: boolean }>;
 }
 
 /** Whether an error of the keyring says "there is no such item" (the keyring crate's NoEntry; its message reads "No matching entry found in secure storage"). */
@@ -272,7 +279,7 @@ class SmartStorage implements SecureStorage {
       this.warnedLegacyKeytar = true;
       logger.warn(
         'API keys saved by Codeep ≤ 2.14 (keytar) can\'t be read by the new keychain backend on this OS. ' +
-        'Re-add the affected key with /login <provider> <key> — it will be stored under the new backend.'
+        'Re-add the affected key with /login — it will be stored under the new backend.'
       );
     }
     return fromFallback;
@@ -314,6 +321,23 @@ class SmartStorage implements SecureStorage {
       if (hasKeychain) return true;
     }
     return this.fallback.hasApiKey(name);
+  }
+
+  /** See SecureStorage.readWithoutProbe. Never throws. */
+  async readWithoutProbe(name: string): Promise<{ value: string | null; answered: boolean }> {
+    let answered = false;
+    if (!this.keychainTested || this.useKeychain) {
+      try {
+        const key = await this.keychain.readStrict(name); // throws on a failure (no log); null for no item
+        answered = true;
+        if (typeof key === 'string' && key.length > 0) return { value: key, answered };
+      } catch { /* cannot tell: the plaintext map below is all there is to read */ }
+    }
+    try {
+      return { value: await this.fallback.getApiKey(name), answered };
+    } catch {
+      return { value: null, answered };
+    }
   }
 
   /** `hasApiKey` where a FAILED keychain read throws (it is not "no key"): see SecureStorage.hasApiKeyStrict. */

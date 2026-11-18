@@ -421,7 +421,8 @@ describe('the sentence: only for a variable that is set; and in the launch that 
     const only = await launch({ OPENAI_BASE_URL: 'HTTPS://p1.example.test/v1', OPENAI_API_KEY: P1_TOKEN }, 'chat');
     expect(only.notice).toContain('OPENAI_BASE_URL is not an address Codeep 4 accepts');
     expect(sent).toEqual([]);
-    expect(only.result).toContain('OPENAI_API_KEY is not used: OPENAI_BASE_URL in this shell names https://p1.example.test, and Codeep 4 sends openai to https://api.openai.com (providers.json).');
+    // (re-pinned in step 3.5c3b, L6: the prose names the provider; the id stays only inside the command)
+    expect(only.result).toContain('OPENAI_API_KEY is not used: OPENAI_BASE_URL in this shell names https://p1.example.test, and Codeep 4 sends OpenAI to https://api.openai.com (providers.json).');
     expect(only.result).not.toContain(P1_TOKEN);
   });
 });

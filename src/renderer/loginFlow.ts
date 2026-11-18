@@ -131,8 +131,8 @@ export function runLoginFlow(options: LoginFlowOptions): Promise<string | null> 
           if (!setProvider(picked.id)) return;
           selectedProvider = picked;
           // Providers that don't need a key (Ollama, Custom OpenAI-compatible)
-          // skip the API-key prompt entirely. Configure their endpoint in
-          // /settings (Ollama URL / Custom Base URL) once inside the app.
+          // skip the API-key prompt entirely. Their address is in providers.json:
+          // codeep provider set-url <id> <address> changes it.
           if (selectedProvider.noApiKey) {
             cleanup();
             resolve('ollama'); // non-null sentinel so the caller proceeds

@@ -20,7 +20,7 @@ import type { KeyConfig, KeyStore, MoveSlotResult } from './keyStore';
 import { originOf } from './keyOrigin';
 import { adoptionOriginOf } from './adoptionOrigin';
 import type { AdoptionOverrides } from './adoptionOrigin';
-import { missingKeySentence } from './keyApproval';
+import { missingKeySentence, PASTABLE_ID } from './keyApproval';
 import { envAddressPairing, isMigratedAddresses, MIGRATED_IDS, recordedAddress, REJECTED, sessionMigrationRecord, wouldApply } from './providerMigration';
 import type { MigratedAddresses, MigratedId, MigrationInputs } from './providerMigration';
 import type { ApprovedTriple } from './keyApproval';
@@ -687,8 +687,8 @@ export function withheldEnvReason(variable: string, origin: string | null, env: 
   return `${shell.setting} in this shell names ${shell.envOrigin === null ? 'no address Codeep 4 accepts' : safeText(shell.envOrigin, 200)}`;
 }
 
-/** A provider id that can be printed inside a command a user pastes (the loader's id shape). */
-const PASTABLE_ID = /^[a-z0-9][a-z0-9._-]{0,47}$/;
+/** The provider as a sentence names it: its display-safe name (ProviderInfo.name), or the id through safeText when the registry does not hold it. */
+const providerNameOf = (providerId: string): string => providerInfo(providerId)?.name ?? safeText(providerId, 64);
 
 /**
  * The sentence of a request that has no key because a variable of the provider that IS set is withheld for this origin, or null. It names the variable, the setting, its origin
@@ -709,7 +709,8 @@ function withheldEnvSentence(providerId: string, origin: string | null): string 
     const here = entries.find((entry) => originOf(entry.baseUrl) === origin);
     const which = entries.length > 1 && here !== undefined ? ` --protocol ${here.protocol}` : '';
     const command = PASTABLE_ID.test(providerId) && (entries.length === 1 || which !== '') ? `Change the address with \`codeep provider set-url ${providerId}${which} "<address>"\`, ` : 'Change the address in providers.json, ';
-    return `${name} is not used: ${reason}, and Codeep 4 sends ${safeText(providerId, 64)} to ${target} (providers.json). ${command}unset ${setting}, or run /login to store a key for this address.`;
+    // the prose names the provider, the id is only inside the command (step 3.5c3b L6)
+    return `${name} is not used: ${reason}, and Codeep 4 sends ${providerNameOf(providerId)} to ${target} (providers.json). ${command}unset ${setting}, or run /login to store a key for this address.`;
   }
   return null;
 }
@@ -869,6 +870,25 @@ export function unapprovedEnvVariable(providerId: string, origin: string | null)
   return keyStore().unapprovedVariable(providerId, origin);
 }
 /**
+ * The variable a request to (provider, origin) reads its key from: the first of the provider's `envKey` that is set, non-empty, approved and not withheld (its NAME,
+ * never the value), or null. The key `getApiKey` answers with comes from it, before any stored key (step 3.5c3b L5).
+ */
+export function approvedEnvVariable(providerId: string, origin: string | null): string | null {
+  return keyStore().approvedVariable(providerId, origin);
+}
+/** Whether `codeep keys revoke` would end the approval of the triple: it is in the standard configuration's list, not this session's only, not automatic. */
+export function revocableEnvApproval(providerId: string, origin: string | null, variable: string): boolean {
+  return keyStore().revocableApproval(providerId, origin, variable);
+}
+/**
+ * Whether the provider's 3.x record may hold a key the first start would adopt (step 3.5c3b Q11: 3.14.0's /login stored '' for Ollama and the custom endpoint, and
+ * such a record is no key; a keychain that cannot be read cannot tell, and the answer is then yes: review C-5). Reads the secure storage (the keychain account of
+ * the bare id) without the keychain probe and without a log line (review F-1); adopts, writes and deletes nothing.
+ */
+export function legacyKeyHeld(providerId: string): Promise<boolean> {
+  return keyStore().legacyKeyHeld(providerId);
+}
+/**
  * Why there is no key for (provider, origin), as the one sentence of keyApproval.ts `missingKeySentence` (step 3.5a N4): a variable that is set and not approved, else a key
  * stored for another origin, else "API key not configured". The ARGUMENTS name the request (the snapshot's provider and origin), never the active provider: a request
  * that began on one provider must not read another one's state afterwards (api/requestTarget.ts). Never throws; a store that cannot be read gives the plain sentence.
@@ -886,7 +906,7 @@ export function keyMissingMessage(providerId: string, origin: string | null): st
     try { unapprovedVariable = unapprovedEnvVariable(providerId, origin); } catch { /* the next case */ }
     try { otherOrigin = storedKeyOrigins(providerId).find((o) => o !== origin) ?? null; } catch { /* the plain sentence */ }
   }
-  return missingKeySentence({ providerId, origin, unapprovedVariable, otherOrigin });
+  return missingKeySentence({ providerId, providerName: providerNameOf(providerId), origin, unapprovedVariable, otherOrigin });
 }
 export const listApprovedEnvKeys = (): ApprovedTriple[] => keyStore().approvals();
 export const approveEnvKey = (triple: ApprovedTriple): void => keyStore().approve(triple);

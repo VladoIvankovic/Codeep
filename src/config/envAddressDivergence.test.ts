@@ -111,7 +111,8 @@ describe('B-1: a later shell whose OPENAI_BASE_URL names another address than th
     const later = await launch({ OPENAI_BASE_URL: P1, OPENAI_API_KEY: P1_TOKEN }, true);
     expect(later.notice).toContain('OPENAI_BASE_URL is set (https://p1.example.test)');
     expect(sent).toEqual([]);
-    expect(later.result).toContain('OPENAI_API_KEY is not used: OPENAI_BASE_URL in this shell names https://p1.example.test, and Codeep 4 sends openai to https://api.openai.com (providers.json).');
+    // (re-pinned in step 3.5c3b, L6: the prose names the provider; the id stays in the command below)
+    expect(later.result).toContain('OPENAI_API_KEY is not used: OPENAI_BASE_URL in this shell names https://p1.example.test, and Codeep 4 sends OpenAI to https://api.openai.com (providers.json).');
     expect(later.result).toContain('codeep provider set-url openai --protocol openai-chat "<address>"'); // quoted, as the other sentences (verification VC-5)
     expect(later.result).not.toContain('keys approve');
     expect(later.result).not.toContain(P1_TOKEN);

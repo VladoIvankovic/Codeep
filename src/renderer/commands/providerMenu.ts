@@ -38,8 +38,8 @@ export const RUN_GOING = 'The provider cannot change while a run is going: try a
 /** Whether a run is going: the agent the TUI started, or any tracked request (config/runTracker.ts, the rule of a swap of the providers). */
 export const runIsGoing = (ctx: AppCommandContext): boolean => ctx.isAgentRunning() || activeRunCount() > 0;
 
-/** The provider the picker marks as current, read WITHOUT writing (during a run): the stored one, or the one getCurrentProvider would fall back to. */
-function currentWithoutWriting(): string {
+/** The provider the picker marks as current, read WITHOUT writing (during a run): the stored one, or the one getCurrentProvider would fall back to. /logout reads it too. */
+export function currentWithoutWriting(): string {
   const stored = config.get('provider');
   if (providerInfo(stored) !== null || disabledInFile(stored) !== null) return stored;
   return firstUsableProviderId() ?? stored;
@@ -145,10 +145,18 @@ function missingKeySentence(id: string, name: string, origin: string): string {
  */
 let changes: Promise<void> = Promise.resolve();
 
-export function chooseProvider(id: string, protocol: string | undefined, ctx: AppCommandContext): Promise<void> {
-  const next = changes.then(() => chooseProviderNow(id, protocol, ctx));
-  changes = next.catch(() => {});
+/**
+ * Runs `change` once every provider change queued before it has ended (or failed), and queues the next one behind it. The ONE queue of /provider, /login and /logout
+ * (step 3.5c3b L0): a /login or /logout that switches the provider never interleaves with a /provider change, in either order.
+ */
+export function queueProviderChange<T>(change: () => Promise<T>): Promise<T> {
+  const next = changes.then(change);
+  changes = next.then(() => {}, () => {});
   return next;
+}
+
+export function chooseProvider(id: string, protocol: string | undefined, ctx: AppCommandContext): Promise<void> {
+  return queueProviderChange(() => chooseProviderNow(id, protocol, ctx));
 }
 
 async function chooseProviderNow(id: string, protocol: string | undefined, ctx: AppCommandContext): Promise<void> {

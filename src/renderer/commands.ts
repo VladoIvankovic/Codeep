@@ -13,11 +13,6 @@ import {
   getCurrentProvider,
   LANGUAGES,
   setProvider,
-  setApiKey,
-  clearApiKey,
-  getApiKey,
-  keyOriginOf,
-  storedKeyOrigins,
   saveSession,
   startNewSession,
   loadSession,
@@ -41,14 +36,14 @@ import { getCurrentVersion } from '../utils/update';
 import { REASONING_TIERS, type ReasoningTier } from '../config/reasoningTiers';
 import type { OpenAIWire } from '../config/openaiWire';
 import { agentTurnReasoningNoteFor } from '../config/providerWire';
-import { listProviders, protocolIdOf, providerInfo, providerKind, replacementFor, resolveFor } from '../config/providerRegistry';
-import { resetModelListCache } from '../config/modelList';
+import { protocolIdOf, providerInfo, providerKind, replacementFor, resolveFor } from '../config/providerRegistry';
 import { availableTiers, displayTier, reasoningFields, selectableTiers } from '../providers/index';
 import { setProjectContext } from '../api/index';
 import { AppExecutionContext, runSkill, runCommandChain } from './agentExecution';
 import { loadProjectIntelligence, saveProjectIntelligence, INTELLIGENCE_NOT_SAVED } from '../utils/projectIntelligence';
 import { ollamaSubcommand, showModelMenu } from './commands/modelMenu';
 import { providerCommand } from './commands/providerMenu';
+import { loginCommand, logoutCommand } from './commands/loginMenu';
 import { parseKeepRecent, joinSessionName, parseTaskAddArgs, formatTaskList, formatMemoryList, formatStatsReport, parsePromptArgs, formatMcpReloadReport, formatMcpResourcesList, formatMcpResourceRead, formatMcpPromptsList, formatMcpPromptResult, formatMcpServerList, formatCloudSessionLabel, formatMeSyncReport, formatUndoAllReport, formatMeLearnResult, formatMeInitResult, formatSkillsShow, formatSkillsBrowseEmpty, formatSkillsPublishResult } from './commands/helpers';
 import { resolveCommand } from './commands/registry';
 import { removedCommandMessage } from './commands/removed';
@@ -1018,68 +1013,13 @@ Format: use headers per category, only include categories where you found issues
     }
 
     case 'login': {
-      const providers = listProviders();
-      ctx.app.showLogin(providers.map(p => ({ id: p.id, name: p.name, description: p.description, subscribeUrl: p.keyUrl, noApiKey: p.noApiKey })), async (result) => {
-        if (result) {
-          // The ACTIVE provider keeps its stored protocol and model (step 3.5c1 O2, review F02): the key is bound to keyOriginOf, which follows the stored protocol,
-          // so the advice "/login" after `/provider use <id> <protocol>` fills the origin it names. Another provider is selected as before.
-          const keepsChoice = result.providerId === config.get('provider') && providerInfo(result.providerId)?.unusable === null;
-          // a provider the CLI cannot select leaves the active one in place: the typed key must not be saved under it
-          if (!keepsChoice && !setProvider(result.providerId)) {
-            ctx.app.notify(`Could not switch to ${result.providerId}: the CLI cannot use that provider. Nothing was saved.`);
-            return;
-          }
-          try {
-            await setApiKey(result.apiKey, result.providerId, keyOriginOf(result.providerId));
-            resetModelListCache(); // a list fetched without this key (or with another one) is not served from the cache (O7)
-            ctx.app.notify('Logged in successfully');
-          } catch (error) {
-            ctx.app.notify(error instanceof KeyNotStoredError ? error.message : 'Could not save the API key (secure storage unavailable).');
-          }
-        }
-      });
+      // step 3.5c3b: the items, the panel's callback and every sentence are in commands/loginMenu.ts
+      loginCommand(ctx);
       break;
     }
 
     case 'logout': {
-      const providers = listProviders();
-      const currentProvider = getCurrentProvider();
-      const configuredProviders = providers
-        .filter(p => !!getApiKey(p.id, keyOriginOf(p.id)) || storedKeyOrigins(p.id).length > 0)
-        .map(p => ({ id: p.id, name: p.name, isCurrent: p.id === currentProvider.id }));
-      if (configuredProviders.length === 0) { ctx.app.notify('No providers configured'); return; }
-      ctx.app.showLogoutPicker(configuredProviders, async (result) => {
-        if (result === null) return;
-        const targets = result === 'all' ? configuredProviders : configuredProviders.filter(p => p.id === result);
-        const removed: typeof configuredProviders = [];
-        const kept: string[] = [];
-        // Awaited one by one: reporting "Logged out" before the keychain
-        // answered is how a refused delete used to pass for a logout.
-        for (const p of targets) {
-          if (await clearApiKey(p.id)) removed.push(p);
-          else kept.push(p.name);
-        }
-        resetModelListCache(); // a list fetched with a key that is gone now is not served from the cache (O7)
-        if (kept.length > 0) {
-          ctx.app.notify(`Could not remove the stored key for ${kept.join(', ')} — still logged in. Delete the "codeep" item from your system keychain, then run /logout again.`);
-        }
-        if (removed.length === 0) return;
-        if (result === 'all' && kept.length === 0) {
-          ctx.app.notify('Logged out from all providers. Use /login to sign in.');
-        } else {
-          ctx.app.notify(`Logged out from ${removed.map(p => p.name).join(', ')}`);
-        }
-        if (removed.some(p => p.id === currentProvider.id)) {
-          const remaining = configuredProviders.filter(p => !removed.includes(p));
-          if (remaining.length > 0) {
-            // the first one the CLI can select (a provider it cannot use is skipped, and is not announced)
-            const next = remaining.find(p => setProvider(p.id));
-            if (next) ctx.app.notify(`Switched to ${next.name}`);
-          } else if (result !== 'all') {
-            ctx.app.notify('No providers configured. Use /login to sign in.');
-          }
-        }
-      });
+      logoutCommand(ctx);
       break;
     }
 

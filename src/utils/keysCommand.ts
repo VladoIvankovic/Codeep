@@ -19,7 +19,8 @@ import { approveEnvKey, config, keyOriginOf, listApprovedEnvKeys, revokeEnvKey, 
 import { configStoreKind } from '../config/configStore.js';
 import { approveCommand, autoApproved, describeTriple, ENV_NAME, missingKeySentence } from '../config/keyApproval.js';
 import { isSlotId, originOf } from '../config/keyOrigin.js';
-import { declaredProviders, providerFor } from '../config/providerRegistry.js';
+import { declaredProviders, providerFor, providerInfo } from '../config/providerRegistry.js';
+import { safeText } from '../providers/index.js';
 
 export interface KeysIO {
   log: (line: string) => void;
@@ -49,7 +50,7 @@ export function envApprovalNotice(providerId: string): string | null {
   const variable = unapprovedEnvVariable(providerId, origin);
   if (variable === null) return null;
   // the same sentence the run error gives for this case (keyApproval.ts `missingKeySentence`, step 3.5a N4)
-  return missingKeySentence({ providerId, origin, unapprovedVariable: variable, otherOrigin: null });
+  return missingKeySentence({ providerId, providerName: providerInfo(providerId)?.name ?? safeText(providerId, 64), origin, unapprovedVariable: variable, otherOrigin: null });
 }
 
 function list(io: KeysIO): number {

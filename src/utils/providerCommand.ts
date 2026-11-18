@@ -35,13 +35,15 @@
 import { createInterface } from 'readline';
 import type { Interface } from 'readline';
 import {
-  adoptionOriginFor, approveEnvKey, config, getConfiguredProviders, isEnvApproved, keyOriginOf, loadAllApiKeys, moveApiKeySlot, storedKeyOrigins, withheldEnvReason,
+  adoptionOriginFor, approveEnvKey, config, getConfiguredProviders, isEnvApproved, keyOriginOf, legacyKeyHeld, loadAllApiKeys, moveApiKeySlot, storedKeyOrigins,
+  withheldEnvReason,
 } from '../config/index.js';
 import { configStoreKind } from '../config/configStore.js';
 import { IDENTITY_MODEL_MAX, identityModelFor, oneLine } from '../config/identityName.js';
 import { approveCommand, autoApproved, describeTriple, ENV_NAME } from '../config/keyApproval.js';
 import type { ApprovedTriple } from '../config/keyApproval.js';
 import { originOf } from '../config/keyOrigin.js';
+import { isPlainHttp } from '../config/plainHttp.js';
 import { defaultProvidersPath, selectionSwitchNotice, unsafeIdentifier } from '../config/providerFile.js';
 import { BUILT_IN_SOURCE, DECLARATION_ORDER, UNUSABLE_RESPONSES_ONLY } from '../config/providerRegistry.js';
 import { migrationDeps, migrationInputs, reloadProviders } from '../config/providerReload.js';
@@ -49,7 +51,7 @@ import { templateElement } from '../config/providerSeed.js';
 import { afterMigrationCreated, appliedParts, migratedElements } from '../config/providerMigration.js';
 import type { MigratedElements } from '../config/providerMigration.js';
 import {
-  applyOperation, effectiveAuth, implementedProtocols, indexOfProvider, isLoopbackHost, loadProvidersFile, loadProvidersFileWithDigest, MAX_FILE_BYTES, normalizeBaseUrl,
+  applyOperation, effectiveAuth, implementedProtocols, indexOfProvider, loadProvidersFile, loadProvidersFileWithDigest, MAX_FILE_BYTES, normalizeBaseUrl,
   parse, rawProtocolIndex, safeText, sameOrigin, serialize, updateProvidersFile,
 } from '../providers/index.js';
 import type { ExpectedFile, JsonRoot, LoadedProvider, Operation, ParseResult, ProtocolEntry, ProviderConfig, SingleOperation, StoreResult } from '../providers/index.js';
@@ -361,8 +363,28 @@ function variablesOf(io: ProviderIO, providerId: string, config: ProviderConfig,
   });
 }
 
-/** Every element of the file as a row (disabled, duplicate and unusable ones included), in file order. Reads no key, only the non-secret index. */
-function rowsOf(io: ProviderIO, view: FileView): Row[] {
+/**
+ * The ids of the file that the 3.x index (`configuredProviderIds`) names, have no slot, and whose 3.x record may hold a key (step 3.5c3b Q11, keyStore legacyKeyHeld):
+ * only those are "a key from Codeep 3". 3.14.0's /login stored '' for Ollama and the custom endpoint, and such a record is no key waiting for the first start; a
+ * keychain that cannot be read keeps the old answer (review C-5). This is the ONE place list and show read the secure storage, a named relaxation of 3.5b2 O12: the
+ * keychain account of the bare id, one read per such id (for `show`, only the id shown: `only`), with no probe item written and no log line (review F-1); an id with a
+ * slot, or one the old index does not name, is never read. Nothing is adopted, written or deleted.
+ */
+async function legacyKeysHeld(view: FileView, only?: string): Promise<Set<string>> {
+  const configured = new Set(getConfiguredProviders().map((p) => p.id));
+  const held = new Set<string>();
+  const asked = new Set<string>();
+  for (const p of view.result.providers) {
+    if (p.id === null || (only !== undefined && p.id !== only)) continue;
+    if (asked.has(p.id) || !configured.has(p.id) || storedKeyOrigins(p.id).length > 0) continue;
+    asked.add(p.id);
+    if (await legacyKeyHeld(p.id)) held.add(p.id);
+  }
+  return held;
+}
+
+/** Every element of the file as a row (disabled, duplicate and unusable ones included), in file order. Reads no key, only the non-secret index and `held` (legacyKeysHeld). */
+function rowsOf(io: ProviderIO, view: FileView, held: ReadonlySet<string>): Row[] {
   const providers = view.result.providers;
   const active = config.get('provider');
   const configured = new Set(getConfiguredProviders().map((p) => p.id));
@@ -390,7 +412,7 @@ function rowsOf(io: ProviderIO, view: FileView): Row[] {
     }
     const name = cfg !== null ? (shown(cfg.name) || (p.id ?? '')) : (p.name ?? '(no name)');
     const keyOrigins = p.id !== null && inUse ? storedKeyOrigins(p.id).map((o) => safeText(o, 200)) : [];
-    const legacy = p.id !== null && inUse && keyOrigins.length === 0 && configured.has(p.id) ? safeText(adoptionOriginFor(p.id) ?? '', 200) : null;
+    const legacy = p.id !== null && inUse && keyOrigins.length === 0 && configured.has(p.id) && held.has(p.id) ? safeText(adoptionOriginFor(p.id) ?? '', 200) : null;
     const usable = status === 'ok';
     const origin = p.id !== null && usable ? keyOriginOf(p.id) : null;
     const addresses = addressesOf(cfg);
@@ -459,7 +481,7 @@ function viewHeader(view: FileView, count: number): string {
 
 // ---------------------------------------------------------------- list, show
 
-function list(io: ProviderIO, path: string, args: readonly string[]): number {
+async function list(io: ProviderIO, path: string, args: readonly string[]): Promise<number> {
   const parsed = parseArgs(args, [], ['--json']);
   if (typeof parsed === 'string' || parsed.positional.length > 0) { io.error(typeof parsed === 'string' ? parsed : PROVIDER_USAGE); return 2; }
   const view = readView(path, io.env);
@@ -469,7 +491,7 @@ function list(io: ProviderIO, path: string, args: readonly string[]): number {
     io.error(`No providers are listed: Codeep cannot read ${shownPath(path)} (${view.reason}).`);
     return 1;
   }
-  const rows = rowsOf(io, view);
+  const rows = rowsOf(io, view, await legacyKeysHeld(view));
   if (json) {
     io.log(JSON.stringify({ path: shownPath(path), file: view.kind === 'missing' ? 'missing' : 'present', readOnly: view.readOnly, reason: null, providers: rows.map(rowJson) }, null, 2));
     return 0;
@@ -495,10 +517,6 @@ const PLACEHOLDER = /\$\{([A-Z_][A-Z0-9_]*)\}/g;
 const headerNames = (headers: { readonly [name: string]: string } | undefined): Array<{ name: string; placeholders: string[] }> =>
   Object.keys(headers ?? {}).map((name) => ({ name: safeText(name, 64), placeholders: [...String((headers as Record<string, string>)[name]).matchAll(PLACEHOLDER)].map((m) => m[1]) }));
 const bodyKeys = (config: ProviderConfig): string[] => Object.keys(config.request.body ?? {}).map((k) => safeText(k, 64));
-const isPlainHttp = (address: string): boolean => {
-  if (!address.startsWith('http://')) return false;
-  try { return !isLoopbackHost(new URL(address).hostname); } catch { return false; }
-};
 
 /** The facts of one entry of a provider, for `show` and the import preview. */
 function entryFacts(config: ProviderConfig, entry: ProtocolEntry): Record<string, unknown> {
@@ -516,14 +534,14 @@ function entryFacts(config: ProviderConfig, entry: ProtocolEntry): Record<string
   };
 }
 
-function show(io: ProviderIO, path: string, args: readonly string[]): number {
+async function show(io: ProviderIO, path: string, args: readonly string[]): Promise<number> {
   const parsed = parseArgs(args, [], ['--json']);
   if (typeof parsed === 'string' || parsed.positional.length !== 1) { io.error(typeof parsed === 'string' ? parsed : PROVIDER_USAGE); return 2; }
   const providerId = parsed.positional[0];
   if (!ID_SHAPE.test(providerId)) { io.error(BAD_ID); return 1; }
   const view = readView(path, io.env);
   if (view.kind === 'unreadable') { io.error(`Codeep cannot read ${shownPath(path)} (${view.reason}).`); return 1; }
-  const rows = rowsOf(io, view);
+  const rows = rowsOf(io, view, await legacyKeysHeld(view, providerId));
   const row = rows.find((r) => r.id === providerId && r.status !== 'duplicate');
   if (row === undefined) { io.error(`${providerId} is not in ${view.kind === 'missing' ? 'the built-in providers' : shownPath(path)}.`); return 1; }
   const duplicates = rows.filter((r) => r.id === providerId && r.status === 'duplicate').map((r) => r.position);
@@ -1095,9 +1113,9 @@ export async function runProviderCommand(args: string[], io: ProviderIO = proces
   const [sub, ...rest] = args;
   const path = io.file ?? defaultProvidersPath();
   try {
-    if (sub === undefined || sub === 'list') return list(io, path, rest);
+    if (sub === undefined || sub === 'list') return await list(io, path, rest);
     if (sub === '--help' || sub === '-h' || sub === 'help') { io.log(PROVIDER_USAGE); return 0; }
-    if (sub === 'show') return show(io, path, rest);
+    if (sub === 'show') return await show(io, path, rest);
     if (sub === 'add') return await add(io, path, rest);
     if (sub === 'remove') return await remove(io, path, rest);
     if (sub === 'set-url') return await setUrl(io, path, rest);

@@ -1,24 +1,30 @@
 /**
  * `codeep provider list` and `show` (step 3.5b2 V4, O5, O12, O10 d/e/i): what the file and the registry know, without one value of a key or a variable, without a raw byte of the file,
  * and without touching the keychain. The keychain of this file is an in-memory fake that COUNTS every call (it replaces the one of vitest.setup.ts): list and show make none, not even
- * the probe of utils/keychain.ts. Keys and variable values are invented.
+ * the probe of utils/keychain.ts, with ONE named exception (step 3.5c3b Q11, review F-1): the bare 3.x account of an id the old index names that has no slot is READ, without the
+ * probe and without a write (the tests of "a key of Codeep 3" pin which accounts and that nothing is written). Keys and variable values are invented.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { rmSync, writeFileSync } from 'fs';
 
-const keyring = vi.hoisted(() => ({ calls: 0, store: new Map<string, string>() }));
+const keyring = vi.hoisted(() => ({ calls: 0, store: new Map<string, string>(), reads: [] as string[], writes: [] as string[], failReads: new Set<string>() }));
 vi.mock('@napi-rs/keyring', () => {
   const key = (service: string, account: string): string => `${service}::${account}`;
   class AsyncEntry {
     constructor(private service: string, private account: string) { keyring.calls++; }
-    async getPassword() { keyring.calls++; return keyring.store.get(key(this.service, this.account)) ?? null; }
-    async setPassword(value: string) { keyring.calls++; keyring.store.set(key(this.service, this.account), value); }
-    async deletePassword() { keyring.calls++; return keyring.store.delete(key(this.service, this.account)); }
-    async deleteCredential() { keyring.calls++; return keyring.store.delete(key(this.service, this.account)); }
+    async getPassword() {
+      keyring.calls++;
+      keyring.reads.push(this.account);
+      if (keyring.failReads.has(this.account)) throw new Error('access to the item was refused'); // a locked keychain, a refused prompt
+      return keyring.store.get(key(this.service, this.account)) ?? null;
+    }
+    async setPassword(value: string) { keyring.calls++; keyring.writes.push(`set ${this.account}`); keyring.store.set(key(this.service, this.account), value); }
+    async deletePassword() { keyring.calls++; keyring.writes.push(`delete ${this.account}`); return keyring.store.delete(key(this.service, this.account)); }
+    async deleteCredential() { keyring.calls++; keyring.writes.push(`delete ${this.account}`); return keyring.store.delete(key(this.service, this.account)); }
   }
   class Entry {
     constructor(private service: string, private account: string) { keyring.calls++; }
-    getPassword() { keyring.calls++; return keyring.store.get(key(this.service, this.account)) ?? null; }
+    getPassword() { keyring.calls++; keyring.reads.push(this.account); return keyring.store.get(key(this.service, this.account)) ?? null; }
     setPassword(value: string) { keyring.calls++; keyring.store.set(key(this.service, this.account), value); }
     deletePassword() { keyring.calls++; return keyring.store.delete(key(this.service, this.account)); }
     deleteCredential() { keyring.calls++; return keyring.store.delete(key(this.service, this.account)); }
@@ -33,6 +39,7 @@ import { DISPLAY_ORDER, resetProviderSource } from '../config/providerRegistry';
 import { allTemplateElements } from '../config/providerSeed';
 import { isYes, PROVIDER_USAGE, runProviderCommand } from './providerCommand';
 import type { ProviderIO } from './providerCommand';
+import { logger } from './logger';
 
 const KEY = 'sk-FAKE-providerRead-key-0123456789';
 const ENV_VALUE = 'sk-FAKE-providerRead-env-9876543210';
@@ -80,6 +87,9 @@ beforeEach(() => {
   rmSync(file(), { force: true });
   resetProviderSource();
   keyring.calls = 0;
+  keyring.reads.length = 0;
+  keyring.writes.length = 0;
+  keyring.failReads.clear();
 });
 afterEach(() => {
   for (const key of SAVED) config.set(key as never, saved[key] as never);
@@ -155,12 +165,97 @@ describe('list', () => {
     expect(JSON.parse(json.out[0])).toMatchObject({ file: 'unreadable', providers: [] });
   });
 
-  it('a key of Codeep 3 that is not adopted yet is shown as such, with the address the first start binds it to (not "no key")', async () => {
+  // Re-pinned in step 3.5c3b (Q11, L4; critic F11). Until then an index entry of Codeep 3 was shown as "a key from Codeep 3" whatever its record held, and this test
+  // seeded the index entry alone (no record at all) and pinned keyring.calls at 0. Now an entry is a key waiting only when its record holds a NON-EMPTY key: 3.14.0's
+  // /login stored '' for Ollama and the custom endpoint, and such a record is not a key; nothing is deleted. Telling '' from a key needs the record itself (in the
+  // keychain on macOS): it is the ONE keychain read of list and show, one per id that the old index names and that has no slot. Every other test of this file
+  // still pins keyring.calls at 0, and this one pins exactly which accounts were read.
+  it('a key of Codeep 3 that is not adopted yet is shown as such, with the address the first start binds it to; an EMPTY record of 3.14.0 is not, and nothing is deleted', async () => {
+    const ids = ['deepseek', 'ollama', 'custom'];
+    await withFile(provider('mine'), ...allTemplateElements().filter((e) => ids.includes((e as { id: string }).id)));
+    config.set('configuredProviderIds', ids);
+    const savedKeys = config.get('apiKeys');
+    keyring.store.set('codeep::api-key-deepseek', 'sk-FAKE-providerRead-3x-0123456789'); // a 3.x key in the keychain
+    keyring.store.set('codeep::api-key-ollama', ''); // 3.14.0's /login on Ollama, with a keychain
+    config.set('apiKeys', { ...(savedKeys ?? {}), custom: '' }); // 3.14.0's /login on custom, without one
+    try {
+      const plain = await run(['list']);
+      const text = plain.out.join('\n');
+      expect(text).toContain('a key from Codeep 3, bound at the first start to https://api.deepseek.com');
+      expect(text.split('a key from Codeep 3').length - 1).toBe(1);
+      expect(text).not.toContain('sk-FAKE-providerRead-3x');
+      // exactly the bare accounts of the three ids were read, and nothing was written: no probe item of utils/keychain.ts (review F-1)
+      expect(keyring.reads).toEqual(ids.map((id) => `api-key-${id}`));
+      expect(keyring.writes).toEqual([]);
+      const json = JSON.parse((await run(['list', '--json'])).out[0]) as { providers: Array<{ id: string; keyFromCodeep3: string | null }> };
+      const legacy = Object.fromEntries(json.providers.map((p) => [p.id, p.keyFromCodeep3]));
+      expect([legacy.deepseek, legacy.ollama, legacy.custom]).toEqual(['https://api.deepseek.com', null, null]);
+      // show reads the record of the id it shows, and no other (review F-1)
+      keyring.reads.length = 0;
+      const shown = JSON.parse((await run(['show', 'ollama', '--json'])).out.join('\n')) as { keyFromCodeep3: string | null };
+      expect(shown.keyFromCodeep3).toBeNull();
+      expect(keyring.reads).toEqual(['api-key-ollama']);
+      keyring.reads.length = 0;
+      expect(JSON.parse((await run(['show', 'deepseek', '--json'])).out.join('\n')).keyFromCodeep3).toBe('https://api.deepseek.com');
+      expect(keyring.reads).toEqual(['api-key-deepseek']);
+      expect(keyring.writes).toEqual([]);
+      // nothing was deleted or rewritten
+      expect(keyring.store.get('codeep::api-key-ollama')).toBe('');
+      expect(keyring.store.get('codeep::api-key-deepseek')).toBe('sk-FAKE-providerRead-3x-0123456789');
+      expect(config.get('configuredProviderIds')).toEqual(ids);
+      expect(config.get('apiKeys')?.custom).toBe('');
+      expect(config.get('configuredProviders')).toEqual([]);
+    } finally {
+      keyring.store.delete('codeep::api-key-deepseek');
+      keyring.store.delete('codeep::api-key-ollama');
+      config.set('apiKeys', savedKeys ?? {});
+    }
+  });
+
+  // Review C-5 and F-1 of step 3.5c3b: a keychain that cannot be read (locked over SSH, a refused access prompt) cannot tell '' from a key. The listing then keeps the
+  // answer it gave before Q11, "a key from Codeep 3", and never says "no key stored" for a key that may be waiting; an id whose OWN plaintext entry is '' stays hidden
+  // (3.14.0 wrote it there without a keychain). No log line is written and no probe item.
+  it('a 3.x record the keychain cannot read is still "a key from Codeep 3" (never "no key stored"); its own empty plaintext entry is not; no log, no write', async () => {
+    const ids = ['deepseek', 'custom'];
+    await withFile(provider('mine'), ...allTemplateElements().filter((e) => ids.includes((e as { id: string }).id)));
+    config.set('configuredProviderIds', ids);
+    const savedKeys = config.get('apiKeys');
+    keyring.store.set('codeep::api-key-deepseek', 'sk-FAKE-providerRead-3x-0123456789');
+    config.set('apiKeys', { ...(savedKeys ?? {}), custom: '' });
+    keyring.failReads.add('api-key-deepseek');
+    keyring.failReads.add('api-key-custom');
+    const warn = vi.spyOn(logger, 'warn');
+    const debug = vi.spyOn(logger, 'debug');
+    try {
+      const json = JSON.parse((await run(['list', '--json'])).out[0]) as { providers: Array<{ id: string; keyFromCodeep3: string | null }> };
+      const legacy = Object.fromEntries(json.providers.map((p) => [p.id, p.keyFromCodeep3]));
+      expect([legacy.deepseek, legacy.custom]).toEqual(['https://api.deepseek.com', null]);
+      const text = (await run(['list'])).out.join('\n');
+      expect(text).toContain('a key from Codeep 3, bound at the first start to https://api.deepseek.com');
+      expect(JSON.parse((await run(['show', 'deepseek', '--json'])).out.join('\n')).keyFromCodeep3).toBe('https://api.deepseek.com');
+      expect(keyring.reads).toEqual(['api-key-deepseek', 'api-key-custom', 'api-key-deepseek', 'api-key-custom', 'api-key-deepseek']);
+      expect(keyring.writes).toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).not.toHaveBeenCalled();
+      expect(keyring.store.get('codeep::api-key-deepseek')).toBe('sk-FAKE-providerRead-3x-0123456789');
+    } finally {
+      warn.mockRestore();
+      debug.mockRestore();
+      keyring.store.delete('codeep::api-key-deepseek');
+      config.set('apiKeys', savedKeys ?? {});
+    }
+  });
+
+  it('an id with a slot, or one the old index does not name, makes list read no record (3.5b2 O12 for everything but Q11)', async () => {
     await withFile(provider('mine'), ...allTemplateElements().filter((e) => (e as { id: string }).id === 'deepseek'));
-    config.set('configuredProviderIds', ['deepseek']);
+    await setApiKey(KEY, 'mine', 'https://mine.example');
+    config.set('configuredProviderIds', ['mine']); // named by the old index too, but it has a slot: not a key of Codeep 3
+    keyring.calls = 0;
+    keyring.reads.length = 0;
     const { out } = await run(['list']);
-    expect(out.join('\n')).toContain('a key from Codeep 3, bound at the first start to https://api.deepseek.com');
+    expect(out.join('\n')).not.toContain('a key from Codeep 3');
     expect(keyring.calls).toBe(0);
+    expect(keyring.reads).toEqual([]);
   });
 
   // Re-pinned in step 3.6a O6: until then a setting of Codeep 3 decided the address of openai, ollama and custom ("in use: address set by customBaseUrl"). No setting decides it

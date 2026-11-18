@@ -510,3 +510,72 @@ describe.skipIf(process.platform === 'win32')('plaintext fallback: a key is stor
     await expect(createSecureStorage(config).setApiKey('telegram', 'token')).rejects.toBeInstanceOf(KeyNotStoredError);
   });
 });
+
+// Step 3.5c3b L6: the one-time note about keys of the old keytar backend named a command that does not exist (`/login <provider> <key>`); /login takes no
+// arguments. The note is only given off macOS, so the platform is put in the test's hands (on this Mac it would never be reached).
+describe('the keytar note names the /login that exists (step 3.5c3b L6)', () => {
+  it('off macOS, a key the keychain does not hold, a secured store: one warning that says /login, without arguments', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    try {
+      mockLogger.warn.mockClear();
+      const storage = createSecureStorage(makeFakeConfig({ keysSecured: true }));
+      expect(await storage.getApiKey('openai')).toBeNull();
+      const notes = mockLogger.warn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('keytar'));
+      expect(notes).toEqual([`API keys saved by Codeep ${String.fromCodePoint(0x2264)} 2.14 (keytar) can't be read by the new keychain backend on this OS. Re-add the affected key with /login ${String.fromCodePoint(0x2014)} it will be stored under the new backend.`]);
+      expect(notes[0]).not.toContain('<provider>');
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+});
+
+// Step 3.5c3b review F-1, C-5: the read that `codeep provider list` and `show` make of a 3.x record. It writes nothing (no probe item), logs nothing, and says whether
+// the keychain answered for the item, so a keychain that cannot be read is never taken for "no key".
+describe('SmartStorage.readWithoutProbe (step 3.5c3b review F-1, C-5)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+  const accounts = (): string[] => mockEntryFactory.make.mock.calls.map((c) => String(c[1]));
+
+  it('a value, no item, an empty value: the keychain answered; no probe item is written, nothing is logged', async () => {
+    mockStore.set('api-key-a', 'sk-kc');
+    mockStore.set('api-key-c', '');
+    const storage = createSecureStorage(makeFakeConfig());
+    expect(await storage.readWithoutProbe!('a')).toEqual({ value: 'sk-kc', answered: true });
+    expect(await storage.readWithoutProbe!('b')).toEqual({ value: null, answered: true });
+    expect(await storage.readWithoutProbe!('c')).toEqual({ value: null, answered: true });
+    expect(accounts()).toEqual(['api-key-a', 'api-key-b', 'api-key-c']);
+    expect([...mockStore.keys()].sort()).toEqual(['api-key-a', 'api-key-c']);
+    expect(mockLogger.debug).not.toHaveBeenCalled();
+    expect(mockLogger.warn).not.toHaveBeenCalled();
+  });
+
+  it('the keychain holds nothing and the plaintext map holds the key: that value, and the keychain answered', async () => {
+    const storage = createSecureStorage(makeFakeConfig({ apiKeys: { a: 'sk-plain' } }));
+    expect(await storage.readWithoutProbe!('a')).toEqual({ value: 'sk-plain', answered: true });
+  });
+
+  it('a read that fails gives no answer (the plaintext map is still read) and no log line; a "no matching entry" error is an answer', async () => {
+    mockEntryFactory.overrides.set('api-key-a', { getPassword: async () => { throw new Error('User interaction is not allowed.'); } });
+    mockEntryFactory.overrides.set('api-key-b', { getPassword: async () => { throw new Error('No matching entry found in secure storage'); } });
+    mockEntryFactory.overrides.set('api-key-c', { getPassword: async () => { throw new Error('User interaction is not allowed.'); } });
+    const storage = createSecureStorage(makeFakeConfig({ apiKeys: { a: 'sk-plain' } }));
+    expect(await storage.readWithoutProbe!('a')).toEqual({ value: 'sk-plain', answered: false });
+    expect(await storage.readWithoutProbe!('b')).toEqual({ value: null, answered: true });
+    expect(await storage.readWithoutProbe!('c')).toEqual({ value: null, answered: false });
+    expect(mockLogger.debug).not.toHaveBeenCalled();
+    expect(mockLogger.warn).not.toHaveBeenCalled();
+  });
+
+  it('a keychain this process already found unusable is not asked: no answer, the plaintext map only', async () => {
+    mockEntryFactory.overrides.set('__codeep_test__', { setPassword: () => { throw new Error('no keychain'); } });
+    const storage = createSecureStorage(makeFakeConfig({ apiKeys: { a: 'sk-plain' } }));
+    expect(await storage.isKeychainAvailable!()).toBe(false);
+    mockEntryFactory.make.mockClear();
+    mockStore.set('api-key-a', 'sk-kc');
+    expect(await storage.readWithoutProbe!('a')).toEqual({ value: 'sk-plain', answered: false });
+    expect(await storage.readWithoutProbe!('b')).toEqual({ value: null, answered: false });
+    expect(accounts()).toEqual([]);
+  });
+});

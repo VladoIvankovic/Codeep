@@ -146,7 +146,13 @@ function oneNow(id: string, c: Ctx): string {
   return origin === null ? '' : adoptableNow(id, c.subject, c.state);
 }
 
-const NO_ADDRESS_TEXT = (id: string): string => `throw: The key was not saved: ${id} has no valid address to bind it to. Check its address in the settings.`;
+/** The id shape a command can hold (the loader's), written out here: the no-address sentence names `codeep provider set-url <id>` only for such an id (step 3.5c3b L6). */
+const PASTABLE_ID_SHAPE = /^[a-z0-9][a-z0-9._-]{0,47}$/;
+/** The no-address refusal of a `set` (step 3.5c3b L6, critic N5), in the corpus's form (`throw: ` and the first 160 characters of the message, keys.ts). */
+const NO_ADDRESS_TEXT = (id: string): string => {
+  const how = PASTABLE_ID_SHAPE.test(id) ? `Change it with: codeep provider set-url ${id} "<address>"` : 'Change its address in providers.json.';
+  return `throw: ${`The key was not saved: ${id} has no valid address to bind it to. ${how}`.slice(0, 160)}`;
+};
 const NO_KEY_TEXT = 'throw: API key not configured';
 
 /**

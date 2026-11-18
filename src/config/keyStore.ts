@@ -41,11 +41,24 @@
  * THE FILE MODE (decision L11) is checked by the plaintext layer itself (utils/keychain.ts `FallbackStorage`, config/configStore.ts): a
  * bound record that cannot be stored there is not stored, and `set` throws the typed error `KeyNotStoredError`, which the callers print.
  */
-import { isApproved, normalizeTriples, withTriple, withoutTriple } from './keyApproval';
+import { autoApproved, isApproved, isListed, normalizeTriples, PASTABLE_ID, withTriple, withoutTriple } from './keyApproval';
 import type { ApprovedTriple } from './keyApproval';
 import { KeyNotStoredError } from './configStore';
 import type { ConfigStoreKind } from './configStore';
 import { idOfSlot, parseSlot, slotOf } from './keyOrigin';
+import { safeText } from '../providers/util';
+
+/**
+ * The sentence of a key that has no slot (step 3.5c3b L6, critic N5): it names the id through safeText and says how to give the provider an address: the command
+ * when the id can be pasted into one (the id only inside the command), else the file.
+ */
+export function noAddressSentence(id: string): string {
+  const how = PASTABLE_ID.test(id) ? `Change it with: codeep provider set-url ${id} "<address>"` : 'Change its address in providers.json.';
+  return `The key was not saved: ${safeText(id)} has no valid address to bind it to. ${how}`;
+}
+
+/** Step 3.5c3b L4: an empty key is never stored (3.14.0's /login stored '' for Ollama and the custom endpoint). */
+export const EMPTY_KEY_SENTENCE = 'An empty key is not stored.';
 
 /** The part of utils/keychain.ts's `SecureStorage` this module needs (a name is opaque to it). */
 export interface KeyBackend {
@@ -56,6 +69,8 @@ export interface KeyBackend {
   /** `hasApiKey` that THROWS when the keychain read fails (utils/keychain.ts SmartStorage); optional: without it `hasApiKey` is used. */
   hasApiKeyStrict?(name: string): Promise<boolean>;
   isKeychainAvailable?(): Promise<boolean>;
+  /** The record without the keychain probe and without a log line, and whether the keychain answered for it (utils/keychain.ts SmartStorage); optional. */
+  readWithoutProbe?(name: string): Promise<{ value: string | null; answered: boolean }>;
 }
 
 export interface KeyConfig {
@@ -107,13 +122,31 @@ export interface KeyStore {
   envKey(providerId: string, origin: string | null): string;
   /** The first variable of `envKey` that is set and non-empty but NOT approved for (id, origin), or null. Its name only, never the value. */
   unapprovedVariable(providerId: string, origin: string | null): string | null;
+  /**
+   * The variable `envKey` reads for (id, origin): the first that is set, non-empty, approved and not withheld, or null (step 3.5c3b L5: the mirror of `envKey`,
+   * which returns its VALUE). Its name only, never the value.
+   */
+  approvedVariable(providerId: string, origin: string | null): string | null;
+  /**
+   * Whether the triple is approved by the standard configuration's list (what `codeep keys revoke` removes): not only for this session, and not the automatic
+   * approval of a built-in template at its own address (that one cannot be revoked).
+   */
+  revocableApproval(providerId: string, origin: string | null, variable: string): boolean;
+  /**
+   * Whether the 3.x record of the id (the bare `api-key-<id>` keychain account, the plaintext `apiKeys[<id>]`, the `providerApiKeys` entry, z.ai's single field)
+   * may hold a key waiting for adoption (step 3.5c3b L4, Q11): true for a NON-EMPTY key; false when the records answer with none (3.14.0's /login stored '' for
+   * Ollama and the custom endpoint: such a record is no key). A keychain that cannot be read cannot tell, and then the answer is true, as before Q11 (review C-5),
+   * unless the plaintext map holds an entry of its own for the id. Reads with the backend's `readWithoutProbe` when it has one (no probe item is written, no log
+   * line: review F-1); adopts, writes and deletes nothing.
+   */
+  legacyKeyHeld(providerId: string): Promise<boolean>;
   /** `get`, after adopting the provider's old record and reading the slot into the cache. */
   load(providerId: string, origin: string | null): Promise<string>;
   /** The key stored for the slot (after adoption), never the environment's; the cache is left alone. */
   loadStored(providerId: string, origin: string | null): Promise<string>;
   /** Adopt every provider the old stores name, sweep bound plaintext into the keychain, and read every slot of the index into the cache. */
   loadAll(): Promise<void>;
-  /** Store a key for the slot (cache first, then the secure storage, then the index). Throws `KeyNotStoredError` when there is no slot or the key cannot be kept. */
+  /** Store a key for the slot (cache first, then the secure storage, then the index). Throws `KeyNotStoredError` when the key is empty, there is no slot, or the key cannot be kept. */
   set(key: string, providerId: string, origin: string | null): Promise<void>;
   /** Remove every slot of the provider (any origin) and its old records, and the old plaintext fields; true once nothing is left. */
   clear(providerId: string): Promise<boolean>;
@@ -181,6 +214,24 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
       if (hasOwn(env, name) && nonEmpty(env[name]) && deps.envWithheld?.(id, origin, name) !== true && !approved(id, origin, name)) return name;
     }
     return null;
+  }
+
+  // the mirror of envKey, line for line, that names the variable instead of returning its value (keyStore.approved.test.ts holds the two together)
+  function approvedVariable(id: string, origin: string | null): string | null {
+    if (slotOf(id, origin) === null) return null;
+    const env = deps.env();
+    for (const name of deps.envNames(id)) {
+      if (!hasOwn(env, name)) continue;
+      if (deps.envWithheld?.(id, origin, name) === true) continue;
+      const value = env[name];
+      if (nonEmpty(value) && approved(id, origin, name)) return name;
+    }
+    return null;
+  }
+
+  function revocableApproval(id: string, origin: string | null, variable: string): boolean {
+    if (deps.kind() === 'ephemeral' || autoApproved(id, origin, variable)) return false;
+    return isListed(normalizeTriples(config.get('approvedEnvKeys')), id, origin, variable);
   }
 
   function get(id: string, origin: string | null): string {
@@ -312,6 +363,24 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
     return run;
   }
 
+  /** The records `adopt` reads, in its order, and nothing else: whether a 3.x record of the id may hold a key waiting for adoption (see KeyStore.legacyKeyHeld). */
+  async function legacyKeyHeld(id: string): Promise<boolean> {
+    const backend = deps.secure();
+    let stored: string | null = null;
+    let answered = false;
+    try {
+      // the keychain account `api-key-<id>`, then the plaintext map entry `apiKeys[<id>]`; '' in the keychain reads as none
+      if (backend.readWithoutProbe) ({ value: stored, answered } = await backend.readWithoutProbe(id));
+      else { stored = await backend.getApiKey(id); answered = true; }
+    } catch { /* cannot tell */ }
+    if (nonEmpty(stored)) return true;
+    if (legacyArray().some((e) => e && e.providerId === id && nonEmpty(e.apiKey))) return true;
+    if (id === 'z.ai' && legacySingle() !== '') return true;
+    // a keychain that gave no answer may still hold the key (locked, an access prompt refused): the old index's answer stands (review C-5), unless the plaintext map
+    // holds the id's own entry (3.14.0 wrote its '' there when it had no keychain)
+    return !answered && !hasOwn(oldMap(), id);
+  }
+
   /**
    * Bound plaintext entries are moved into the keychain when it is usable (the old sweep, for slots only: an old-style PROVIDER entry is never touched, it stays for a
    * rollback to 3.x). The credentials that are not providers' keys (the Telegram bot token) are moved too (review C-7): nothing adopts them, they have no old twin to keep
@@ -385,10 +454,9 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
   // ---------------------------------------------------------------- writing
 
   async function set(key: string, id: string, origin: string | null): Promise<void> {
+    if (key === '') throw new KeyNotStoredError(EMPTY_KEY_SENTENCE);
     const slot = slotOf(id, origin);
-    if (slot === null) {
-      throw new KeyNotStoredError(`The key was not saved: ${id} has no valid address to bind it to. Check its address in the settings.`);
-    }
+    if (slot === null) throw new KeyNotStoredError(noAddressSentence(id));
     // The synchronous cache is updated first, so callers that fire and forget still see the key at once; a failure below is thrown for them to report.
     cache.set(slot, key);
     await deps.secure().setApiKey(slot, key);
@@ -509,6 +577,9 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
     get,
     envKey,
     unapprovedVariable,
+    approvedVariable,
+    revocableApproval,
+    legacyKeyHeld,
     load,
     loadStored,
     loadAll,

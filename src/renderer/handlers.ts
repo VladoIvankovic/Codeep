@@ -348,7 +348,14 @@ export interface LoginProvider {
   id: string;
   name: string;
   subscribeUrl?: string;
+  /** No key is required (auth `none` or `bearer-optional` of the entry in use; step 3.5c3b L1). */
   noApiKey?: boolean;
+  /** The key is optional (auth `bearer-optional`): the key step opens and an empty Enter stores nothing. Absent otherwise. */
+  keyOptional?: boolean;
+  /** The origin a key is bound to (keyOriginOf when /login opened), null when the provider has none. Absent on the Telegram token's item. */
+  keyOrigin?: string | null;
+  /** Why the provider is refused (it cannot be selected, or has no address): Enter does nothing new, the line under the title says it. */
+  refusal?: string;
 }
 
 export interface LoginHandlerContext {
@@ -356,6 +363,8 @@ export interface LoginHandlerContext {
   providerIndex: number;
   providers: LoginProvider[];
   apiKey: string;
+  /** The panel asks for one secret (App.showSecret, the Telegram token): Esc on the key step closes it instead of going back to a list of one. */
+  secret?: boolean;
   setStep(v: 'provider' | 'apikey'): void;
   setProviderIndex(v: number): void;
   setApiKey(v: string): void;
@@ -377,14 +386,19 @@ export function handleLoginKey(event: KeyEvent, ctx: LoginHandlerContext): void 
       return;
     }
     if (event.key === 'down') {
-      ctx.setProviderIndex(Math.min(ctx.providers.length - 1, ctx.providerIndex + 1));
+      ctx.setProviderIndex(Math.max(0, Math.min(ctx.providers.length - 1, ctx.providerIndex + 1)));
       ctx.render();
       return;
     }
     if (event.key === 'enter') {
       const selected = ctx.providers[ctx.providerIndex];
-      if (selected?.noApiKey) {
-        // No API key needed (e.g. Ollama) — close immediately
+      // nothing to pick (an empty list), or a refused provider: the line under the title already says why (step 3.5c3b L2)
+      if (selected === undefined || selected.refusal !== undefined) {
+        ctx.render();
+        return;
+      }
+      if (selected.noApiKey && !selected.keyOptional) {
+        // auth `none` (Ollama): no key step, nothing is stored (L4)
         ctx.close({ providerId: selected.id, apiKey: '' });
         ctx.render();
       } else {
@@ -399,6 +413,11 @@ export function handleLoginKey(event: KeyEvent, ctx: LoginHandlerContext): void 
 
   // apikey step
   if (event.key === 'escape') {
+    if (ctx.secret) {
+      ctx.close(null); // the Telegram token: there is no list to go back to (step 3.5c3b L2, critic F7)
+      ctx.render();
+      return;
+    }
     ctx.setStep('provider');
     ctx.setApiKey('');
     ctx.setError('');
@@ -407,6 +426,14 @@ export function handleLoginKey(event: KeyEvent, ctx: LoginHandlerContext): void 
   }
 
   if (event.key === 'enter') {
+    const selected = ctx.providers[ctx.providerIndex];
+    if (selected === undefined) { ctx.render(); return; }
+    if (ctx.apiKey === '' && selected.keyOptional === true && !ctx.secret) {
+      // `bearer-optional` (the custom endpoint): an empty Enter stores nothing; the callback says what stays (L4)
+      ctx.close({ providerId: selected.id, apiKey: '' });
+      ctx.render();
+      return;
+    }
     if (ctx.apiKey.length < 10) {
       ctx.setError('API key too short (min 10 characters)');
       ctx.render();

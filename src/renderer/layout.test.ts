@@ -26,6 +26,7 @@ function snapshot(overrides: Partial<LayoutSnapshot> = {}): LayoutSnapshot {
     loginOpen: false,
     loginStep: 'provider',
     loginProviderCount: 0,
+    loginNoteRows: 0,
     menuOpen: false,
     menuItemCount: 0,
     settingsOpen: false,
@@ -89,18 +90,28 @@ describe('bottomPanelHeight', () => {
     expect(bottomPanelHeight(snapshot({ exportOpen: true }))).toBe(10);
   });
 
-  it('scales the logout picker, capped at 12', () => {
-    expect(bottomPanelHeight(snapshot({ logoutOpen: true, logoutProviderCount: 2 }))).toBe(8);
-    expect(bottomPanelHeight(snapshot({ logoutOpen: true, logoutProviderCount: 100 }))).toBe(12);
+  // Re-pinned in step 3.5c3b (L5): the picker holds its title, a window of at most 7 providers, "Logout from all providers", "Cancel" and the hint
+  // (it was min(n + 6, 12): the hint never fitted, and from 8 providers "Cancel" fell off too)
+  it('scales the logout picker: a window of at most 7 providers plus 7 fixed rows, so the hint is always inside', () => {
+    expect(bottomPanelHeight(snapshot({ logoutOpen: true, logoutProviderCount: 2 }))).toBe(9);
+    expect(bottomPanelHeight(snapshot({ logoutOpen: true, logoutProviderCount: 7 }))).toBe(14);
+    expect(bottomPanelHeight(snapshot({ logoutOpen: true, logoutProviderCount: 100 }))).toBe(14);
   });
 
-  it('returns 8 for the login apikey step', () => {
+  // Re-pinned in step 3.5c3b (L2): the lines under the heading (the address, the http:// warning) are rows of the panel too
+  it('returns 8 for the login apikey step, plus the rows of the lines under its heading', () => {
     expect(bottomPanelHeight(snapshot({ loginOpen: true, loginStep: 'apikey' }))).toBe(8);
+    expect(bottomPanelHeight(snapshot({ loginOpen: true, loginStep: 'apikey', loginNoteRows: 3 }))).toBe(11);
   });
 
-  it('scales the login provider step, capped at 14', () => {
+  // Re-pinned in step 3.5c3b (L2): was min(n + 5, 14), which with 24 providers left the hint and the mark below index 10 off the panel
+  it('scales the login provider step: the list window gets what the lines under the title leave of 16 rows, at least 3', () => {
     expect(bottomPanelHeight(snapshot({ loginOpen: true, loginStep: 'provider', loginProviderCount: 4 }))).toBe(9);
-    expect(bottomPanelHeight(snapshot({ loginOpen: true, loginStep: 'provider', loginProviderCount: 100 }))).toBe(14);
+    expect(bottomPanelHeight(snapshot({ loginOpen: true, loginStep: 'provider', loginProviderCount: 100 }))).toBe(16);
+    expect(bottomPanelHeight(snapshot({ loginOpen: true, loginStep: 'provider', loginProviderCount: 24, loginNoteRows: 2 }))).toBe(16);
+    expect(bottomPanelHeight(snapshot({ loginOpen: true, loginStep: 'provider', loginProviderCount: 24, loginNoteRows: 4 }))).toBe(16);
+    expect(bottomPanelHeight(snapshot({ loginOpen: true, loginStep: 'provider', loginProviderCount: 24, loginNoteRows: 10 }))).toBe(18);
+    expect(bottomPanelHeight(snapshot({ loginOpen: true, loginStep: 'provider', loginProviderCount: 0 }))).toBe(5);
   });
 
   it('scales the menu, capped at 14', () => {

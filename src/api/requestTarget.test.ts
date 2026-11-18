@@ -34,6 +34,7 @@ vi.mock('../config/index', async () => {
   // The Anthropic-protocol address is the registry's entry (what the real resolveBaseUrl does for it); the OpenAI one comes from `cfg.urls`
   const { defaultBaseUrlFor } = await import('../config/providerRequest');
   const { missingKeySentence } = await import('../config/keyApproval');
+  const { providerInfo } = await import('../config/providerRegistry');
   const { validTemperature } = await import('../config/temperature');
   const config = { get: vi.fn((k: string) => cfg.values[k]) };
   return {
@@ -47,8 +48,9 @@ vi.mock('../config/index', async () => {
   withheldEnvReason: vi.fn(() => null),
   storedKeyOrigins: vi.fn((id: string) => cfg.slots[id] ?? []),
   // the pure sentence is the real one (keyApproval.ts); the facts it is given are this file's (slots, unapproved)
+  // step 3.5c3b L6: the provider is named as the real keyMissingMessage names it (the registry's display name)
   keyMissingMessage: vi.fn((id: string, origin: string | null) => missingKeySentence({
-    providerId: id, origin, unapprovedVariable: origin === null ? null : cfg.unapproved[id] ?? null, otherOrigin: origin === null ? null : (cfg.slots[id] ?? []).find((o) => o !== origin) ?? null,
+    providerId: id, providerName: providerInfo(id)?.name ?? id, origin, unapprovedVariable: origin === null ? null : cfg.unapproved[id] ?? null, otherOrigin: origin === null ? null : (cfg.slots[id] ?? []).find((o) => o !== origin) ?? null,
   })),
   resolveBaseUrl: vi.fn((id: string, protocol?: string) => (protocol === 'anthropic' ? defaultBaseUrlFor(id, 'anthropic') : cfg.urls[id] ?? null)),
   describeUnsendableKey: vi.fn(() => null),
@@ -626,7 +628,8 @@ describe('the key is the key of (provider, origin of the address) (step 3.4, L3,
     const error = await chat('hello').catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).status).toBe(401);
-    expect((error as Error).message).toBe('A key is stored for deepseek at https://old.example.test, not for https://a.example.test. Run /login to store one for this address.');
+    // Re-pinned in step 3.5c3b (L6, Q9): the prose names the provider, not its id
+    expect((error as Error).message).toBe('A key is stored for DeepSeek at https://old.example.test, not for https://a.example.test. Run /login to store one for this address.');
     expect(calls).toHaveLength(0);
   });
 
@@ -1006,7 +1009,8 @@ describe('the sentence for a request with no key says why, in the order of the s
     return (await chat('hello').catch((e: unknown) => e)) as ApiError;
   };
   const VARIABLE = `DEEPSEEK_API_KEY is set but is not approved for ${ORIGIN}. Approve it with \`codeep keys approve deepseek ${ORIGIN} DEEPSEEK_API_KEY\`, or run /login to store a key for this address.`;
-  const OTHER = `A key is stored for deepseek at https://old.example.test, not for ${ORIGIN}. Run /login to store one for this address.`;
+  // Re-pinned in step 3.5c3b (L6, Q9): the prose names the provider, not its id
+  const OTHER = `A key is stored for DeepSeek at https://old.example.test, not for ${ORIGIN}. Run /login to store one for this address.`;
 
   it('a variable that is set and not approved comes first, as an ApiError 401, before anything is sent', async () => {
     useConfig(A);

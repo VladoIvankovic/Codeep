@@ -85,7 +85,7 @@ import { MCP_MARKETPLACE } from '../utils/mcpMarketplace';
 import { loadCustomSkills, getSkippedCustomSkills } from '../utils/skills';
 import { createCheckpoint } from '../utils/checkpoints';
 import { forgetSessionPermissions, sessionPermissionMemory } from '../utils/permissionScope';
-import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from '../config/providerRegistry';
+import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource, UNUSABLE_RESPONSES_ONLY } from '../config/providerRegistry';
 import type { ProviderSource } from '../config/providerRegistry';
 import { sourceOfElements } from '../config/providerFile';
 import { migratedElements } from '../config/providerMigration';
@@ -1643,10 +1643,13 @@ describe('provider identity in the slash commands comes from the registry', () =
     const { ctx, shown } = pickers(projectDir);
     await handleCommand('login', [], ctx);
     const items = shown[0].args[0] as Array<Record<string, unknown>>;
+    // Re-pinned in step 3.5c3b (L1): every item also says where a key for it is bound (keyOrigin); keyOptional and refusal are there only when they hold
     expect(items.slice(0, 2)).toEqual([
-      { id: 'linked-x', name: 'Name of linked-x', description: '', subscribeUrl: 'https://keys.example.test/new', noApiKey: false },
-      { id: 'keyless-x', name: 'Name of keyless-x', description: 'd', subscribeUrl: undefined, noApiKey: true },
+      { id: 'linked-x', name: 'Name of linked-x', description: '', subscribeUrl: 'https://keys.example.test/new', noApiKey: false, keyOrigin: 'https://x.example.test' },
+      { id: 'keyless-x', name: 'Name of keyless-x', description: 'd', subscribeUrl: undefined, noApiKey: true, keyOrigin: 'https://x.example.test' },
     ]);
+    expect(Object.keys(items[0])).not.toContain('keyOptional');
+    expect(Object.keys(items[0])).not.toContain('refusal');
     const builtIn = items.find((i) => i.id === 'z.ai')!;
     expect(builtIn.subscribeUrl).toBe('https://z.ai/subscribe'); // the referral query of 3.14.0 is gone (SCHEMA 20 Q11)
   });
@@ -1780,21 +1783,46 @@ describe('provider identity in the slash commands comes from the registry', () =
       await clearApiKey('deepseek');
     });
 
-    it('/login says WHY a key could not be kept when the store gives a reason (a typed KeyNotStoredError), and keeps the old sentence otherwise', async () => {
-      const { ctx, notices } = makeCtx(projectDir);
-      let answered: Promise<void> | undefined;
-      // a provider the CLI cannot select is refused before anything is stored (E12); a provider whose address has no origin makes setApiKey throw the typed error
+    // Re-pinned in step 3.5c3b (L3, critic N1): until then this pinned that the provider was SWITCHED and only then the store refused the key ("The key was
+    // not saved: deepseek has no valid address ..."). Now an address that is null when Enter is pressed is refused before anything changes, with the sentence of
+    // the list (L1.2); the typed refusal of the store still reaches the user word for word, and any other failure keeps the old sentence (the second half).
+    it('/login refuses a null address before switching or storing; a typed refusal of the store (KeyNotStoredError) is shown word for word, any other failure keeps the old sentence', async () => {
+      config.set('provider', 'z.ai');
+      config.set('protocol', 'openai');
+      config.set('model', 'kept-model');
+      await clearApiKey('deepseek');
       const index = await import('../config/index');
-      const spy = vi.spyOn(index, 'keyOriginOf').mockReturnValue(null);
-      try {
-        (ctx.app as unknown as { showLogin: unknown }).showLogin = vi.fn((_p: unknown, cb: (r: { providerId: string; apiKey: string } | null) => Promise<void>) => { answered = cb({ providerId: 'deepseek', apiKey: 'sk-login-0123456789' }); });
-        await handleCommand('login', [], ctx);
+      const login = async (apiKey: string) => {
+        const run = makeCtx(projectDir);
+        let answered: Promise<void> | undefined;
+        (run.ctx.app as unknown as { showLogin: unknown }).showLogin = vi.fn((_p: unknown, cb: (r: { providerId: string; apiKey: string } | null) => Promise<void>) => { answered = cb({ providerId: 'deepseek', apiKey }); });
+        await handleCommand('login', [], run.ctx);
         await answered;
+        return run;
+      };
+      const spy = vi.spyOn(index, 'keyOriginOf').mockReturnValue(null);
+      let nullRun: Awaited<ReturnType<typeof login>>;
+      try {
+        nullRun = await login('sk-login-0123456789');
       } finally {
         spy.mockRestore();
       }
-      expect(notices.some((n) => n.startsWith('The key was not saved: deepseek has no valid address'))).toBe(true);
-      expect(notices).not.toContain('Logged in successfully');
+      expect(nullRun.messages.map((m) => m.content)).toEqual(['DeepSeek has no address a key can be bound to. Change it with: codeep provider set-url deepseek "<address>"']);
+      expect(nullRun.notices).toEqual([]);
+      expect([config.get('provider'), config.get('protocol'), config.get('model')]).toEqual(['z.ai', 'openai', 'kept-model']);
+      expect(index.storedKeyOrigins('deepseek')).toEqual([]);
+      // the store's own refusal, word for word; and the old sentence for anything else
+      const { KeyNotStoredError } = await import('../config/configStore');
+      const refuse = vi.spyOn(index, 'setApiKey').mockRejectedValueOnce(new KeyNotStoredError('The key was not saved: a reason of the store.')).mockRejectedValueOnce(new Error('boom'));
+      try {
+        const typed = await login('sk-login-0123456789');
+        expect(typed.notices).toEqual(['The key was not saved: a reason of the store.']);
+        config.set('provider', 'z.ai');
+        const other = await login('sk-login-0123456789');
+        expect(other.notices).toEqual(['Could not save the API key (secure storage unavailable).']);
+      } finally {
+        refuse.mockRestore();
+      }
     });
 
     // Re-pinned in step 3.5c1: the static picker's title names the provider and the count ("Select <name> model (<n>)", one set of texts).
@@ -2008,16 +2036,24 @@ describe('/thinking, /login and /rewind ask the registry for the protocol and th
   });
 
   describe('/login: the typed key is saved under the provider that was selected, or not at all', () => {
+    // Re-pinned in step 3.5c3b (L1, L3): the provider is refused in the list already (its item carries the refusal, the panel shows it under the title and Enter
+    // does nothing), and a callback that still gets it refuses it first, in the words of /provider, before anything is switched or stored. Until then the
+    // refusal was setProvider's "Could not switch to resp-only: ..." with the raw id; those words (now with the name) are pinned in commands.login.test.ts.
     it('a provider the CLI cannot select (it offers no protocol it can store) leaves the active provider in place, says so and saves nothing', async () => {
       setProviderSource(sourceWith([providerOnly('resp-only', [{ protocol: 'openai-responses', baseUrl: 'https://x.example.test/v1' }])]));
       config.set('provider', 'anthropic');
       config.set('model', 'before');
-      const { ctx, notices, shown } = pickers(projectDir);
+      const { ctx, notices, messages, shown } = pickers(projectDir);
       await handleCommand('login', [], ctx);
       expect(shown[0].what).toBe('showLogin');
+      const sentence = `Name of resp-only cannot be selected: ${UNUSABLE_RESPONSES_ONLY}.`;
+      const item = (shown[0].args[0] as Array<{ id: string; refusal?: string; keyOrigin?: string | null }>).find((i) => i.id === 'resp-only');
+      expect(item?.refusal).toBe(sentence);
+      expect(item?.keyOrigin).toBeNull();
       const callback = shown[0].args[1] as (r: { providerId: string; apiKey: string } | null) => Promise<void>;
       await callback({ providerId: 'resp-only', apiKey: 'sk-test-0123456789' });
-      expect(notices).toEqual(['Could not switch to resp-only: the CLI cannot use that provider. Nothing was saved.']);
+      expect(messages.map((m) => m.content)).toEqual([sentence]);
+      expect(notices).toEqual([]);
       expect(config.get('provider')).toBe('anthropic');
       expect(config.get('model')).toBe('before');
       expect(notices).not.toContain('Logged in successfully');
@@ -2038,6 +2074,8 @@ describe('/thinking, /login and /rewind ask the registry for the protocol and th
   describe('/logout: moving on to another provider never claims a provider the CLI cannot select (E12)', () => {
     const respOnly = (): ProviderConfig => providerOnly('resp-only', [{ protocol: 'openai-responses', baseUrl: 'https://x.example.test/v1' }]);
     afterEach(async () => { for (const id of ['cur-x', 'resp-only', 'ok-x']) await clearApiKey(id); });
+    /** The system messages of the last logoutOf (step 3.5c3b: a sentence longer than the status bar goes into the chat). */
+    let lastMessages: Array<{ role: string; content: string }> = [];
     const logoutOf = async (current: string, pick: string) => {
       config.set('provider', current);
       const run = makeCtx(projectDir);
@@ -2045,6 +2083,7 @@ describe('/thinking, /login and /rewind ask the registry for the protocol and th
       (run.ctx.app as unknown as { showLogoutPicker: unknown }).showLogoutPicker = vi.fn((_p: unknown, onPick: (id: string) => Promise<void>) => { answered = onPick(pick); });
       await handleCommand('logout', [], run.ctx);
       await answered;
+      lastMessages = run.messages;
       return run.notices;
     };
 
@@ -2065,6 +2104,8 @@ describe('/thinking, /login and /rewind ask the registry for the protocol and th
       expect(notices.some((n) => n.startsWith('Switched to'))).toBe(false);
       expect(notices.some((n) => n.startsWith('No providers configured'))).toBe(false);
       expect(notices.some((n) => n.startsWith('Logged out from'))).toBe(true);
+      // extended in step 3.5c3b (L5, critic F4): the branch that said nothing has its sentence, whole, in the chat
+      expect(lastMessages).toEqual([{ role: 'system', content: 'Name of cur-x stays the provider in use, without a key: no other provider with a key can be used. Use /login or /provider to choose one.' }]);
     });
 
     it('with a provider the CLI can select first, switches to it as before', async () => {

@@ -416,7 +416,8 @@ describe('N4: the sentence for "no key" says why, in the order of the spec, on t
     protocols: [{ protocol: 'openai-chat', baseUrl: `${GW}/v1`, auth: 'bearer' }],
   };
   const VARIABLE = `GW_TOKEN is set but is not approved for ${GW}. Approve it with \`codeep keys approve gw-why ${GW} GW_TOKEN\`, or run /login to store a key for this address.`;
-  const OTHER = `A key is stored for gw-why at ${OLD}, not for ${GW}. Run /login to store one for this address.`;
+  // Re-pinned in step 3.5c3b (L6, Q9): the prose names the provider (synthetic.ts names it `Synthetic <id>`), the id stays only inside a command
+  const OTHER = `A key is stored for Synthetic gw-why at ${OLD}, not for ${GW}. Run /login to store one for this address.`;
 
   it('a variable that is set and not approved wins over a key stored for another origin, which wins over the plain sentence; each stops the run at once', async () => {
     install(KEYED);
@@ -514,7 +515,8 @@ describe('N8 (ii): chat at A, the Anthropic protocol at B: the key of A never go
     install(TWO);
     const refused = await runSynthetic({ id: 'two-origins', model: 'm', stored: 'anthropic', keys: [{ origin: A, key: KEY_A }] });
     expect(requestsOf(refused)).toEqual([]);
-    expect((refused.result as { error: string }).error).toBe(`A key is stored for two-origins at ${A}, not for ${B}. Run /login to store one for this address.`);
+    // Re-pinned in step 3.5c3b (L6, Q9): the provider's name, not its id
+    expect((refused.result as { error: string }).error).toBe(`A key is stored for Synthetic two-origins at ${A}, not for ${B}. Run /login to store one for this address.`);
     expect(JSON.stringify(refused)).not.toContain(KEY_A);
     const fine = await runSynthetic({ id: 'two-origins', model: 'm', stored: 'openai', keys: [{ origin: A, key: KEY_A }] });
     expect(requestsOf(fine)).toHaveLength(1);
@@ -524,7 +526,7 @@ describe('N8 (ii): chat at A, the Anthropic protocol at B: the key of A never go
     install(TWO);
     const refused = await runSynthetic({ id: 'two-origins', model: 'm', stored: 'openai', path: 'chat', keys: [{ origin: B, key: KEY_B }] });
     expect(requestsOf(refused)).toEqual([]);
-    expect(refused.ended).toBe(`throw: ApiError 401 A key is stored for two-origins at ${B}, not for ${A}. Run /login to store one for this address.`);
+    expect(refused.ended).toBe(`throw: ApiError 401 A key is stored for Synthetic two-origins at ${B}, not for ${A}. Run /login to store one for this address.`);
   });
 
   it('through every caller: the refusal is the same ApiError 401 and nothing leaves', async () => {
@@ -532,7 +534,7 @@ describe('N8 (ii): chat at A, the Anthropic protocol at B: the key of A never go
     for (const path of ['chat', 'chatS', 'agent', 'agentS', 'fallback'] as const) {
       const cells = await runSynthetic({ id: 'two-origins', model: 'm', stored: 'anthropic', path, keys: [{ origin: A, key: KEY_A }] });
       expect(requestsOf(cells), path).toEqual([]);
-      expect(String(cells.ended), path).toMatch(/^throw: ApiError 401 A key is stored for two-origins at /);
+      expect(String(cells.ended), path).toMatch(/^throw: ApiError 401 A key is stored for Synthetic two-origins at /);
     }
   });
 });
