@@ -49,6 +49,7 @@ import { resolveCommand } from './commands/registry';
 import { removedCommandMessage } from './commands/removed';
 import { telemetryCommand } from '../commands/core/telemetry';
 import { keysyncCommand } from '../commands/core/keysync';
+import { cloudFetch, cloudRefusalClause, cloudRefusalSentence, isCloudRefused, type CloudRefusal } from '../utils/cloudRequest';
 
 /**
  * A profile loaded here is a decision about this run too, like a value chosen
@@ -60,6 +61,14 @@ import { keysyncCommand } from '../commands/core/keysync';
 function applyProfileForThisRun(profile: Parameters<typeof applyProfile>[0]): void {
   applyProfile(profile);
   pinAgentConfirmation(null);
+}
+
+/**
+ * A refused redirect of Codeep's cloud (/tasks, /skills, /cloud; step 3.5c4a A3): the whole sentence as a system message. A toast would cut it at the width
+ * of the status bar, and it names the origin the cloud redirected to.
+ */
+function tellCloudRefusal(ctx: AppCommandContext, refused: CloudRefusal): void {
+  ctx.app.addMessage({ role: 'system', content: cloudRefusalSentence(refused) });
 }
 
 // ─── Extended context for command handlers ────────────────────────────────────
@@ -556,6 +565,7 @@ export async function handleCommand(
       const projectId = ctx.projectPath ? generateProjectId(ctx.projectPath) : undefined;
       ctx.app.notify('Fetching cloud sessions…');
       let summaries = await listCloudSessions(projectId);
+      if (isCloudRefused(summaries)) { tellCloudRefusal(ctx, summaries.refused); break; }
       if (summaries === null) {
         ctx.app.notify('Not linked — run `codeep account` to enable cloud sync.');
         break;
@@ -565,6 +575,7 @@ export async function handleCommand(
         // Nothing under this project's path-hash — try the unscoped list so
         // sessions synced from a machine with a different path still show up.
         const all = await listCloudSessions();
+        if (isCloudRefused(all)) { tellCloudRefusal(ctx, all.refused); break; }
         if (all && all.length > 0) {
           summaries = all;
           scopedToProject = false;
@@ -591,6 +602,7 @@ export async function handleCommand(
           // "Show all" — re-list unscoped. Re-dispatching /cloud would
           // re-scope to the project, so fetch + present inline instead.
           const all = await listCloudSessions();
+          if (isCloudRefused(all)) { tellCloudRefusal(ctx, all.refused); return; }
           if (!all || all.length === 0) {
             ctx.app.notify('No other cloud sessions.');
             return;
@@ -616,6 +628,7 @@ export async function handleCommand(
         }
         ctx.app.notify(`Pulling ${selected.sessionName || selected.sessionId.slice(0, 8)}…`);
         const full = await pullCloudSession(selected.sessionId);
+        if (isCloudRefused(full)) { tellCloudRefusal(ctx, full.refused); return; }
         if (!full) {
           ctx.app.notify('Failed to pull session (network or not found).');
           return;
@@ -1381,7 +1394,10 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
         ctx.app.notify(`Publishing ${slug} to codeep.dev…`);
         const { publishBundle } = await import('../utils/skillBundlesCloud');
         const result = await publishBundle(ctx.projectPath, slug, { isPublic });
-        if (!result.ok) { ctx.app.notify(`Publish failed: ${result.error}`); break; }
+        if (!result.ok) {
+          if (result.refused) tellCloudRefusal(ctx, result.refused); else ctx.app.notify(`Publish failed: ${result.error}`);
+          break;
+        }
         ctx.app.addMessage({ role: 'system', content: formatSkillsPublishResult(slug, isPublic, result.skill?.owner_username) });
         break;
       }
@@ -1392,7 +1408,10 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
         const { installBundle } = await import('../utils/skillBundlesCloud');
         ctx.app.notify(`Fetching ${target}…`);
         const result = await installBundle(ctx.projectPath, target);
-        if (!result.ok) { ctx.app.notify(`Install failed: ${result.error}`); break; }
+        if (!result.ok) {
+          if (result.refused) tellCloudRefusal(ctx, result.refused); else ctx.app.notify(`Install failed: ${result.error}`);
+          break;
+        }
         ctx.app.notify(`Installed ${result.name} to .codeep/skills/${result.name}/`);
         break;
       }
@@ -1402,7 +1421,10 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
         const { browseSkills } = await import('../utils/skillBundlesCloud');
         ctx.app.notify('Fetching marketplace…');
         const result = await browseSkills({ query });
-        if (!result.ok) { ctx.app.notify(`Browse failed: ${result.error}`); break; }
+        if (!result.ok) {
+          if (result.refused) tellCloudRefusal(ctx, result.refused); else ctx.app.notify(`Browse failed: ${result.error}`);
+          break;
+        }
         const skills = result.skills ?? [];
         if (skills.length === 0) {
           ctx.app.addMessage({ role: 'system', content: formatSkillsBrowseEmpty(query) });
@@ -1425,7 +1447,10 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
         if (!target) { ctx.app.notify('Usage: /skills unpublish <owner>/<slug>'); break; }
         const { unpublishBundle } = await import('../utils/skillBundlesCloud');
         const result = await unpublishBundle(target);
-        if (!result.ok) { ctx.app.notify(`Unpublish failed: ${result.error}`); break; }
+        if (!result.ok) {
+          if (result.refused) tellCloudRefusal(ctx, result.refused); else ctx.app.notify(`Unpublish failed: ${result.error}`);
+          break;
+        }
         ctx.app.notify(`Unpublished ${target} from codeep.dev`);
         break;
       }
@@ -1539,10 +1564,12 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
         const projectName = ctx.projectContext?.name;
         const projectId = ctx.projectContext?.root ? generateProjectId(ctx.projectContext.root) : undefined;
         const tasks = await fetchTasks(projectName, projectId);
+        if (isCloudRefused(tasks)) { tellCloudRefusal(ctx, tasks.refused); break; }
         if (tasks === null) { ctx.app.notify('Not linked to codeep.dev. Run: codeep account'); break; }
         const task = tasks[idx - 1];
         if (!task) { ctx.app.notify(`No task #${idx}. Run /tasks to see the list.`); break; }
         const ok = await markTaskDone(task.id);
+        if (isCloudRefused(ok)) { tellCloudRefusal(ctx, ok.refused); break; }
         if (ok) {
           ctx.app.notify(`✓ Done: ${task.title}`);
           clearTaskContext();
@@ -1559,6 +1586,7 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
         const projectName = ctx.projectContext?.name;
         const projectId = ctx.projectContext?.root ? generateProjectId(ctx.projectContext.root) : undefined;
         const tasks = await fetchTasks(projectName, projectId);
+        if (isCloudRefused(tasks)) { tellCloudRefusal(ctx, tasks.refused); break; }
         if (tasks === null) { ctx.app.notify('Not linked to codeep.dev. Run: codeep account'); break; }
         const task = tasks[idx - 1];
         if (!task) { ctx.app.notify(`No task #${idx}. Run /tasks to see the list.`); break; }
@@ -1566,12 +1594,13 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
         const syncToken = getSyncToken();
         if (!syncToken) { ctx.app.notify('Not linked to codeep.dev. Run: codeep account'); break; }
         try {
-          const res = await fetch('https://codeep.dev/api/tasks', {
+          const sent = await cloudFetch('/api/tasks', {
             method: 'DELETE',
             headers: { 'Content-Type': 'application/json', 'x-sync-token': syncToken },
             body: JSON.stringify({ id: task.id }),
           });
-          ctx.app.notify(res.ok ? `✗ Deleted: ${task.title}` : 'Failed to delete task');
+          if (!sent.ok) tellCloudRefusal(ctx, sent.refused);
+          else ctx.app.notify(sent.response.ok ? `✗ Deleted: ${task.title}` : 'Failed to delete task');
         } catch {
           ctx.app.notify('Failed to delete task (network error)');
         }
@@ -1593,12 +1622,14 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
         const syncToken = getSyncToken();
         if (!syncToken) { ctx.app.notify('Not linked to codeep.dev. Run: codeep account'); break; }
         try {
-          const res = await fetch('https://codeep.dev/api/tasks', {
+          const sent = await cloudFetch('/api/tasks', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-sync-token': syncToken },
             body: JSON.stringify({ projectName: projectName || '', projectId: projectId ?? null, title, type, ...(description ? { description } : {}) }),
           });
-          if (res.ok) {
+          if (!sent.ok) {
+            tellCloudRefusal(ctx, sent.refused);
+          } else if (sent.response.ok) {
             ctx.app.notify(`+ ${type[0].toUpperCase()}${type.slice(1)} added: ${title}`);
           } else {
             ctx.app.notify('Failed to add task');
@@ -1614,6 +1645,10 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
       const projectId = ctx.projectContext?.root ? generateProjectId(ctx.projectContext.root) : undefined;
       const tasks = await fetchTasks(projectName, projectId);
 
+      if (isCloudRefused(tasks)) {
+        tellCloudRefusal(ctx, tasks.refused);
+        break;
+      }
       if (tasks === null) {
         ctx.app.notify('Not linked to codeep.dev. Run: codeep account');
         break;
@@ -1647,7 +1682,10 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
         // Push local → cloud
         const prefs = loadGlobalPreferences();
         const pushed = await pushLearning(prefs);
-        if (pushed) {
+        // a refused redirect first: it is a truthy object, and the line takes its clause like the profile lines below
+        if (isCloudRefused(pushed)) {
+          results.push(`✗ Failed to push learning preferences — ${cloudRefusalClause(pushed.refused)}`);
+        } else if (pushed) {
           results.push('✓ Learning preferences pushed');
         } else {
           results.push('✗ Failed to push learning preferences');
@@ -1665,7 +1703,9 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
             if (p) profileMap[name] = p;
           }
           const pushed = await pushProfiles(profileMap);
-          if (pushed) {
+          if (isCloudRefused(pushed)) {
+            results.push(`✗ Failed to push profiles — ${cloudRefusalClause(pushed.refused)}`);
+          } else if (pushed) {
             results.push(`✓ ${profileNames.length} profile(s) pushed`);
           } else {
             results.push('✗ Failed to push profiles');
@@ -1676,7 +1716,8 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
 
         // Pull cloud profiles → local (merge)
         const cloudProfiles = await pullProfiles();
-        if (cloudProfiles) {
+        // silent on a refused redirect, as on a failure (A3): and a refusal is never a profile list to write
+        if (cloudProfiles && !isCloudRefused(cloudProfiles)) {
           let pulled = 0;
           for (const [name, data] of Object.entries(cloudProfiles)) {
             const existing = loadProfile(name);
@@ -1698,10 +1739,10 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
         // Without a local profile there is nothing to push, which is not a
         // failure. Pushed before the pull, which may create the file.
         const pushedProfile = await pushUserProfileResult();
-        if (!pushedProfile.ok) results.push(`✗ Failed to push your profile (about you) — ${describeSyncFailure(pushedProfile.reason)}`);
+        if (!pushedProfile.ok) results.push(`✗ Failed to push your profile (about you) — ${describeSyncFailure(pushedProfile)}`);
         else if (pushedProfile.count > 0) results.push('✓ Your profile (about you) pushed');
         const pulledProfile = await pullUserProfileResult();
-        if (!pulledProfile.ok) results.push(`✗ Failed to pull your profile (about you) — ${describeSyncFailure(pulledProfile.reason)}`);
+        if (!pulledProfile.ok) results.push(`✗ Failed to pull your profile (about you) — ${describeSyncFailure(pulledProfile)}`);
         else if (pulledProfile.count > 0) results.push('✓ Your profile pulled to this machine');
       }
 

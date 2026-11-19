@@ -63,11 +63,12 @@ describe('pullBundle failure discrimination', () => {
 describe('describeSyncFailure', () => {
   it('gives every reason a distinct, actionable sentence', async () => {
     const { describeSyncFailure } = await import('./codeepCloud.js');
+    // the whole failure since 3.5c4a (a refused redirect carries its refusal); the same reasons, the same expectations
     const reasons = ['not-linked', 'unreachable', 'rejected', 'malformed'] as const;
-    const texts = reasons.map(describeSyncFailure);
+    const texts = reasons.map((reason) => describeSyncFailure({ ok: false, reason }));
     expect(new Set(texts).size).toBe(reasons.length);
     for (const t of texts) expect(t.length).toBeGreaterThan(10);
-    expect(describeSyncFailure('not-linked')).toContain('codeep account');
+    expect(describeSyncFailure({ ok: false, reason: 'not-linked' })).toContain('codeep account');
   });
 });
 
@@ -184,8 +185,9 @@ describe('user profile sync results', () => {
 
   it('every reason has its own sentence', async () => {
     const { describeSyncFailure } = await import('./codeepCloud.js');
+    // the whole failure since 3.5c4a; the same six reasons, the same expectations
     const reasons = ['not-linked', 'unreachable', 'rejected', 'malformed', 'unreadable', 'unwritable'] as const;
-    expect(new Set(reasons.map(describeSyncFailure)).size).toBe(reasons.length);
-    expect(describeSyncFailure('rejected')).toContain('codeep account');
+    expect(new Set(reasons.map((reason) => describeSyncFailure({ ok: false, reason }))).size).toBe(reasons.length);
+    expect(describeSyncFailure({ ok: false, reason: 'rejected' })).toContain('codeep account');
   });
 });

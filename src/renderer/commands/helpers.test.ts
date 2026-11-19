@@ -961,13 +961,14 @@ describe('formatCloudSessionLabel', () => {
 
 // ─── formatMeSyncReport ───────────────────────────────────────────────────────
 import { formatMeSyncReport, formatUndoAllReport } from './helpers';
-import type { SyncFailure, SyncResult } from '../../utils/codeepCloud';
+import type { FailedSync, SyncFailure, SyncResult } from '../../utils/codeepCloud';
 
 describe('formatMeSyncReport', () => {
   const moved: SyncResult = { ok: true, count: 1, removed: 0 };
   const nothing: SyncResult = { ok: true, count: 0, removed: 0 };
-  const failed = (reason: SyncFailure): SyncResult => ({ ok: false, reason });
-  const describe_ = (reason: SyncFailure) => `because ${reason}`;
+  // describeSyncFailure takes the whole failure since 3.5c4a (a refused redirect carries its refusal): the fake takes it too, same words
+  const failed = (reason: Exclude<SyncFailure, 'redirected'>): SyncResult => ({ ok: false, reason });
+  const describe_ = (failure: FailedSync) => `because ${failure.reason}`;
 
   it('shows both push and pull lines on full success', () => {
     const out = formatMeSyncReport(moved, moved, describe_);

@@ -10,7 +10,7 @@
 
 import { isFlatFee, providerInfo } from '../../config/providerRegistry';
 import { formatCacheReadRates, formatTokenThreshold, type LongPromptPrice } from '../../utils/tokenTracker';
-import type { SyncFailure, SyncResult } from '../../utils/codeepCloud';
+import type { FailedSync, SyncResult } from '../../utils/codeepCloud';
 
 // ─── Argument parsing ─────────────────────────────────────────────────────────
 
@@ -437,17 +437,18 @@ export function formatCloudSessionLabel(
  * profile moved and 0 when there was nothing to move (no local profile to
  * push; nothing new to pull). `describe` turns a failure into a sentence —
  * codeepCloud's describeSyncFailure, passed in so this module stays free of
- * the config it loads.
+ * the config it loads. It takes the whole failure: a refused redirect carries
+ * the refusal its words are made of (step 3.5c4a).
  */
 export function formatMeSyncReport(
   pushed: SyncResult,
   pulled: SyncResult,
-  describe: (reason: SyncFailure) => string,
+  describe: (failure: FailedSync) => string,
 ): string {
   const lines: string[] = [];
-  if (!pushed.ok) lines.push(`✗ Could not push your profile to the dashboard — ${describe(pushed.reason)}`);
+  if (!pushed.ok) lines.push(`✗ Could not push your profile to the dashboard — ${describe(pushed)}`);
   else if (pushed.count > 0) lines.push('✓ Profile pushed to the dashboard');
-  if (!pulled.ok) lines.push(`✗ Could not fetch your profile from the dashboard — ${describe(pulled.reason)}`);
+  if (!pulled.ok) lines.push(`✗ Could not fetch your profile from the dashboard — ${describe(pulled)}`);
   else if (pulled.count > 0) lines.push('✓ Profile pulled to this machine');
   if (lines.length === 0) {
     lines.push('Nothing to sync yet — run `/me init` and fill in your profile first.');

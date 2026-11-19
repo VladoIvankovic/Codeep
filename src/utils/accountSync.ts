@@ -52,16 +52,17 @@ import {
   pushUserProfileResult,
   type SyncResult,
 } from './codeepCloud.js';
+import { cloudRefusalClause, isCloudRefused, type CloudRefused } from './cloudRequest.js';
 
-/** The requests an account command makes to codeep.dev. */
+/** The requests an account command makes to codeep.dev. A CloudRefused is a refused redirect (step 3.5c4a), never a key list or a success. */
 export interface AccountRequests {
-  pullKeys: () => Promise<Record<string, string> | null>;
+  pullKeys: () => Promise<Record<string, string> | CloudRefused | null>;
   pullPersonalities: () => Promise<SyncResult>;
   pullCommands: () => Promise<SyncResult>;
   pullUserProfileResult: () => Promise<SyncResult>;
   /** How many local agents the last personality pull backed up. */
   getLastPersonalityPullBackupCount: () => number;
-  pushKeys: (keys: Record<string, string>) => Promise<boolean>;
+  pushKeys: (keys: Record<string, string>) => Promise<boolean | CloudRefused>;
   pushPersonalities: () => Promise<SyncResult>;
   pushCommands: () => Promise<SyncResult>;
   pushUserProfileResult: () => Promise<SyncResult>;
@@ -253,13 +254,18 @@ function machineHasApiKey(): boolean {
 async function pullAndStoreKeys(keysFlag: boolean, io: SyncIO): Promise<boolean> {
   io.write('  Pulling keys from codeep.dev...');
   const keys: unknown = await io.requests.pullKeys();
+  // A refused redirect: not the connection and not the link, and never a key list (it is checked before anything reads the answer as one)
+  if (isCloudRefused(keys)) {
+    io.log(` failed — ${cloudRefusalClause(keys.refused)}.\n`);
+    return false;
+  }
   if (!keys) {
     io.log(' failed.\n  Check your connection or re-link with: codeep account\n');
     return false;
   }
   // An answer, but not a key list: the connection and the link are fine.
   if (typeof keys !== 'object' || Array.isArray(keys)) {
-    io.log(` failed — ${describeSyncFailure('malformed')}.\n`);
+    io.log(` failed — ${describeSyncFailure({ ok: false, reason: 'malformed' })}.\n`);
     return false;
   }
   const entries = Object.entries(keys);
@@ -336,7 +342,7 @@ async function pullPersonalConfig(io: SyncIO): Promise<void> {
   // new — silence meant either, and the user could not tell which.
   const personalities = await io.requests.pullPersonalities();
   if (!personalities.ok) {
-    io.log(`  Could not pull agents — ${describeSyncFailure(personalities.reason)}.`);
+    io.log(`  Could not pull agents — ${describeSyncFailure(personalities)}.`);
   } else if (personalities.count > 0) {
     io.log(`  Pulled ${personalities.count} personalit${personalities.count === 1 ? 'y' : 'ies'}.`);
     const backups = io.requests.getLastPersonalityPullBackupCount();
@@ -349,13 +355,13 @@ async function pullPersonalConfig(io: SyncIO): Promise<void> {
   }
   const commands = await io.requests.pullCommands();
   if (!commands.ok) {
-    io.log(`  Could not pull custom commands — ${describeSyncFailure(commands.reason)}.`);
+    io.log(`  Could not pull custom commands — ${describeSyncFailure(commands)}.`);
   } else if (commands.count > 0) {
     io.log(`  Pulled ${commands.count} custom command${commands.count === 1 ? '' : 's'}.`);
   }
   const profile = await io.requests.pullUserProfileResult();
   if (!profile.ok) {
-    io.log(`  Could not pull your profile (about you) — ${describeSyncFailure(profile.reason)}.`);
+    io.log(`  Could not pull your profile (about you) — ${describeSyncFailure(profile)}.`);
   } else if (profile.count > 0) {
     io.log('  Pulled your profile (about you).');
   }
@@ -412,9 +418,11 @@ export async function runAccountPush(options: Omit<AccountSyncOptions, 'keys' | 
       io.log('  No local API keys to push.');
     } else {
       io.write(`  Pushing ${count} key${count !== 1 ? 's' : ''} to codeep.dev...`);
-      const ok = await io.requests.pushKeys(keys);
-      io.log(ok ? ' done.' : ' failed.');
-      keyPushFailed = !ok;
+      const pushed = await io.requests.pushKeys(keys);
+      // a refused redirect first: it is a truthy object, not a " done."
+      const refused = isCloudRefused(pushed) ? pushed.refused : null;
+      io.log(refused !== null ? ` failed — ${cloudRefusalClause(refused)}.` : pushed ? ' done.' : ' failed.');
+      keyPushFailed = refused !== null || !pushed;
     }
     for (const name of notSynced) io.log(`  Not synced: ${name}.`);
     if (fromEnvironment.length > 0) {
@@ -428,13 +436,13 @@ export async function runAccountPush(options: Omit<AccountSyncOptions, 'keys' | 
   // Also push portable personal config — personalities + commands + profile.
   const personalities = await io.requests.pushPersonalities();
   if (!personalities.ok) {
-    io.log(`  Could not push agents — ${describeSyncFailure(personalities.reason)}.`);
+    io.log(`  Could not push agents — ${describeSyncFailure(personalities)}.`);
   } else if (personalities.count > 0) {
     io.log(`  Pushed ${personalities.count} personalit${personalities.count === 1 ? 'y' : 'ies'}.`);
   }
   const commands = await io.requests.pushCommands();
   if (!commands.ok) {
-    io.log(`  Could not push custom commands — ${describeSyncFailure(commands.reason)}.`);
+    io.log(`  Could not push custom commands — ${describeSyncFailure(commands)}.`);
   } else if (commands.count > 0) {
     io.log(`  Pushed ${commands.count} custom command${commands.count === 1 ? '' : 's'}.`);
   }
@@ -442,7 +450,7 @@ export async function runAccountPush(options: Omit<AccountSyncOptions, 'keys' | 
   const profile = await io.requests.pushUserProfileResult();
   const profilePushFailed = !profile.ok;
   if (!profile.ok) {
-    io.log(`  Could not push your profile (about you) — ${describeSyncFailure(profile.reason)}.`);
+    io.log(`  Could not push your profile (about you) — ${describeSyncFailure(profile)}.`);
   } else if (profile.count > 0) {
     io.log('  Pushed your profile (about you).');
   }

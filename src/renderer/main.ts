@@ -695,9 +695,13 @@ Commands (in chat):
         process.exit(1);
       }
       const { purgeKeys } = await import('../utils/codeepCloud.js');
+      const { cloudRefusalClause, isCloudRefused } = await import('../utils/cloudRequest.js');
       process.stdout.write('  Deleting all your API keys from codeep.dev...');
-      const ok = await purgeKeys();
-      console.log(ok ? ' done. (Local keychain keys are untouched.)' : ' failed.');
+      const purged = await purgeKeys();
+      // a refused redirect first: it is a truthy object, and neither " done." nor exit 0
+      const refused = isCloudRefused(purged) ? purged.refused : null;
+      const ok = refused === null && purged === true;
+      console.log(refused !== null ? ` failed — ${cloudRefusalClause(refused)}.` : ok ? ' done. (Local keychain keys are untouched.)' : ' failed.');
       console.log('');
       process.exit(ok ? 0 : 1);
     }
@@ -1113,9 +1117,11 @@ Commands (in chat):
       const { getSyncToken } = await import('../config/index.js');
       if (!getSyncToken()) return;
       const { pullLearning } = await import('../utils/codeepCloud.js');
+      const { isCloudRefused } = await import('../utils/cloudRequest.js');
       const { loadGlobalPreferences, saveGlobalPreferences } = await import('../utils/learning.js');
       const remote = await pullLearning();
-      if (!remote) return;
+      // silent, as a failure is (step 3.5c4a A3): a refused redirect saves nothing
+      if (!remote || isCloudRefused(remote)) return;
       const local = loadGlobalPreferences();
       const remoteTs = new Date(remote.updatedAt).getTime();
       if (remoteTs > (local.lastUpdated || 0)) {

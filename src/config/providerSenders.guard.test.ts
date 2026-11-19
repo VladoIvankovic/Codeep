@@ -7,6 +7,8 @@
  * Allowed are only: the helper every provider request goes through (config/sameOriginFetch.ts), the two node:http transports of Ollama (R2, R3/R7: they follow
  * no redirect and refuse every 3xx; that rule is pinned by the loopback tests of api/redirectSites.test.ts, not here), and the senders that do not go to a
  * provider. A new call anywhere else, also a second one in a listed file, fails here; so does an entry that no longer matches anything.
+ * Step 3.5c4a (N-7, A4): Codeep's cloud (codeep.dev) has no row: every cloud request goes through utils/cloudRequest.ts, which sends through sameOriginFetch,
+ * so the cloud files and cloudRequest.ts itself hold no direct call (the last test). retry.ts's fetchWithTimeout, which no production code called, is gone.
  * (By line TEXT, not line number: a number moves with every edit above it, the text of the call does not.)
  */
 import { describe, expect, it } from 'vitest';
@@ -109,24 +111,11 @@ const HTTP_IMPORTERS: Readonly<Record<string, readonly string[]>> = {
 
 interface Allowed { readonly file: string; readonly text: string; readonly count: number; readonly reason: string }
 
-const CLOUD = 'Codeep cloud (codeep.dev): sign-in, devices, sessions, tasks; not a provider';
 /** The only direct network calls allowed in production, each with its reason. */
 const ALLOWED_SENDERS: readonly Allowed[] = [
   { file: 'src/config/sameOriginFetch.ts', text: 'const send: SameOriginFetchImpl = fetchImpl ?? ((target, request) => globalThis.fetch(target, request));', count: 1, reason: 'THE helper of every provider request (O1)' },
   { file: 'src/api/index.ts', text: 'const req = lib.request({', count: 1, reason: 'R2: chat for kind ollama over node:http; every 3xx is a RedirectRefusedError (O4)' },
   { file: 'src/api/ollamaNative.ts', text: 'req = lib.request({', count: 1, reason: 'R3/R7: /api/chat of the native Ollama API over node:http; every 3xx is a RedirectRefusedError (O4)' },
-  { file: 'src/renderer/commands.ts', text: "const res = await fetch('https://codeep.dev/api/tasks', {", count: 2, reason: 'tasks on codeep.dev; not a provider' },
-  { file: 'src/utils/codeepCloud.ts', text: 'const res = await fetch(`${API_BASE}/api/auth/cli`, {', count: 1, reason: CLOUD },
-  { file: 'src/utils/codeepCloud.ts', text: 'const res = await fetch(`${API_BASE}/api/auth/cli?code=${code}`);', count: 1, reason: CLOUD },
-  { file: 'src/utils/codeepCloud.ts', text: 'await fetch(`${API_BASE}/api/auth/cli/device`, {', count: 1, reason: CLOUD },
-  { file: 'src/utils/codeepCloud.ts', text: 'void fetch(`${API_BASE}/api/auth/cli/device`, {', count: 1, reason: CLOUD },
-  { file: 'src/utils/codeepCloud.ts', text: 'const res = await fetch(url.toString(), {', count: 3, reason: CLOUD },
-  { file: 'src/utils/codeepCloud.ts', text: 'const res = await fetch(`${API_BASE}/api/tasks`, {', count: 1, reason: CLOUD },
-  { file: 'src/utils/codeepCloud.ts', text: 'const res = await fetch(url, options);', count: 1, reason: `${CLOUD} (fetchWithRetry)` },
-  { file: 'src/utils/skillBundlesCloud.ts', text: 'const res = await fetch(`${API_BASE}/api/skills`, {', count: 1, reason: 'skill bundles on codeep.dev; not a provider' },
-  { file: 'src/utils/skillBundlesCloud.ts', text: 'const res = await fetch(url, { headers });', count: 1, reason: 'skill bundles on codeep.dev; not a provider' },
-  { file: 'src/utils/skillBundlesCloud.ts', text: 'const res = await fetch(u.toString(), { headers });', count: 1, reason: 'skill bundles on codeep.dev; not a provider' },
-  { file: 'src/utils/skillBundlesCloud.ts', text: 'const res = await fetch(`${API_BASE}/api/skills/${encodeURIComponent(idOrPath)}`, {', count: 1, reason: 'skill bundles on codeep.dev; not a provider' },
   { file: 'src/utils/update.ts', text: "const response = await fetch('https://registry.npmjs.org/codeep/latest', {", count: 1, reason: 'the npm registry (update check); not a provider' },
   { file: 'src/utils/telegramNotify.ts', text: 'const response = await fetch(`${API}${credentials.botToken}/sendMessage`, {', count: 1, reason: 'Telegram; not a provider' },
   { file: 'src/utils/telegramUpdates.ts', text: 'const response = await fetch(`${API}/bot${this.botToken}/getUpdates`, {', count: 1, reason: 'Telegram; not a provider' },
@@ -140,7 +129,6 @@ const ALLOWED_SENDERS: readonly Allowed[] = [
   { file: 'src/utils/mcpClient.ts', text: "const result = await this.request('prompts/get', { name, arguments: args }) as { description?: string; messages?: McpPromptMessage[] };", count: 1, reason: 'a JSON-RPC method of the user\'s MCP server' },
   { file: 'src/utils/mcpClient.ts', text: "const result = await this.request('tools/call', { name, arguments: args }, opts) as", count: 1, reason: 'a JSON-RPC method of the user\'s MCP server' },
   { file: 'src/utils/webFetch.ts', text: 'const fetchImpl = opts.fetchImpl ?? globalThis.fetch;', count: 1, reason: 'fetch_url / @web: its own manual redirect loop with the SSRF guard (guardedFetch)' },
-  { file: 'src/utils/retry.ts', text: 'return fetch(url, {', count: 1, reason: 'fetchWithTimeout, used by Codeep cloud only' },
 ];
 
 /** What is found and not allowed, and what is allowed and not found (exact counts per entry). */
@@ -204,7 +192,8 @@ describe('the scanner sees every direct network call (tested on text first, so t
 describe('the real tree', () => {
   it('every direct network call of production is on the list, and every entry of the list is found (exact counts)', () => {
     const hits = productionFiles().flatMap((file) => scanSenders(file, readFileSync(join(ROOT, file), 'utf8')));
-    expect(hits.length).toBeGreaterThan(20);
+    // exactly the allowed number (18 since 3.5c4a moved the 16 cloud and retry.ts calls out; the floor of 20 was set at 34): a blind scanner finds 0
+    expect(hits.length).toBe(ALLOWED_SENDERS.reduce((n, a) => n + a.count, 0));
     expect(senderMismatches(hits, ALLOWED_SENDERS)).toEqual({ unexpected: [], stale: [] });
   });
 
@@ -223,5 +212,11 @@ describe('the real tree', () => {
     }
     expect(scanSenders('src/api/index.ts', readFileSync(join(ROOT, 'src/api/index.ts'), 'utf8')).map((h) => h.text)).toEqual(['const req = lib.request({']);
     expect(scanSenders('src/api/ollamaNative.ts', readFileSync(join(ROOT, 'src/api/ollamaNative.ts'), 'utf8')).map((h) => h.text)).toEqual(['req = lib.request({']);
+  });
+
+  it("no request to Codeep's cloud is sent outside cloudRequest.ts (3.5c4a A4): the cloud files, the TUI commands and the helper itself hold no direct call", () => {
+    for (const file of ['src/utils/codeepCloud.ts', 'src/utils/skillBundlesCloud.ts', 'src/renderer/commands.ts', 'src/utils/cloudRequest.ts', 'src/utils/retry.ts']) {
+      expect(scanSenders(file, readFileSync(join(ROOT, file), 'utf8')), file).toEqual([]);
+    }
   });
 });

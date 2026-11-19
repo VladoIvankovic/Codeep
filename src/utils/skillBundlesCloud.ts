@@ -17,8 +17,14 @@ import { join } from 'path';
 import { homedir } from 'os';
 import { getSyncToken } from '../config/index.js';
 import { findSkillBundle, type SkillBundle } from './skillBundles.js';
+// Every request below goes through cloudFetch: one base, the method named, a redirect followed only within https://codeep.dev (step 3.5c4a)
+import { cloudFetch, cloudRefusalSentence, type CloudRefusal } from './cloudRequest.js';
 
-const API_BASE = 'https://codeep.dev';
+/** A failure of a marketplace call: `error` to show, and `refused` when a redirect was refused (the caller shows that whole, as a system message). */
+type Refusable = { refused?: CloudRefusal };
+
+/** The failure of a refused redirect: the sentence as the error, and the refusal. */
+const refusedResult = (refused: CloudRefusal) => ({ ok: false as const, error: cloudRefusalSentence(refused), refused });
 
 export interface RemoteSkill {
   id: number;
@@ -48,7 +54,7 @@ export async function publishBundle(
   workspaceRoot: string,
   slug: string,
   opts: { isPublic?: boolean } = {},
-): Promise<{ ok: boolean; skill?: RemoteSkill; error?: string }> {
+): Promise<{ ok: boolean; skill?: RemoteSkill; error?: string } & Refusable> {
   const token = getSyncToken();
   if (!token) return { ok: false, error: 'Not linked to codeep.dev — run `codeep account` first.' };
 
@@ -67,7 +73,7 @@ export async function publishBundle(
   const skillMd = serialiseSkillMd(bundle);
 
   try {
-    const res = await fetch(`${API_BASE}/api/skills`, {
+    const sent = await cloudFetch('/api/skills', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-sync-token': token },
       body: JSON.stringify({
@@ -79,6 +85,8 @@ export async function publishBundle(
         visibility: opts.isPublic ? 'public' : 'private',
       }),
     });
+    if (!sent.ok) return refusedResult(sent.refused);
+    const res = sent.response;
     const data = await res.json().catch(() => ({})) as { ok?: boolean; skill?: RemoteSkill; error?: string };
     if (!res.ok || !data.ok) {
       return { ok: false, error: data.error ?? `HTTP ${res.status}` };
@@ -97,15 +105,16 @@ export async function publishBundle(
 export async function installBundle(
   workspaceRoot: string,
   idOrPath: string,
-): Promise<{ ok: boolean; name?: string; error?: string }> {
+): Promise<{ ok: boolean; name?: string; error?: string } & Refusable> {
   const token = getSyncToken(); // optional — public skills are readable without auth
   const headers: Record<string, string> = {};
   if (token) headers['x-sync-token'] = token;
 
   try {
     // ?install=1 so the server bumps install_count
-    const url = `${API_BASE}/api/skills/${encodeURIComponent(idOrPath)}?install=1`;
-    const res = await fetch(url, { headers });
+    const sent = await cloudFetch(`/api/skills/${encodeURIComponent(idOrPath)}`, { headers, query: { install: '1' } });
+    if (!sent.ok) return refusedResult(sent.refused);
+    const res = sent.response;
     const data = await res.json().catch(() => ({})) as { ok?: boolean; skill?: RemoteSkill; error?: string };
     if (!res.ok || !data.ok || !data.skill) {
       return { ok: false, error: data.error ?? `HTTP ${res.status}` };
@@ -131,17 +140,19 @@ export async function installBundle(
 /** List public skills (or own when `mine=true`). Returns up to 100. */
 export async function browseSkills(
   opts: { query?: string; mine?: boolean } = {},
-): Promise<{ ok: boolean; skills?: RemoteSkill[]; error?: string }> {
+): Promise<{ ok: boolean; skills?: RemoteSkill[]; error?: string } & Refusable> {
   const token = getSyncToken();
   const headers: Record<string, string> = {};
   if (token) headers['x-sync-token'] = token;
   if (opts.mine && !token) return { ok: false, error: '`mine=1` requires `codeep account` login.' };
 
   try {
-    const u = new URL(`${API_BASE}/api/skills`);
-    if (opts.query) u.searchParams.set('q', opts.query);
-    if (opts.mine) u.searchParams.set('mine', '1');
-    const res = await fetch(u.toString(), { headers });
+    const query: Record<string, string> = {};
+    if (opts.query) query.q = opts.query;
+    if (opts.mine) query.mine = '1';
+    const sent = await cloudFetch('/api/skills', { headers, query });
+    if (!sent.ok) return refusedResult(sent.refused);
+    const res = sent.response;
     const data = await res.json().catch(() => ({})) as { ok?: boolean; skills?: RemoteSkill[]; error?: string };
     if (!res.ok || !data.ok) return { ok: false, error: data.error ?? `HTTP ${res.status}` };
     return { ok: true, skills: data.skills ?? [] };
@@ -151,14 +162,16 @@ export async function browseSkills(
 }
 
 /** Unpublish a skill (owner only). */
-export async function unpublishBundle(idOrPath: string): Promise<{ ok: boolean; error?: string }> {
+export async function unpublishBundle(idOrPath: string): Promise<{ ok: boolean; error?: string } & Refusable> {
   const token = getSyncToken();
   if (!token) return { ok: false, error: 'Not linked to codeep.dev — run `codeep account` first.' };
   try {
-    const res = await fetch(`${API_BASE}/api/skills/${encodeURIComponent(idOrPath)}`, {
+    const sent = await cloudFetch(`/api/skills/${encodeURIComponent(idOrPath)}`, {
       method: 'DELETE',
       headers: { 'x-sync-token': token },
     });
+    if (!sent.ok) return refusedResult(sent.refused);
+    const res = sent.response;
     if (res.status === 404) return { ok: false, error: 'Skill not found (or not yours).' };
     if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
     return { ok: true };

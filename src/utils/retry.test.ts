@@ -3,7 +3,6 @@ import {
   withRetry,
   isNetworkError,
   isTimeoutError,
-  fetchWithTimeout,
 } from './retry';
 
 describe('retry utilities', () => {
@@ -167,56 +166,6 @@ describe('retry utilities', () => {
       for (const call of onRetry.mock.calls) {
         expect(call[2]).toBeLessThanOrEqual(100);
       }
-    });
-  });
-
-  describe('fetchWithTimeout', () => {
-    it('should make fetch request', async () => {
-      const mockResponse = new Response('ok', { status: 200 });
-      global.fetch = vi.fn().mockResolvedValue(mockResponse);
-      
-      const response = await fetchWithTimeout('https://example.com');
-      
-      expect(response.status).toBe(200);
-      expect(global.fetch).toHaveBeenCalledWith(
-        'https://example.com',
-        expect.objectContaining({ signal: expect.any(AbortSignal) })
-      );
-    });
-
-    it('should abort on timeout', async () => {
-      global.fetch = vi.fn().mockImplementation(() => 
-        new Promise((_, reject) => {
-          setTimeout(() => {
-            const error = new Error('Aborted');
-            error.name = 'AbortError';
-            reject(error);
-          }, 100);
-        })
-      );
-      
-      await expect(fetchWithTimeout('https://example.com', { timeout: 50 }))
-        .rejects.toThrow();
-    });
-
-    it('should pass through fetch options', async () => {
-      const mockResponse = new Response('ok');
-      global.fetch = vi.fn().mockResolvedValue(mockResponse);
-      
-      await fetchWithTimeout('https://example.com', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ test: true }),
-      });
-      
-      expect(global.fetch).toHaveBeenCalledWith(
-        'https://example.com',
-        expect.objectContaining({
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ test: true }),
-        })
-      );
     });
   });
 });

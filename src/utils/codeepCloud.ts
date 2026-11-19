@@ -10,8 +10,9 @@ import { randomBytes, createHash } from 'crypto';
 import { spawn } from 'child_process';
 import { getGithubId, getSyncToken, setGithubAccount, setSyncToken, getDeviceId, isTelemetryEnabled } from '../config/index.js';
 import { hostname } from 'os';
+// Every request below goes through cloudFetch: one base, the method named, a redirect followed only within https://codeep.dev (step 3.5c4a)
+import { cloudFetch, cloudRefused, cloudRefusalClause, cloudRefusalSentence, cloudUrl, type CloudInit, type CloudRefusal, type CloudRefused, type CloudResult } from './cloudRequest.js';
 
-const API_BASE = 'https://codeep.dev';
 const POLL_INTERVAL_MS = 2000;
 const POLL_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 
@@ -46,17 +47,24 @@ export async function runAccountFlow(): Promise<boolean> {
 
   // Register the code on the server
   let registerOk = false;
+  let refused: CloudRefusal | null = null;
   try {
-    const res = await fetch(`${API_BASE}/api/auth/cli`, {
+    const sent = await cloudFetch('/api/auth/cli', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code }),
     });
-    registerOk = res.ok;
+    if (sent.ok) registerOk = sent.response.ok;
+    else refused = sent.refused;
   } catch {
     // fall through, will show manual URL anyway
   }
 
+  // A refused redirect is not "could not reach": say what happened, and open no browser
+  if (refused !== null) {
+    console.error(`\n  ${cloudRefusalSentence(refused)}\n`);
+    return false;
+  }
   if (!registerOk) {
     console.error('\n  Could not reach codeep.dev. Check your internet connection.\n');
     return false;
@@ -68,7 +76,7 @@ export async function runAccountFlow(): Promise<boolean> {
   // end up signing in to GitHub on a box they did not want their account on.
   // The code grants nothing by itself: it is claimed by whoever opens it while
   // already signed in, and it expires in five minutes.
-  const url = `${API_BASE}/auth/cli?code=${code}`;
+  const url = cloudUrl('/auth/cli', { code });
   console.log('\n  Open this link to approve — on this machine, or any device');
   console.log('  where you are already signed in to codeep.dev:\n');
   console.log(`  ${url}\n`);
@@ -86,7 +94,13 @@ export async function runAccountFlow(): Promise<boolean> {
     process.stdout.write('.');
 
     try {
-      const res = await fetch(`${API_BASE}/api/auth/cli?code=${code}`);
+      const sent = await cloudFetch('/api/auth/cli', { query: { code } });
+      // a refused redirect ends the poll: polling again would only be refused again for five minutes
+      if (!sent.ok) {
+        console.error(`\n\n  ${cloudRefusalSentence(sent.refused)}\n`);
+        return false;
+      }
+      const res = sent.response;
       if (!res.ok) continue;
 
       const data = await res.json() as { status: string; github_id?: string; username?: string; sync_token?: string };
@@ -100,7 +114,8 @@ export async function runAccountFlow(): Promise<boolean> {
         setSyncToken(data.sync_token);
         // Register device info
         try {
-          await fetch(`${API_BASE}/api/auth/cli/device`, {
+          // silent: the link itself has succeeded, and ensureDeviceRegistered repeats this on every start
+          await cloudFetch('/api/auth/cli/device', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-sync-token': data.sync_token ?? '' },
             body: JSON.stringify({ deviceId, hostname: deviceHostname }),
@@ -183,7 +198,7 @@ export function ensureDeviceRegistered(): void {
   if (!syncToken) return;   // not linked; nothing to register
   deviceRegistered = true;
 
-  void fetch(`${API_BASE}/api/auth/cli/device`, {
+  void cloudFetch('/api/auth/cli/device', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-sync-token': syncToken },
     body: JSON.stringify({ deviceId: getDeviceId(), hostname: hostname() }),
@@ -213,7 +228,7 @@ export function reportStats(payload: StatsPayload): void {
   // server derives github_id from the token and ignores the body value (the
   // body githubId is kept only for backward-compat with older servers).
   const syncToken = getSyncToken();
-  fetchWithRetry(`${API_BASE}/api/stats`, {
+  fetchWithRetry('/api/stats', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(syncToken ? { 'x-sync-token': syncToken } : {}) },
     body: JSON.stringify({ ...payload, githubId, isGit: payload.isGit ?? false }),
@@ -226,7 +241,7 @@ export async function reportStatsAsync(payload: StatsPayload): Promise<void> {
   if (!githubId) return;
 
   const syncToken = getSyncToken();
-  await fetchWithRetry(`${API_BASE}/api/stats`, {
+  await fetchWithRetry('/api/stats', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(syncToken ? { 'x-sync-token': syncToken } : {}) },
     body: JSON.stringify({ ...payload, githubId, isGit: payload.isGit ?? false }),
@@ -246,20 +261,23 @@ export interface CloudTask {
 
 /**
  * Fetch pending tasks from codeep.dev for the current user.
- * Returns null if not linked or network error.
+ * Returns null if not linked or network error, a CloudRefused for a refused redirect.
  */
-export async function fetchTasks(projectName?: string, projectId?: string): Promise<CloudTask[] | null> {
+export async function fetchTasks(projectName?: string, projectId?: string): Promise<CloudTask[] | CloudRefused | null> {
   const syncToken = getSyncToken();
   if (!syncToken) return null;
 
-  const url = new URL(`${API_BASE}/api/tasks`);
-  if (projectId) url.searchParams.set('projectId', projectId);
-  else if (projectName) url.searchParams.set('project', projectName);
+  const query: Record<string, string> = {};
+  if (projectId) query.projectId = projectId;
+  else if (projectName) query.project = projectName;
 
   try {
-    const res = await fetch(url.toString(), {
+    const sent = await cloudFetch('/api/tasks', {
       headers: { 'x-sync-token': syncToken },
+      query,
     });
+    if (!sent.ok) return cloudRefused(sent.refused);
+    const res = sent.response;
     if (!res.ok) return null;
     const data = await res.json() as { ok: boolean; tasks: CloudTask[] };
     return data.ok ? data.tasks : null;
@@ -270,19 +288,20 @@ export async function fetchTasks(projectName?: string, projectId?: string): Prom
 
 /**
  * Mark a task as done by ID.
- * Returns true on success, false if not linked or network error.
+ * Returns true on success, false if not linked or network error, a CloudRefused for a refused redirect (truthy: check it first).
  */
-export async function markTaskDone(taskId: number): Promise<boolean> {
+export async function markTaskDone(taskId: number): Promise<boolean | CloudRefused> {
   const syncToken = getSyncToken();
   if (!syncToken) return false;
 
   try {
-    const res = await fetch(`${API_BASE}/api/tasks`, {
+    const sent = await cloudFetch('/api/tasks', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', 'x-sync-token': syncToken },
       body: JSON.stringify({ id: taskId, status: 'done' }),
     });
-    return res.ok;
+    if (!sent.ok) return cloudRefused(sent.refused);
+    return sent.response.ok;
   } catch {
     return false;
   }
@@ -292,16 +311,19 @@ export async function markTaskDone(taskId: number): Promise<boolean> {
 
 /**
  * Pull API keys from codeep.dev and save them to local config.
- * Returns the number of keys synced, or null on error.
+ * Returns the number of keys synced, or null on error, or a CloudRefused for a refused redirect (never a key list: isCloudRefused).
  */
-export async function pullKeys(): Promise<Record<string, string> | null> {
+export async function pullKeys(): Promise<Record<string, string> | CloudRefused | null> {
   const syncToken = getSyncToken();
   if (!syncToken) return null;
 
-  const res = await fetchWithRetry(`${API_BASE}/api/keys`, {
+  const sent = await fetchWithRetry('/api/keys', {
     headers: { 'x-sync-token': syncToken },
   });
-  if (!res?.ok) return null;
+  if (sent === null) return null;
+  if (!sent.ok) return cloudRefused(sent.refused);
+  const res = sent.response;
+  if (!res.ok) return null;
   try {
     const data = await res.json() as { ok: boolean; keys: Record<string, string> };
     return data.ok ? data.keys : null;
@@ -312,35 +334,42 @@ export async function pullKeys(): Promise<Record<string, string> | null> {
 
 /**
  * Push local API keys to codeep.dev.
- * Returns true on success.
+ * Returns true on success, a CloudRefused for a refused redirect (truthy: check it first).
  */
-export async function pushKeys(keys: Record<string, string>): Promise<boolean> {
+export async function pushKeys(keys: Record<string, string>): Promise<boolean | CloudRefused> {
   const syncToken = getSyncToken();
   if (!syncToken) return false;
 
-  const res = await fetchWithRetry(`${API_BASE}/api/keys`, {
+  const sent = await fetchWithRetry('/api/keys', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-sync-token': syncToken },
     body: JSON.stringify({ keys }),
   });
-  return res?.ok ?? false;
+  return okOrRefused(sent);
+}
+
+/** A request whose answer is only "it worked": true for a 2xx, false for any other answer or none, a CloudRefused for a refused redirect. */
+function okOrRefused(sent: CloudResult | null): boolean | CloudRefused {
+  if (sent === null) return false;
+  if (!sent.ok) return cloudRefused(sent.refused);
+  return sent.response.ok;
 }
 
 /**
  * Purge ALL of the user's API keys stored on codeep.dev (cloud-only — local
  * keychain keys are untouched). A clean exit for anyone who synced keys and
- * later wants them off the server. Returns true on success.
+ * later wants them off the server. Returns true on success, a CloudRefused for a refused redirect (truthy: check it first).
  */
-export async function purgeKeys(): Promise<boolean> {
+export async function purgeKeys(): Promise<boolean | CloudRefused> {
   const syncToken = getSyncToken();
   if (!syncToken) return false;
 
-  const res = await fetchWithRetry(`${API_BASE}/api/keys`, {
+  const sent = await fetchWithRetry('/api/keys', {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json', 'x-sync-token': syncToken },
     body: JSON.stringify({ all: true }),
   });
-  return res?.ok ?? false;
+  return okOrRefused(sent);
 }
 
 // ─── Portable personal config sync (personalities + commands) ──────────────────
@@ -485,36 +514,48 @@ export type SyncFailure =
   | 'rejected'      // the server answered ok:false, 401 or 403
   | 'malformed'     // the response was not the JSON we expect
   | 'unreadable'    // the local file to push could not be read
-  | 'unwritable';   // the pulled file could not be saved locally
+  | 'unwritable'    // the pulled file could not be saved locally
+  | 'redirected';   // a redirect was refused (cloudRequest.ts): the failure carries the refusal
+
+/** A failed sync: its reason, and for `redirected` the refusal the sentence is made of. */
+export type FailedSync =
+  | { ok: false; reason: Exclude<SyncFailure, 'redirected'> }
+  | { ok: false; reason: 'redirected'; refused: CloudRefusal };
 
 /** Success carries a count (which may legitimately be 0 — nothing new), plus
  *  how many local agents the server's tombstone list removed. */
 export type SyncResult =
   | { ok: true; count: number; removed: number }
-  | { ok: false; reason: SyncFailure };
+  | FailedSync;
 
-export function describeSyncFailure(reason: SyncFailure): string {
-  switch (reason) {
+/** A failure as the fragment the frames glue after "— " (no full stop: the frame adds its own). */
+export function describeSyncFailure(failure: FailedSync): string {
+  switch (failure.reason) {
     case 'not-linked':  return 'not linked to codeep.dev — run: codeep account';
     case 'unreachable': return "couldn't reach codeep.dev";
     case 'rejected':    return 'codeep.dev refused the request — sign in again with: codeep account';
     case 'malformed':   return 'codeep.dev sent a response this version cannot read';
     case 'unreadable':  return 'the local file could not be read';
     case 'unwritable':  return 'the downloaded file could not be saved on this machine';
+    case 'redirected':  return cloudRefusalClause(failure.refused);
   }
 }
 
-/** Why a request that got an answer failed. A revoked or unknown token is
+/** Why a request failed: no answer, a refused redirect, or an answer that was not a 2xx. A revoked or unknown token is
  *  answered with 401/403 and needs a new link, not a better connection. */
-function failureFor(res: Response | null): SyncFailure {
-  return res && (res.status === 401 || res.status === 403) ? 'rejected' : 'unreachable';
+function failureFor(sent: CloudResult | null): FailedSync {
+  if (sent === null) return { ok: false, reason: 'unreachable' };
+  if (!sent.ok) return { ok: false, reason: 'redirected', refused: sent.refused };
+  const status = sent.response.status;
+  return { ok: false, reason: status === 401 || status === 403 ? 'rejected' : 'unreachable' };
 }
 
 async function pullBundle(kind: 'personalities' | 'commands'): Promise<SyncResult> {
   const syncToken = getSyncToken();
   if (!syncToken) return { ok: false, reason: 'not-linked' };
-  const res = await fetchWithRetry(`${API_BASE}/api/${kind}`, { headers: { 'x-sync-token': syncToken } });
-  if (!res?.ok) return { ok: false, reason: failureFor(res) };
+  const sent = await fetchWithRetry(`/api/${kind}`, { headers: { 'x-sync-token': syncToken } });
+  if (sent === null || !sent.ok || !sent.response.ok) return failureFor(sent);
+  const res = sent.response;
   try {
     const data = await res.json() as {
       ok: boolean;
@@ -543,12 +584,12 @@ async function pushBundle(kind: 'personalities' | 'commands'): Promise<SyncResul
   const items = readFileBundle(kind);
   const count = Object.keys(items).length;
   if (count === 0) return { ok: true, count: 0, removed: 0 };
-  const res = await fetchWithRetry(`${API_BASE}/api/${kind}`, {
+  const sent = await fetchWithRetry(`/api/${kind}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-sync-token': syncToken },
     body: JSON.stringify({ items }),
   });
-  return res?.ok ? { ok: true, count, removed: 0 } : { ok: false, reason: failureFor(res) };
+  return sent !== null && sent.ok && sent.response.ok ? { ok: true, count, removed: 0 } : failureFor(sent);
 }
 
 export const pullPersonalities = () => pullBundle('personalities');
@@ -580,7 +621,7 @@ export function syncSession(payload: {
   const filtered = payload.messages.filter(m => m.role === 'user' || m.role === 'assistant');
   if (filtered.length === 0) return;
 
-  fetchWithRetry(`${API_BASE}/api/sessions`, {
+  fetchWithRetry('/api/sessions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-sync-token': syncToken },
     body: JSON.stringify({ ...payload, messages: filtered, githubId }),
@@ -602,7 +643,7 @@ export async function syncSessionAsync(payload: {
   const filtered = payload.messages.filter(m => m.role === 'user' || m.role === 'assistant');
   if (filtered.length === 0) return;
 
-  await fetchWithRetry(`${API_BASE}/api/sessions`, {
+  await fetchWithRetry('/api/sessions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-sync-token': syncToken },
     body: JSON.stringify({ ...payload, messages: filtered, githubId }),
@@ -640,18 +681,23 @@ export interface CloudSession extends CloudSessionSummary {
  * `telemetry` is NOT consulted here — reading your own previously-pushed
  * data back is not telemetry, and the user is explicitly asking for it
  * (via /cloud). The original push was already gated.
+ *
+ * A refused redirect is a CloudRefused (step 3.5c4a), which /cloud says as a sentence.
  */
-export async function listCloudSessions(projectId?: string): Promise<CloudSessionSummary[] | null> {
+export async function listCloudSessions(projectId?: string): Promise<CloudSessionSummary[] | CloudRefused | null> {
   const syncToken = getSyncToken();
   if (!syncToken) return null;
 
-  const url = new URL(`${API_BASE}/api/sessions`);
-  if (projectId) url.searchParams.set('projectId', projectId);
+  const query: Record<string, string> = {};
+  if (projectId) query.projectId = projectId;
 
   try {
-    const res = await fetch(url.toString(), {
+    const sent = await cloudFetch('/api/sessions', {
       headers: { 'x-sync-token': syncToken },
+      query,
     });
+    if (!sent.ok) return cloudRefused(sent.refused);
+    const res = sent.response;
     if (!res.ok) return null;
     // Server responses are untrusted input — validate the shape instead of
     // casting, so a malformed/hostile payload degrades to null (the normal
@@ -678,18 +724,19 @@ export async function listCloudSessions(projectId?: string): Promise<CloudSessio
  * resumed session behaves identically to a locally-created one (shows
  * up in `/sessions`, survives restarts, re-syncs on next change).
  *
- * Returns null if not linked, not found (404), or network/server error.
+ * Returns null if not linked, not found (404), or network/server error, a CloudRefused for a refused redirect.
  */
-export async function pullCloudSession(sessionId: string): Promise<CloudSession | null> {
+export async function pullCloudSession(sessionId: string): Promise<CloudSession | CloudRefused | null> {
   const syncToken = getSyncToken();
   if (!syncToken) return null;
 
   try {
-    const url = new URL(`${API_BASE}/api/sessions`);
-    url.searchParams.set('id', sessionId);
-    const res = await fetch(url.toString(), {
+    const sent = await cloudFetch('/api/sessions', {
       headers: { 'x-sync-token': syncToken },
+      query: { id: sessionId },
     });
+    if (!sent.ok) return cloudRefused(sent.refused);
+    const res = sent.response;
     if (!res.ok) return null;
     // Untrusted input — validate before it flows into the local session
     // store. Messages are filtered to well-formed {role, content} string
@@ -725,7 +772,7 @@ export function syncProgress(payload: {
   const syncToken = getSyncToken();
   if (!githubId || !syncToken) return;
 
-  fetchWithRetry(`${API_BASE}/api/progress`, {
+  fetchWithRetry('/api/progress', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-sync-token': syncToken },
     body: JSON.stringify({ ...payload, githubId }),
@@ -734,26 +781,30 @@ export function syncProgress(payload: {
 
 // ─── Learning preferences sync ────────────────────────────────────────────────
 
-export async function pushLearning(preferences: object): Promise<boolean> {
+/** True when pushed, false when not; a CloudRefused for a refused redirect (truthy: check it first). */
+export async function pushLearning(preferences: object): Promise<boolean | CloudRefused> {
   const syncToken = getSyncToken();
   if (!syncToken) return false;
 
-  const res = await fetchWithRetry(`${API_BASE}/api/sync/learning`, {
+  const sent = await fetchWithRetry('/api/sync/learning', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-sync-token': syncToken },
     body: JSON.stringify({ preferences }),
   });
-  return res?.ok ?? false;
+  return okOrRefused(sent);
 }
 
-export async function pullLearning(): Promise<{ preferences: object; updatedAt: string } | null> {
+export async function pullLearning(): Promise<{ preferences: object; updatedAt: string } | CloudRefused | null> {
   const syncToken = getSyncToken();
   if (!syncToken) return null;
 
-  const res = await fetchWithRetry(`${API_BASE}/api/sync/learning`, {
+  const sent = await fetchWithRetry('/api/sync/learning', {
     headers: { 'x-sync-token': syncToken },
   });
-  if (!res?.ok) return null;
+  if (sent === null) return null;
+  if (!sent.ok) return cloudRefused(sent.refused);
+  const res = sent.response;
+  if (!res.ok) return null;
   try {
     const data = await res.json() as { ok: boolean; preferences: object | null; updatedAt: string };
     if (!data.ok || !data.preferences) return null;
@@ -765,26 +816,31 @@ export async function pullLearning(): Promise<{ preferences: object; updatedAt: 
 
 // ─── Profiles sync ────────────────────────────────────────────────────────────
 
-export async function pushProfiles(profiles: Record<string, object>): Promise<boolean> {
+/** True when pushed, false when not; a CloudRefused for a refused redirect (truthy: check it first). */
+export async function pushProfiles(profiles: Record<string, object>): Promise<boolean | CloudRefused> {
   const syncToken = getSyncToken();
   if (!syncToken) return false;
 
-  const res = await fetchWithRetry(`${API_BASE}/api/sync/profiles`, {
+  const sent = await fetchWithRetry('/api/sync/profiles', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-sync-token': syncToken },
     body: JSON.stringify({ profiles }),
   });
-  return res?.ok ?? false;
+  return okOrRefused(sent);
 }
 
-export async function pullProfiles(): Promise<Record<string, object> | null> {
+/** The profiles of the dashboard, null on error, a CloudRefused for a refused redirect (never a profile list: isCloudRefused). */
+export async function pullProfiles(): Promise<Record<string, object> | CloudRefused | null> {
   const syncToken = getSyncToken();
   if (!syncToken) return null;
 
-  const res = await fetchWithRetry(`${API_BASE}/api/sync/profiles`, {
+  const sent = await fetchWithRetry('/api/sync/profiles', {
     headers: { 'x-sync-token': syncToken },
   });
-  if (!res?.ok) return null;
+  if (sent === null) return null;
+  if (!sent.ok) return cloudRefused(sent.refused);
+  const res = sent.response;
+  if (!res.ok) return null;
   try {
     const data = await res.json() as { ok: boolean; profiles: Record<string, object> | null };
     return data.ok ? data.profiles : null;
@@ -815,12 +871,12 @@ export async function pushUserProfileResult(): Promise<SyncResult> {
   let content = '';
   try { content = readFileSync(path, 'utf8'); } catch { return { ok: false, reason: 'unreadable' }; }
   if (content.length > 32 * 1024) content = content.slice(0, 32 * 1024);
-  const res = await fetchWithRetry(`${API_BASE}/api/sync/user-profile`, {
+  const sent = await fetchWithRetry('/api/sync/user-profile', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-sync-token': syncToken },
     body: JSON.stringify({ content }),
   });
-  return res?.ok ? { ok: true, count: 1, removed: 0 } : { ok: false, reason: failureFor(res) };
+  return sent !== null && sent.ok && sent.response.ok ? { ok: true, count: 1, removed: 0 } : failureFor(sent);
 }
 
 /**
@@ -831,8 +887,9 @@ export async function pushUserProfileResult(): Promise<SyncResult> {
 export async function pullUserProfileResult(): Promise<SyncResult> {
   const syncToken = getSyncToken();
   if (!syncToken) return { ok: false, reason: 'not-linked' };
-  const res = await fetchWithRetry(`${API_BASE}/api/sync/user-profile`, { headers: { 'x-sync-token': syncToken } });
-  if (!res?.ok) return { ok: false, reason: failureFor(res) };
+  const sent = await fetchWithRetry('/api/sync/user-profile', { headers: { 'x-sync-token': syncToken } });
+  if (sent === null || !sent.ok || !sent.response.ok) return failureFor(sent);
+  const res = sent.response;
   let data: { ok: boolean; content: string | null };
   try {
     data = await res.json() as { ok: boolean; content: string | null };
@@ -871,7 +928,7 @@ export async function syncMemoryNotes(projectName: string, notes: string[]): Pro
   if (!isTelemetryEnabled()) return; // user opted out of automatic uploads
   const syncToken = getSyncToken();
   if (!syncToken) return;
-  fetchWithRetry(`${API_BASE}/api/projects/notes`, {
+  fetchWithRetry('/api/projects/notes', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-sync-token': syncToken },
     body: JSON.stringify({ projectName, notes }),
@@ -885,29 +942,28 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * Fetch with exponential backoff retry.
- * Retries on network errors and 5xx responses. Never retries on 4xx.
+ * A cloud request (cloudFetch) with exponential backoff retry.
+ * Retries ONLY a network error (the client rejected) and a 5xx answer, twice (1 s, 2 s); null when none of the three got an answer. A refused
+ * redirect (cloudRequest.ts) is returned at once and never sent again, and so is every other answer: a 2xx, a 4xx, a 3xx (step 3.5c4a; 3.14.0 retried a
+ * 3xx that came back).
  */
 async function fetchWithRetry(
-  url: string,
-  options: RequestInit,
+  path: string,
+  init: CloudInit,
   maxRetries = 2,
-): Promise<Response | null> {
+): Promise<CloudResult | null> {
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      const res = await fetch(url, options);
-      if (res.ok || (res.status >= 400 && res.status < 500)) {
-        return res; // success or client error — no retry
-      }
+      const sent = await cloudFetch(path, init);
+      if (!sent.ok) return sent; // a refusal: not a network error, and the next attempt would be refused the same way
+      const status = sent.response.status;
+      if (!(status >= 500 && status <= 599)) return sent; // success, client error, anything but a 5xx: no retry
       // 5xx — retryable
-      if (attempt < maxRetries) {
-        await sleep(1000 * Math.pow(2, attempt));
-      }
     } catch {
       // network error — retryable
-      if (attempt < maxRetries) {
-        await sleep(1000 * Math.pow(2, attempt));
-      }
+    }
+    if (attempt < maxRetries) {
+      await sleep(1000 * Math.pow(2, attempt));
     }
   }
   return null;
