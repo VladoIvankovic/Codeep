@@ -57,20 +57,33 @@ export const OPENROUTER_DECIDES = 'OpenRouter decides';
 /** At most this many names in a `list` row, each at most this many characters (code points) long (step 3.5c3a A3). */
 export const LIST_MAX_NAMES = 20;
 export const LIST_MAX_NAME_LENGTH = 64;
-/** A `list` row shows its names cut after this many characters. */
+/** The save toast of a `list` row shows its names cut after this many characters (the row itself is cut to the room it has on its line, step 3.5c4b B6). */
 const LIST_SHOWN_MAX = 60;
 
-/** What the row shows for the setting's current value (the value being edited is the caller's). */
-export function settingValueText(setting: SettingItem): string {
+/** safeText's limit for a value the panel draws: none (step 3.5c4b B3); the App cuts the value to the room it has on its line, in cells. */
+const NOT_CUT = Number.POSITIVE_INFINITY;
+
+/**
+ * What the row shows for the setting's current value (the value being edited is the caller's), and whether it is the configuration's own text (`stored`: a list,
+ * text or number row, a select value that is no option) or words of the row (an option's label, the label of "not set", "OpenRouter decides"). The stored text is
+ * terminal-safe (step 3.5c4b B3: a value written into the configuration by hand, or by applyProfile, may hold an escape, a direction or an invisible
+ * character: safeText makes each a '?') and not cut here: the App cuts it to the room it has on its line (B6). The words of the row are drawn as they are.
+ */
+export function shownSettingValue(setting: SettingItem): { text: string; stored: boolean } {
   const value = setting.getValue();
-  // the names as stored, terminal-safe (a name written into the configuration by hand may hold an escape) and cut; the only list rows are OpenRouter's
-  if (setting.type === 'list') return value === null ? OPENROUTER_DECIDES : safeText(String(value), LIST_SHOWN_MAX);
-  if (value === null && setting.unset) return setting.unset.label;
+  // the only list rows are OpenRouter's
+  if (setting.type === 'list') return value === null ? { text: OPENROUTER_DECIDES, stored: false } : { text: safeText(String(value), NOT_CUT), stored: true };
+  if (value === null && setting.unset) return { text: setting.unset.label, stored: false };
   if (setting.type === 'select' && setting.options) {
     const option = setting.options.find(o => o.value === value);
-    return option ? option.label : String(value);
+    return option ? { text: option.label, stored: false } : { text: safeText(String(value), NOT_CUT), stored: true };
   }
-  return String(value);
+  return { text: safeText(String(value), NOT_CUT), stored: true };
+}
+
+/** What the row shows for the setting's current value (shownSettingValue's text). */
+export function settingValueText(setting: SettingItem): string {
+  return shownSettingValue(setting).text;
 }
 
 /** The value one step from `current` (null = not set) on a number row: Left at `min` is "not set" when the row has `unset`, Right from "not set" is `min`. */
@@ -225,10 +238,18 @@ function listRefusal(label: string, names: readonly string[]): string | null {
   return null;
 }
 
-/** The text the editor of a list row opens with: the stored names without hidden characters (they are not drawn raw), joined with ", ", not cut. */
-function listEditText(setting: SettingItem): string {
+/** `text` without its hidden characters (hiddenChar): what an editor field may hold (step 3.5c4b B3). */
+function withoutHidden(text: string): string {
+  return Array.from(text).filter((ch) => !hiddenChar(ch)).join('');
+}
+
+/**
+ * The text the editor of a list, text or number row opens with (step 3.5c4b B3): the stored value without hidden characters (they are not drawn raw), not cut;
+ * a list row's names as stored, joined with ", ". The field shows exactly what Enter would save. A value that is not set opens an empty field.
+ */
+function editText(setting: SettingItem): string {
   const value = setting.getValue();
-  return value === null ? '' : Array.from(String(value)).filter((ch) => !hiddenChar(ch)).join('');
+  return value === null ? '' : withoutHidden(String(value));
 }
 
 /** A row of OpenRouter's routing names (`order` or `ignore`): one field of `openrouterPreferences`, edited as a comma list. */
@@ -624,22 +645,34 @@ export interface SettingsState {
   selectedIndex: number;
   editing: boolean;
   editValue: string;
+  /**
+   * The text the editor opened with (step 3.5c4b B3). Enter while `editValue` is still equal to it writes nothing and shows no toast. Absent (a state made
+   * without opening the editor, or after it closed) is never equal: Enter then writes what the field holds, as before.
+   */
+  openedWith?: string;
+}
+
+/** The editor closed: not editing, an empty field, no opening text. */
+function closeEditor(state: SettingsState): SettingsState {
+  state.editing = false;
+  state.editValue = '';
+  delete state.openedWith;
+  return state;
 }
 
 /**
  * What typing `text` into the field would put there: a number takes digits
- * and points, a text field any character but control ones. A field is one
+ * and points, a text or list field any character but a hidden one (step 3.5c4b B3: hiddenChar, so C0, DEL, C1, direction, invisible and
+ * default-ignorable characters too, not only C0 and DEL). A field is one
  * line, so the line breaks of a multi-line paste go too (a paste is never
  * sent by a newline in it). In a list row a line break or a tab between
  * names separates them, as a comma does: names pasted one per line stay
- * apart (step 3.5c3a review C-2).
+ * apart (step 3.5c3a review C-2; done before the filter, which drops tabs and line breaks).
  */
 function typedText(setting: SettingItem, text: string): string {
+  if (setting.type === 'number') return Array.from(text).filter((ch) => /^[0-9.]$/.test(ch)).join('');
   const separated = setting.type === 'list' ? text.replace(/[\t\r\n]+/g, ', ') : text;
-  const keep = setting.type === 'number'
-    ? (ch: string) => /^[0-9.]$/.test(ch)
-    : (ch: string) => !/[\x00-\x1f\x7f]/.test(ch);
-  return Array.from(separated).filter(keep).join('');
+  return withoutHidden(separated);
 }
 
 /**
@@ -659,11 +692,11 @@ export function handleSettingsKey(
   const rows = state.rows;
   // No rows (the App's state before /settings ever opened): nothing to edit or move to; Esc still closes.
   if (rows.length === 0) {
-    const newState = { ...state, selectedIndex: 0, editing: false, editValue: '' };
+    const newState = closeEditor({ ...state, selectedIndex: 0 });
     return { handled: true, close: !isPaste && key === 'escape', newState };
   }
   const selectedIndex = Math.max(0, Math.min(rows.length - 1, state.selectedIndex));
-  const newState = { ...state, selectedIndex };
+  const newState: SettingsState = { ...state, selectedIndex };
   const setting = rows[selectedIndex];
 
   // A paste, or keys typed faster than the terminal is read, arrives as one
@@ -682,22 +715,19 @@ export function handleSettingsKey(
 
   // Escape
   if (key === 'escape') {
-    if (state.editing) {
-      newState.editing = false;
-      newState.editValue = '';
-      return { handled: true, close: false, newState };
-    }
+    if (state.editing) return { handled: true, close: false, newState: closeEditor(newState) };
     return { handled: true, close: true, newState };
   }
 
   if (state.editing) {
     // Editing mode
     if (key === 'enter') {
+      // Step 3.5c4b B3: Enter with the field as it opened writes nothing and says nothing, on a text, number or list row (a list is not normalized, a number
+      // out of range is not clamped, a value that is not set is not chosen again).
+      if (state.openedWith !== undefined && state.editValue === state.openedWith) return { handled: true, close: false, newState: closeEditor(newState) };
       if (setting.type === 'number' && setting.unset && state.editValue.trim() === '') {
         writeSetting(setting, null);
-        newState.editing = false;
-        newState.editValue = '';
-        return { handled: true, close: false, notify: `${setting.label}: ${setting.unset.notice}`, newState };
+        return { handled: true, close: false, notify: `${setting.label}: ${setting.unset.notice}`, newState: closeEditor(newState) };
       }
       if (setting.type === 'number') {
         const num = parseFloat(state.editValue);
@@ -707,9 +737,7 @@ export function handleSettingsKey(
           if (setting.key === 'rateLimitApi' || setting.key === 'rateLimitCommands') {
             updateRateLimits();
           }
-          newState.editing = false;
-          newState.editValue = '';
-          return { handled: true, close: false, notify: `${setting.label}: ${clamped}`, newState };
+          return { handled: true, close: false, notify: `${setting.label}: ${clamped}`, newState: closeEditor(newState) };
         }
       }
       if (setting.type === 'list') {
@@ -717,36 +745,31 @@ export function handleSettingsKey(
         // An empty field (or only commas and spaces) removes the field: OpenRouter decides again.
         if (names.length === 0) {
           writeSetting(setting, null);
-          newState.editing = false;
-          newState.editValue = '';
-          return { handled: true, close: false, notify: `${setting.label}: ${OPENROUTER_DECIDES}`, newState };
+          return { handled: true, close: false, notify: `${setting.label}: ${OPENROUTER_DECIDES}`, newState: closeEditor(newState) };
         }
         // Refused: nothing is written, and the editor stays open with what was typed.
         const refusal = listRefusal(setting.label, names);
         if (refusal !== null) return { handled: true, close: false, warn: refusal, newState };
         writeSetting(setting, names);
-        newState.editing = false;
-        newState.editValue = '';
-        return { handled: true, close: false, notify: `${setting.label}: ${safeText(names.join(', '), LIST_SHOWN_MAX)}`, newState };
+        return { handled: true, close: false, notify: `${setting.label}: ${safeText(names.join(', '), LIST_SHOWN_MAX)}`, newState: closeEditor(newState) };
       }
       if (setting.type === 'text' && state.editValue.trim()) {
         writeSetting(setting, state.editValue.trim());
-        newState.editing = false;
-        newState.editValue = '';
-        return { handled: true, close: false, notify: `${setting.label}: ${state.editValue.trim()}`, newState };
+        // the toast through safeText too (step 3.5c4b B3), not cut here: the status bar cuts it in cells
+        return { handled: true, close: false, notify: `${setting.label}: ${safeText(state.editValue.trim(), NOT_CUT)}`, newState: closeEditor(newState) };
       }
-      newState.editing = false;
-      newState.editValue = '';
-      return { handled: true, close: false, newState };
+      return { handled: true, close: false, newState: closeEditor(newState) };
     }
 
     if (key === 'backspace') {
-      newState.editValue = state.editValue.slice(0, -1);
+      // one code point, never half of a surrogate pair (step 3.5c4b B3)
+      newState.editValue = Array.from(state.editValue).slice(0, -1).join('');
       return { handled: true, close: false, newState };
     }
 
     if ((setting.type === 'text' || setting.type === 'list') && key.length === 1) {
-      newState.editValue = state.editValue + key;
+      // a typed hidden character (hiddenChar: control, C1, direction, invisible) does not go into the field (step 3.5c4b B3)
+      if (!hiddenChar(key)) newState.editValue = state.editValue + key;
       return { handled: true, close: false, newState };
     }
 
@@ -796,17 +819,13 @@ export function handleSettingsKey(
   }
 
   if (key === 'enter') {
-    if (setting.type === 'number' || setting.type === 'text') {
-      const value = setting.getValue();
+    if (setting.type === 'number' || setting.type === 'text' || setting.type === 'list') {
+      // the field opens with the value as it would be saved, without hidden characters (step 3.5c4b B3); a row that is not set opens an empty field (an
+      // empty field + Enter keeps it not set, and writes nothing)
+      const opened = editText(setting);
       newState.editing = true;
-      // a row that is not set opens an empty field (an empty field + Enter keeps it not set)
-      newState.editValue = value === null ? '' : String(value);
-      return { handled: true, close: false, newState };
-    }
-
-    if (setting.type === 'list') {
-      newState.editing = true;
-      newState.editValue = listEditText(setting);
+      newState.editValue = opened;
+      newState.openedWith = opened;
       return { handled: true, close: false, newState };
     }
 

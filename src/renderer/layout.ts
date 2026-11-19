@@ -11,6 +11,8 @@
  * Convention: every field on `LayoutSnapshot` is `readonly` so callers
  * cannot mutate the App's real state through the snapshot.
  */
+import { charWidth, stringWidth } from './ansi';
+import { safeText } from '../providers/util';
 
 /**
  * The /login provider step (step 3.5c3b L2): the separator, the title, the lines under it (`loginNoteRows`), a blank row, the window of the list, a blank row and
@@ -199,9 +201,54 @@ export function agentProgressBar(iteration: number, maxIterations: number, barWi
 // `renderStatusBar` truncates the notification string to fit the terminal
 // width with an ellipsis. The truncation rule is pure.
 
-/** Truncate `text` to `maxLen` columns, appending an ellipsis if it doesn’t fit. */
+/**
+ * The room of the status bar for a toast at 80 columns behind the --yolo badge (step 3.5c4b B1): 80 - 2 - the 6 cells of ' YOLO ' (App.ts renderStatusBar).
+ * A sentence wider than this many cells goes into the chat as a system message (commands/say.ts); one of this many cells or fewer is a toast.
+ */
+export const STATUS_ROOM = 72;
+
+/**
+ * `text` in at most `room` cells (step 3.5c4b): whole when it fits, else its longest start that leaves room for `mark`, then `mark`. Counted in cells
+ * (ansi.ts stringWidth: a CJK character is two, a character outside the BMP is one or two as charWidth says, never its UTF-16 length) and cut between code
+ * points, so half a surrogate pair is never drawn; a wide character that would cross the end is left out. A room narrower than `mark` gets as much of `mark`
+ * as fits.
+ */
+function fitCells(text: string, room: number, mark: string): string {
+  if (stringWidth(text) <= room) return text;
+  const markWidth = stringWidth(mark);
+  if (room < markWidth) return room > 0 ? Array.from(mark).slice(0, room).join('') : '';
+  let out = '';
+  let used = 0;
+  for (const ch of text) {
+    const w = charWidth(ch);
+    if (used + w > room - markWidth) break;
+    out += ch;
+    used += w;
+  }
+  return out + mark;
+}
+
+/** Truncate `text` to `maxLen` cells, appending an ellipsis (U+2026, one cell) if it doesn't fit (step 3.5c4b B1: cells, not UTF-16 units). */
 export function truncateNotification(text: string, maxLen: number): string {
-  return text.length > maxLen ? text.slice(0, maxLen - 1) + '…' : text;
+  return fitCells(text, maxLen, '…');
+}
+
+/** `text` cut to `room` cells with the three dots safeText uses ("..."), between code points (step 3.5c4b B4, B6). */
+export function cutToCells(text: string, room: number): string {
+  return fitCells(text, room, '...');
+}
+
+/** The widest a provider's name is drawn in /login and /logout (step 3.5c4b B4): the name column holds at most this many cells. */
+export const NAME_COLUMN_MAX = 40;
+
+/**
+ * A provider's name as /login and /logout DRAW it (step 3.5c4b B4), the one function for the list of /login, the heading of its key step and the list of /logout:
+ * through safeText (control, direction and invisible characters, U+200C and U+200D too, become '?': the Screen gives every code point its own cell and does not
+ * join a sequence, so a joiner would be a cell that draws nothing), then cut to NAME_COLUMN_MAX cells with "...". The lines under the /login title keep their
+ * own safeText (components/LoginPanel.ts).
+ */
+export function drawnProviderName(name: string): string {
+  return cutToCells(safeText(name, Number.POSITIVE_INFINITY), NAME_COLUMN_MAX);
 }
 
 // ─── Paste detection ──────────────────────────────────────────────────────────

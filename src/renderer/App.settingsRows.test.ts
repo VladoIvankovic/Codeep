@@ -172,7 +172,10 @@ describe('/settings for a provider of kind openrouter (step 3.5c3a A3, A6)', () 
     expect(prefs()).toEqual({ order: ['A', 'a'] });
   });
 
-  it('the limits: 20 names and a name of 64 characters are taken; 21 names, 65 characters and an invisible character are refused, the editor stays open with the text, and nothing is written', async () => {
+  // Re-pinned in step 3.5c4b B3 (named difference (e)): an invisible character can no longer be pasted into the field (it is left out), so the two cases
+  // that pasted one are now "the paste comes in without it, nothing is refused or written"; the refusal of a hidden character itself is drawn in the
+  // refusal test below from a field that holds one.
+  it('the limits: 20 names and a name of 64 characters are taken; 21 names and 65 characters are refused, the editor stays open with the text, and nothing is written; an invisible character never enters the field', async () => {
     const { send, goTo, internals, warnings } = await openSettings('router-x');
     const twenty = Array.from({ length: 20 }, (_, i) => `p${i + 1}`);
     goTo('OpenRouter: Prefer');
@@ -184,8 +187,6 @@ describe('/settings for a provider of kind openrouter (step 3.5c3a A3, A6)', () 
     const cases: Array<[string, string]> = [
       [[...twenty, 'p21'].join(', '), TOO_MANY(21)],
       [`ok, ${'a'.repeat(65)}`, TOO_LONG],
-      ['ok, zero\u200bwidth', HIDDEN],
-      ['ok, soft\u00adhyphen', HIDDEN],
     ];
     for (const [typed, sentence] of cases) {
       send(ENTER);
@@ -198,14 +199,24 @@ describe('/settings for a provider of kind openrouter (step 3.5c3a A3, A6)', () 
       send(ESC);
       expect(internals.settingsState.editing).toBe(false);
     }
-    expect(warnings).toHaveLength(4);
+    expect(warnings).toHaveLength(2);
+    for (const [typed, kept] of [['ok, zero\u{200b}width', 'ok, zerowidth'], ['ok, soft\u{ad}hyphen', 'ok, softhyphen']]) {
+      send(ENTER);
+      for (let i = internals.settingsState.editValue.length; i > 0; i--) send(BACKSPACE);
+      send(typed);
+      expect(internals.settingsState.editValue, kept).toBe(kept);
+      expect(prefs()).toEqual({ order: twenty });
+      send(ESC);
+    }
+    expect(warnings).toHaveLength(2);
 
     const sixtyFour = 'b'.repeat(64);
     send(ENTER);
     for (let i = internals.settingsState.editValue.length; i > 0; i--) send(BACKSPACE);
     send(`ok, ${sixtyFour}\r`);
     expect(prefs()).toEqual({ order: ['ok', sixtyFour] });
-    expect(warnings).toHaveLength(4);
+    // the two refusals above, nothing since (it was 4 with the two pasted invisible characters, step 3.5c4b B3)
+    expect(warnings).toHaveLength(2);
   });
 
   it('an empty field + Enter removes the field ("OpenRouter decides"); when nothing is left, the key is gone', async () => {
@@ -292,18 +303,28 @@ describe('/settings for a provider of kind openrouter (step 3.5c3a A3, A6)', () 
     expect(drawn().join('\n')).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f]/);
     send(ENTER);
     expect(internals.settingsState.editValue).toBe('Bad[31mRed, Ok');
+    // re-pinned in step 3.5c4b B3 (named difference (d)): Enter with the field as it opened writes nothing (it wrote the cleaned names); a change writes them
+    send(ENTER);
+    expect(internals.settingsState.editing).toBe(false);
+    expect(prefs()).toEqual({ order: ['Bad\x1b[31mRed', 'Ok\x07'] });
+    send(ENTER);
+    send(',');
     send(ENTER);
     expect(prefs()).toEqual({ order: ['Bad[31mRed', 'Ok'] });
   });
 
-  it('the list row shows at most 60 characters of its names', async () => {
+  // Re-pinned in step 3.5c4b B6 (review C-4 of 3.5c3a): the row is cut to the room it has on its line, not at a fixed 60. At 120 columns the value starts at
+  // 4 + 18 + 2 = 24, and beside the hint (two spaces and 26 cells) it has 68 cells: 65 characters and "...".
+  it('the list row shows its names cut to the room on its line, with "..." before the hint', async () => {
     const { goTo, drawn } = await openSettings('router-x');
     const names = Array.from({ length: 10 }, (_, i) => `provider-${i}`);
     store.set('openrouterPreferences', { ignore: names });
     goTo('OpenRouter: Ignore');
     const line = drawn().find((l) => l.includes('OpenRouter: Ignore: ')) ?? '';
     const shown = line.slice(line.indexOf('OpenRouter: Ignore: ') + 'OpenRouter: Ignore: '.length).split('  (')[0];
-    expect(shown).toBe(`${names.join(', ').slice(0, 60)}...`);
+    expect(shown).toBe(`${names.join(', ').slice(0, 65)}...`);
+    expect(line.endsWith('...  (Enter edit, empty clears)')).toBe(true);
+    expect(line).toHaveLength(120);
   });
 });
 
@@ -328,11 +349,17 @@ describe('a refusal on the status bar (step 3.5c3a review G-1, C-1)', () => {
       [[...twenty, 'p21'].join(', '), TOO_MANY(21)],
       [thousand.join(','), TOO_MANY(1000)],
       [`ok, ${'a'.repeat(65)}`, TOO_LONG],
-      ['ok, zero\u200bwidth', HIDDEN],
+      ['ok, zero\u{200b}width', HIDDEN],
     ];
     for (const [typed, sentence] of cases) {
-      send(ENTER);
-      send(`${typed}\r`);
+      if (sentence === HIDDEN) {
+        // step 3.5c4b B3: a hidden character can no longer be typed or pasted in, so the field that holds one is set as it stands (the refusal stays for it)
+        internals.settingsState = { ...internals.settingsState, editing: true, editValue: typed };
+        send('\r');
+      } else {
+        send(ENTER);
+        send(`${typed}\r`);
+      }
       expect((app as unknown as { notification: string }).notification, typed.slice(0, 20)).toBe(sentence);
       const bar = statusBar(internals, 80);
       // the badge, then a space, then the whole sentence: nothing was cut
@@ -348,7 +375,9 @@ describe('a refusal on the status bar (step 3.5c3a review G-1, C-1)', () => {
     const { app, send, goTo, internals } = await openSettings('router-x', 'openai', () => {}, true);
     goTo('OpenRouter: Prefer');
     send(ENTER);
-    send('ok, zero\u200bwidth\r');
+    // a refusal that typing can reach (step 3.5c4b B3: a hidden character no longer enters the field, so it is the 65-character name now)
+    send(`ok, ${'a'.repeat(65)}\r`);
+    expect((app as unknown as { notification: string }).notification).toBe(TOO_LONG);
     try {
       setPalette({ warning: [1, 2, 3] });
       expect(statusBar(internals, 80).styles[7]).toBe('\x1b[38;2;1;2;3m');

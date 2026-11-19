@@ -308,6 +308,80 @@ describe('truncateNotification', () => {
   });
 });
 
+// --- step 3.5c4b: the cut counts cells and stops between code points ---
+import { cutToCells, drawnProviderName, NAME_COLUMN_MAX } from './layout';
+import { stringWidth } from './ansi';
+
+describe('truncateNotification by cells, between code points (step 3.5c4b B1, critic F15)', () => {
+  const ELLIPSIS = String.fromCodePoint(0x2026);
+  const BOLD_A = '\u{1d400}';
+  const CJK = '\u{4e2d}';
+
+  it('72 cells of U+1D400 (144 UTF-16 units) fit a room of 72 whole; 73 are cut to 71 of them and the ellipsis', () => {
+    const fits = BOLD_A.repeat(72);
+    expect(truncateNotification(fits, 72)).toBe(fits);
+    const over = truncateNotification(BOLD_A.repeat(73), 72);
+    expect(over).toBe(`${BOLD_A.repeat(71)}${ELLIPSIS}`);
+    expect(stringWidth(over)).toBe(72);
+  });
+
+  it('a cut never leaves half of a surrogate pair', () => {
+    const cut = truncateNotification(`a${BOLD_A.repeat(10)}`, 6);
+    expect(cut).toBe(`a${BOLD_A.repeat(4)}${ELLIPSIS}`);
+    expect(/[\ud800-\udbff](?![\udc00-\udfff])/.test(cut)).toBe(false);
+  });
+
+  it('CJK counts two cells: 36 fit a room of 72; 37 are cut to 35 and the ellipsis (71 cells: a wide character never crosses the end)', () => {
+    expect(truncateNotification(CJK.repeat(36), 72)).toBe(CJK.repeat(36));
+    const over = truncateNotification(CJK.repeat(37), 72);
+    expect(over).toBe(`${CJK.repeat(35)}${ELLIPSIS}`);
+    expect(stringWidth(over)).toBe(71);
+  });
+
+  it('a room of 0 or less gives nothing', () => {
+    expect(truncateNotification('abc', 0)).toBe('');
+    expect(truncateNotification('abc', -3)).toBe('');
+  });
+});
+
+describe('cutToCells: "..." in cells, between code points (step 3.5c4b B4, B6)', () => {
+  const BOLD_A = '\u{1d400}';
+  const CJK = '\u{4e2d}';
+
+  it('whole when it fits, else the longest start that leaves three cells for "..."', () => {
+    expect(cutToCells('abcdef', 6)).toBe('abcdef');
+    expect(cutToCells('abcdefg', 6)).toBe('abc...');
+    expect(cutToCells(`${CJK}${CJK}${CJK}x`, 6)).toBe(`${CJK}...`);
+    expect(cutToCells(BOLD_A.repeat(8), 6)).toBe(`${BOLD_A.repeat(3)}...`);
+  });
+
+  it('a room narrower than the three dots gets as many dots as fit, and 0 gets nothing', () => {
+    expect(cutToCells('abcdef', 2)).toBe('..');
+    expect(cutToCells('abcdef', 0)).toBe('');
+  });
+});
+
+describe('drawnProviderName: safeText, then at most NAME_COLUMN_MAX (40) cells (step 3.5c4b B4)', () => {
+  it('40 is the column', () => {
+    expect(NAME_COLUMN_MAX).toBe(40);
+  });
+
+  it('an escape, a joiner (U+200D) and a non-joiner (U+200C) become "?"; nothing invisible stays', () => {
+    expect(drawnProviderName('Gate\x1b[2Jway')).toBe('Gate?[2Jway');
+    expect(drawnProviderName('A\u{200d}B\u{200c}C')).toBe('A?B?C');
+    expect(drawnProviderName('Left\u{202e}Right')).toBe('Left?Right');
+  });
+
+  it('80 characters are cut to 37 and "..." (40 cells); 40 stay whole; a CJK name is cut in cells', () => {
+    expect(drawnProviderName('n'.repeat(80))).toBe(`${'n'.repeat(37)}...`);
+    expect(drawnProviderName('m'.repeat(40))).toBe('m'.repeat(40));
+    expect(drawnProviderName('m'.repeat(41))).toBe(`${'m'.repeat(37)}...`);
+    const wide = drawnProviderName('\u{4e2d}'.repeat(30));
+    expect(wide).toBe(`${'\u{4e2d}'.repeat(18)}...`);
+    expect(stringWidth(wide)).toBe(39);
+  });
+});
+
 // ─── paste detection ──────────────────────────────────────────────────────────
 import {
   shouldShowPasteDialog,

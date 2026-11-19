@@ -35,13 +35,15 @@ const probes = [...new Set(Object.keys(corpus.cases).map((key) => JSON.parse(key
 
 function makeCtx() {
   const notices: string[] = [];
-  const app = { notify: (m: string) => { notices.push(m); }, notifyWarn: (m: string) => { notices.push(m); }, addMessage: () => {}, showSelect: vi.fn(), getMessages: () => [], setMessages: () => {} };
+  /** The system messages (step 3.5c4b B1: a sentence of /provider wider than 72 cells goes there instead of the toast). */
+  const messages: string[] = [];
+  const app = { notify: (m: string) => { notices.push(m); }, notifyWarn: (m: string) => { notices.push(m); }, addMessage: (m: { content: string }) => { messages.push(m.content); }, showSelect: vi.fn(), getMessages: () => [], setMessages: () => {} };
   const ctx = {
     app, projectPath: '/nowhere', projectContext: { root: '/nowhere', name: 'proj' }, hasWriteAccess: true,
     isAgentRunning: () => false, setAgentRunning: () => {}, abortController: null, setAbortController: () => {},
     handleCommand: async () => {}, sessionId: 's', setSessionId: () => {}, setProjectContext: () => {}, setHasWriteAccess: () => {},
   } as unknown as AppCommandContext;
-  return { ctx, notices };
+  return { ctx, notices, messages };
 }
 
 const SAVED = ['provider', 'model', 'protocol'] as const;
@@ -92,10 +94,12 @@ describe('the recorded proto cells are the oracle of /provider use (3.14.0, wire
     for (const id of probes) {
       for (const protocol of [undefined, 'openai-chat', 'anthropic']) {
         startElsewhere('z.ai');
-        const { ctx, notices } = makeCtx();
+        const { ctx, notices, messages } = makeCtx();
         await handleCommand('provider', protocol === undefined ? ['use', id] : ['use', id, protocol], ctx);
-        expect(notices, JSON.stringify([id, protocol])).toHaveLength(1);
-        expect(notices[0], JSON.stringify([id, protocol])).toMatch(/^Unknown provider: /);
+        // re-pinned in step 3.5c4b B1: the sentence is a toast up to 72 cells and a system message past it (an id of 11 cells or more): said once, either way
+        const said = [...notices, ...messages];
+        expect(said, JSON.stringify([id, protocol])).toHaveLength(1);
+        expect(said[0], JSON.stringify([id, protocol])).toMatch(/^Unknown provider: /);
         expect([config.get('provider'), config.get('protocol'), config.get('model')], JSON.stringify([id, protocol])).toEqual(['grok', 'openai', 'before']);
       }
     }

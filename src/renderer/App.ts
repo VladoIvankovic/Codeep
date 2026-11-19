@@ -10,7 +10,7 @@ import { getActionColor, formatActionTarget, getActionLabel } from './components
 import { PRIMARY_COLOR, SPINNER_FRAMES, LOGO_LINES, spinnerTileStyle } from './components/uiConstants';
 import { onPaletteChange, palette } from './palette';
 import { MASCOT_FRAMES, layoutLogoWithMascot, introMascotFrame, drawMascot, drawTileStrip } from './components/mascot';
-import { bottomPanelHeight, chatLayout, scrollWindow, formatTokenCount, statusBarRightHint, activePanel, computeInputDisplay, agentProgressBar, truncateNotification, shouldShowPasteDialog, buildPasteInfo, LOGIN_FIXED_ROWS, loginWindowRows, type LayoutSnapshot } from './layout';
+import { bottomPanelHeight, chatLayout, scrollWindow, formatTokenCount, statusBarRightHint, activePanel, computeInputDisplay, agentProgressBar, truncateNotification, shouldShowPasteDialog, buildPasteInfo, LOGIN_FIXED_ROWS, loginWindowRows, cutToCells, drawnProviderName, type LayoutSnapshot } from './layout';
 import {
   buildAgentTimelineModel,
   formatElapsed,
@@ -51,7 +51,7 @@ import { COMMAND_DESCRIPTIONS } from './commands/registry';
 import { helpCategories, keyboardShortcuts } from './components/Help';
 import { StatusInfo } from './components/Status';
 
-import { handleSettingsKey, settingValueText, type SettingItem, type SettingsState } from './components/Settings';
+import { handleSettingsKey, shownSettingValue, type SettingItem, type SettingsState } from './components/Settings';
 import { SelectItem } from './components/SelectScreen';
 import { renderExportPanel, handleExportKey as handleExportKeyComponent, ExportState } from './components/Export';
 import { renderLogoutPanel, handleLogoutKey as handleLogoutKeyComponent, LogoutState } from './components/Logout';
@@ -126,6 +126,17 @@ export interface AppOptions {
  *  theme switch recolours it. */
 const YOLO_BADGE = ' YOLO ';
 const yoloBadgeStyle = () => palette.yoloBadge + palette.yoloBadgeText + style.bold;
+
+/** The two spaces between a /settings row's value and its hint. */
+const HINT_GAP = 2;
+/**
+ * Step 3.5c4b B6 (review C-4 of 3.5c3a): the fewest cells a cut value keeps beside the hint of the selected row: one character and "...". With less room the hint
+ * is left out and the value takes the line. So a row whose value must be cut shows its hint from 4 + label + 2 + HINT_MIN_VALUE + HINT_GAP + hint columns: 56
+ * for the OpenRouter list rows ('OpenRouter: Prefer', 18; '(Enter edit, empty clears)', 26), the widest rows whose value is long.
+ */
+const HINT_MIN_VALUE = 4;
+/** Step 3.5c4b B5 (review E-1 of 3.5c3a): the settings window keeps up to this many rows below the selected one in view, and never the selected row out of it. */
+const SETTINGS_LOOKAHEAD = 2;
 
 /**
  * What a /settings field being edited draws in `room` cells (the block cursor
@@ -2434,8 +2445,11 @@ export class App {
     // handleSettingsKey keeps the index inside the rows; kept inside them here too, so a list shorter than the index never draws or throws past its end
     const selected = Math.max(0, Math.min(len - 1, this.settingsState.selectedIndex));
     // Two rows below the selected one stay in view, and the window never starts past the last full window (step 3.5c3a A7): a list that fits is never
-    // scrolled, and at the end of a long one the window is full.
-    const scrollOffset = Math.max(0, Math.min(selected - maxVisible + 3, len - maxVisible));
+    // scrolled, and at the end of a long one the window is full. A window of fewer than three rows keeps fewer below it, so the selected row is always in it
+    // (step 3.5c4b B5, review E-1: given 4 or 5 lines, a window of 1 or 2 rows, the panel drew the window below the selected row. renderChat gives it at
+    // least 9 today, since it draws nothing on a terminal of fewer than 10 lines, so this keeps the panel right for any height it is given).
+    const lookahead = Math.min(SETTINGS_LOOKAHEAD, Math.max(0, maxVisible - 1));
+    const scrollOffset = Math.max(0, Math.min(selected - maxVisible + 1 + lookahead, len - maxVisible));
     
     let y = startY;
     
@@ -2453,33 +2467,54 @@ export class App {
       const isSelected = settingIdx === selected;
       
       const prefix = isSelected ? '► ' : '  ';
-      
+      // where the value starts, in cells: the pointer, the label and ': '
+      const valueX = 4 + stringWidth(setting.label) + 2;
+      const editingThis = this.settingsState.editing && isSelected;
+      // Hint for selected item: what its keys do (step 3.5c3a A7; a text row has nothing to toggle)
+      const hint = setting.type === 'number' ? '(←/→ adjust)'
+        : setting.type === 'select' ? '(←/→ toggle)'
+          : setting.type === 'list' ? '(Enter edit, empty clears)'
+            : '(Enter edit)';
+      let showHint = isSelected && !editingThis;
+
       // Format value
       let valueStr: string;
-      if (this.settingsState.editing && isSelected) {
+      if (editingThis) {
         // the end of the field, where typing and Backspace act, stays in view; one cell is the block (review C-3)
-        valueStr = editFieldTail(this.settingsState.editValue, width - (4 + setting.label.length + 2) - 1) + '█';
+        valueStr = editFieldTail(this.settingsState.editValue, width - valueX - 1) + '█';
       } else {
-        // the option's label, the number, or the label of a row that is not set ("Default (not sent)", step 3.6b)
-        valueStr = settingValueText(setting);
+        // the option's label, the label of a row that is not set ("Default (not sent)", step 3.6b): drawn as they are. The configuration's own text (a list,
+        // text or number row, a select value that is no option; terminal-safe, Settings.ts) is cut to the room it has on the line with "..." (step 3.5c4b
+        // B6): beside the hint when one character and "..." still fit there (HINT_MIN_VALUE), else the hint is left out and the value takes the line.
+        const shown = shownSettingValue(setting);
+        const room = Math.max(0, width - valueX);
+        if (!shown.stored) {
+          valueStr = shown.text;
+        } else if (showHint && stringWidth(shown.text) + HINT_GAP + stringWidth(hint) > room) {
+          const besideHint = room - HINT_GAP - stringWidth(hint);
+          if (besideHint >= HINT_MIN_VALUE) {
+            valueStr = cutToCells(shown.text, besideHint);
+          } else {
+            valueStr = cutToCells(shown.text, room);
+            showHint = false;
+          }
+        } else {
+          valueStr = cutToCells(shown.text, room);
+        }
       }
-      
+
       const labelStyle = isSelected ? PRIMARY_COLOR + style.bold : fg.white;
       // Teal reads the same for "being edited" (path) and "set" (success) in the default palette, so
       // editing is also underlined: it must not depend on the colour alone.
-      const valueStyle = this.settingsState.editing && isSelected ? palette.path + style.underline : palette.success;
-      
+      const valueStyle = editingThis ? palette.path + style.underline : palette.success;
+
       this.screen.write(2, y, prefix, isSelected ? PRIMARY_COLOR : '');
       this.screen.write(4, y, setting.label + ': ', labelStyle);
-      this.screen.write(4 + setting.label.length + 2, y, valueStr, valueStyle);
-      
-      // Hint for selected item: what its keys do (step 3.5c3a A7; a text row has nothing to toggle)
-      if (isSelected && !this.settingsState.editing) {
-        const hintX = 4 + setting.label.length + 2 + valueStr.length + 2;
-        const hint = setting.type === 'number' ? '(←/→ adjust)'
-          : setting.type === 'select' ? '(←/→ toggle)'
-            : setting.type === 'list' ? '(Enter edit, empty clears)'
-              : '(Enter edit)';
+      this.screen.write(valueX, y, valueStr, valueStyle);
+
+      if (showHint) {
+        // counted in cells (step 3.5c4b B6): a wide character in the value takes two
+        const hintX = valueX + stringWidth(valueStr) + HINT_GAP;
         this.screen.write(hintX, y, hint, fg.gray);
       }
       
@@ -3115,10 +3150,12 @@ export class App {
       const visible = providers.slice(visibleStart, visibleStart + windowRows);
 
       // Name column width — pad so descriptions align in a column.
-      // Description is clipped to remaining terminal width with an ellipsis;
+      // Description is clipped to remaining terminal width;
       // on narrow panes the user still sees the name and a hint of the
       // description rather than a silent overrun past the right edge.
-      const longestName = providers.reduce((m, p) => Math.max(m, p.name.length), 0);
+      // Step 3.5c4b B4: every name as drawnProviderName draws it (safeText, at most NAME_COLUMN_MAX = 40 cells with "..."), the column and the description's
+      // cut counted in cells ("...", between code points).
+      const longestName = providers.reduce((m, p) => Math.max(m, stringWidth(drawnProviderName(p.name))), 0);
       const descStartX = 2 + longestName + 2;
       const descBudget = Math.max(0, width - descStartX - 1);
 
@@ -3126,14 +3163,12 @@ export class App {
         const provider = visible[i];
         const isSelected = visibleStart + i === this.loginProviderIndex;
         const prefix = isSelected ? '→ ' : '  ';
+        const shownName = drawnProviderName(provider.name);
 
         this.screen.write(0, y, prefix, isSelected ? palette.success : '');
-        this.screen.write(2, y, provider.name.padEnd(longestName + 2), isSelected ? palette.success + style.bold : fg.white);
+        this.screen.write(2, y, shownName + ' '.repeat(longestName + 2 - stringWidth(shownName)), isSelected ? palette.success + style.bold : fg.white);
         if (provider.description && descBudget > 0) {
-          const desc = provider.description.length > descBudget
-            ? provider.description.slice(0, Math.max(1, descBudget - 1)) + '…'
-            : provider.description;
-          this.screen.write(descStartX, y, desc, isSelected ? fg.white : fg.gray);
+          this.screen.write(descStartX, y, cutToCells(provider.description, descBudget), isSelected ? fg.white : fg.gray);
         }
         y++;
       }
@@ -3144,7 +3179,7 @@ export class App {
     } else {
       // API key entry
       const selectedProvider = this.loginProviders[this.loginProviderIndex];
-      const name = selectedProvider?.name ?? '';
+      const name = selectedProvider === undefined ? '' : drawnProviderName(selectedProvider.name); // step 3.5c4b B4: the name as the list draws it
       const heading = this.secretPrompt || (selectedProvider?.keyOptional ? `API key for ${name} (optional)` : `Enter API Key for ${name}`);
       this.screen.writeLine(y++, heading, palette.path + style.bold);
       const lines = this.loginLinesFor(selectedProvider, width, synced);

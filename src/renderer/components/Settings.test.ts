@@ -17,7 +17,7 @@
  * the value-shape contract asserted here will fail.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ALL_SETTING_ROWS, handleSettingsKey, settingsFor, settingValueText, type SettingItem, type SettingsState } from './Settings';
 import type { ProviderKind } from '../../providers/index';
 import { config } from '../../config/index';
@@ -201,6 +201,64 @@ describe('handleSettingsKey — text that arrives in one read', () => {
       expect(r.newState).toEqual(initialState({ selectedIndex: idx }));
     }
     expect(config.get('agentMode')).toBe('on');
+  });
+});
+
+describe('handleSettingsKey: the field holds no hidden character, and Enter with no change writes nothing (step 3.5c4b B3)', () => {
+  const text = (overrides: Partial<SettingsState>) => initialState({ rows: OLLAMA, ...overrides });
+  let saved: unknown;
+  beforeEach(() => { saved = config.get('ollamaKeepAlive'); config.set('ollamaKeepAlive', '30m'); });
+  afterEach(() => { config.set('ollamaKeepAlive', saved as string); });
+  const keepAlive = () => indexOf('ollamaKeepAlive', OLLAMA);
+
+  it('a typed C1 character (NEL, CSI), a direction mark, an invisible one and a control are left out; a plain one goes in', () => {
+    let state = handleSettingsKey('enter', false, text({ selectedIndex: keepAlive() })).newState;
+    for (const key of ['\x85', '\x9b', '\u{202e}', '\u{200b}', '\u{ad}', '\x07']) {
+      state = handleSettingsKey(key, false, state).newState;
+      expect(state.editValue, JSON.stringify(key)).toBe('30m');
+    }
+    state = handleSettingsKey('s', false, state).newState;
+    expect(state.editValue).toBe('30ms');
+  });
+
+  it('a paste keeps only what may be in the field: C1 and the rest of the hidden characters go, not only C0 and DEL', () => {
+    const state = handleSettingsKey('enter', false, text({ selectedIndex: keepAlive() })).newState;
+    const pasted = handleSettingsKey('1\x852\x9b3\u{202e}4\u{2066}5\u{feff}6\x1b7', false, state, true).newState;
+    expect(pasted.editValue).toBe('30m1234567');
+  });
+
+  it('the editor records the text it opened with; Escape and Enter forget it', () => {
+    const open = handleSettingsKey('enter', false, text({ selectedIndex: keepAlive() })).newState;
+    expect(open.openedWith).toBe('30m');
+    const escaped = handleSettingsKey('escape', false, open).newState;
+    expect(escaped.editing).toBe(false);
+    expect(escaped.openedWith).toBeUndefined();
+    const entered = handleSettingsKey('enter', false, open).newState;
+    expect(entered.openedWith).toBeUndefined();
+  });
+
+  it('a state that was not opened by the editor (no opening text) is never "unchanged": Enter on an empty list field still removes it, with its toast', () => {
+    const rows = settingsFor('openrouter');
+    const prefer = rows.findIndex((r) => r.label === 'OpenRouter: Prefer');
+    const before = config.get('openrouterPreferences');
+    try {
+      config.set('openrouterPreferences', { order: ['a'] });
+      const r = handleSettingsKey('enter', false, initialState({ rows, selectedIndex: prefer, editing: true, editValue: '' }));
+      expect(r.notify).toBe('OpenRouter: Prefer: OpenRouter decides');
+      expect(config.get('openrouterPreferences')).toBeUndefined();
+    } finally {
+      if (before === undefined) config.delete('openrouterPreferences'); else config.set('openrouterPreferences', before);
+    }
+  });
+
+  it('the save toast of a text row goes through safeText: a field set with an escape (only a state made by hand can hold one) is shown with "?"', () => {
+    const r = handleSettingsKey('enter', false, text({ selectedIndex: keepAlive(), editing: true, editValue: '5m\x1b[2J' }));
+    expect(r.notify).toBe('Ollama Keep-Alive: 5m?[2J');
+  });
+
+  it('Backspace takes one code point: after U+1D400 the field is what came before it, not half of its pair', () => {
+    const state = text({ selectedIndex: keepAlive(), editing: true, editValue: 'a\u{1d400}' });
+    expect(handleSettingsKey('backspace', false, state).newState.editValue).toBe('a');
   });
 });
 
@@ -571,14 +629,19 @@ describe('the temperature row and its Default (step 3.6b O5)', () => {
     expect(config.get('temperature')).toBe(0);
   });
 
-  it('Enter on Default opens an empty field; an empty field + Enter is Default with the notice; a typed 0 is 0, not Default', () => {
+  // Re-pinned in step 3.5c4b B3 (named difference (d)): Enter on the empty field Default opened with is no change, so nothing is written and no notice is
+  // shown (it wrote null again and said so); an emptied field from a value is still Default with the notice (below).
+  it('Enter on Default opens an empty field; Enter with it unchanged writes nothing; an emptied field + Enter is Default with the notice; a typed 0 is 0, not Default', () => {
     config.set('temperature', null);
     const open = press('enter');
     expect(open.newState.editing).toBe(true);
     expect(open.newState.editValue).toBe('');
+    const writes = vi.spyOn(config, 'set');
     const chosen = handleSettingsKey('enter', false, open.newState);
+    expect(writes).not.toHaveBeenCalled();
+    writes.mockRestore();
     expect(chosen.newState.editing).toBe(false);
-    expect(chosen.notify).toBe('Temperature: default (not sent)');
+    expect(chosen.notify).toBeUndefined();
     expect(config.get('temperature')).toBeNull();
 
     config.set('temperature', 1.2);

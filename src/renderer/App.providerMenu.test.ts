@@ -43,7 +43,9 @@ function startApp() {
     isAgentRunning: () => false, setAgentRunning: () => {}, abortController: null, setAbortController: () => {},
     handleCommand: async () => {}, sessionId: 's', setSessionId: () => {}, setProjectContext: () => {}, setHasWriteAccess: () => {},
   } as unknown as AppCommandContext;
-  return { send: (chunk: string) => internals.input.feed(chunk), notices, ctx };
+  /** The system messages of the chat (step 3.5c4b B1: a sentence wider than 72 cells goes there instead of the toast). */
+  const chat = () => app.getMessages().filter((m) => m.role === 'system').map((m) => m.content);
+  return { send: (chunk: string) => internals.input.feed(chunk), notices, ctx, chat };
 }
 
 afterEach(async () => {
@@ -64,19 +66,23 @@ describe('/provider with keys: Up to the unusable item, Enter; then Down to a us
     config.set('provider', 'ok-x');
     config.set('protocol', 'openai');
     config.set('model', 'kept');
-    const { send, notices, ctx } = startApp();
+    const { send, notices, ctx, chat } = startApp();
 
     await handleCommand('provider', [], ctx);
     // the menu opens on the current provider (ok-x, the 2nd item); Up goes to resp-x
     send('\x1b[A');
     send('\r');
-    await vi.waitFor(() => expect(notices).toEqual([`Name of resp-x cannot be selected: ${UNUSABLE_RESPONSES_ONLY}.`]));
+    // re-pinned in step 3.5c4b B1: the sentence is 120 cells, so say() puts it in the chat (whole) instead of a toast cut at the status bar
+    await vi.waitFor(() => expect(chat()).toEqual([`Name of resp-x cannot be selected: ${UNUSABLE_RESPONSES_ONLY}.`]));
+    expect(notices).toEqual([]);
     expect([config.get('provider'), config.get('protocol'), config.get('model')]).toEqual(['ok-x', 'openai', 'kept']);
 
     await handleCommand('provider', [], ctx);
     send('\x1b[B');
     send('\r');
-    await vi.waitFor(() => expect(notices.slice(1)).toEqual(['Provider: Name of other-x (openai-chat)', 'No key for Name of other-x at https://x.example.test: run /login to store one.']));
+    // the choice is a toast as before; the sentence about the key is 78 cells, so it is in the chat (step 3.5c4b B1)
+    await vi.waitFor(() => expect(chat().slice(1)).toEqual(['No key for Name of other-x at https://x.example.test: run /login to store one.']));
+    expect(notices).toEqual(['Provider: Name of other-x (openai-chat)']);
     expect([config.get('provider'), config.get('protocol'), config.get('model')]).toEqual(['other-x', 'openai', 'other-x-m']);
   });
 });

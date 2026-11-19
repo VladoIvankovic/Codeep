@@ -7,8 +7,14 @@
  * Each callback case checks the store: which slots the provider has and what they hold.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { handleCommand, type AppCommandContext } from './commands';
 import * as configIndex from '../config/index';
+import * as registry from '../config/providerRegistry';
+import { KeyNotStoredError } from '../config/configStore';
+import { reloadProviders } from '../config/providerReload';
 import { approveEnvKey, clearApiKey, config, getApiKey, loadStoredApiKey, setApiKey, storedKeyOrigins } from '../config/index';
 import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource, UNUSABLE_RESPONSES_ONLY } from '../config/providerRegistry';
 import type { ProviderSource } from '../config/providerRegistry';
@@ -596,7 +602,8 @@ describe('/logout (step 3.5c3b L5, L0)', () => {
     await run.logout.callback('gw-x');
     expect(config.get('provider')).toBe('gw-x');
     expect(run.notices).toEqual(['Logged out from Name of gw-x']);
-    expect(run.notices.some((n) => n.startsWith('Switched to'))).toBe(false);
+    // extended in step 3.5c4b B1: "Switched to" goes through say(), so the chat is looked at too
+    expect([...run.notices, ...run.messages.map((m) => m.content)].some((n) => n.startsWith('Switched to'))).toBe(false);
     delete process.env.GW_TOKEN;
     await setApiKey('sk-gw-0123456789', 'gw-x', 'https://gw-x.example.test');
     run = await openLogout();
@@ -772,5 +779,120 @@ describe('/logout (step 3.5c3b L5, L0)', () => {
     // the provider in use when /logout ran was keyed-x (the change before it): nothing to switch away from
     expect(config.get('provider')).toBe('keyed-x');
     expect(run.notices).toEqual(['Logged out from Name of other-x']);
+  });
+});
+
+// ---------------------------------------------------------------- step 3.5c4b B1: say()
+
+describe('the notify calls of /login and /logout that B1 names go through say(): a toast up to 72 cells, a system message past it (step 3.5c4b B1)', () => {
+  const chatOf = (run: Run): string[] => run.messages.filter((m) => m.role === 'system').map((m) => m.content);
+  const openLogoutRun = async (): Promise<Run & { logout: NonNullable<Run['logout']> }> => {
+    const run = makeRun();
+    await handleCommand('logout', [], run.ctx);
+    expect(run.logout).not.toBeNull();
+    return run as Run & { logout: NonNullable<Run['logout']> };
+  };
+
+  it('an empty registry from a providers.json: /login and /logout say the file\'s sentence (wider than 72 cells) in the chat (loginMenu.ts:124, :210)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codeep-login-say-'));
+    try {
+      const file = join(dir, 'providers.json');
+      writeFileSync(file, JSON.stringify({ schemaVersion: 1, providers: [] }));
+      resetProviderSource();
+      expect((await reloadProviders(file, { reconcile: false })).status).toBe('applied');
+      const sentence = `${file} lists no provider that Codeep can use. Add one to the file and start Codeep again.`;
+      expect(emptyRegistrySentence()).toBe(sentence);
+      for (const command of ['login', 'logout']) {
+        const run = makeRun();
+        await handleCommand(command, [], run.ctx);
+        expect(run.notices, command).toEqual([]);
+        expect(chatOf(run), command).toEqual([sentence]);
+      }
+    } finally {
+      resetProviderSource();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('auth none with the switch: a name of 38 cells makes 72, a toast; 39 makes 73, a system message (loginMenu.ts:174)', async () => {
+    for (const [name, toast] of [['N'.repeat(38), true], ['N'.repeat(39), false]] as const) {
+      const NK = bare('nk-x', { name, protocols: [{ protocol: 'openai-chat', baseUrl: 'http://nk-host.example.test:11434/v1', auth: 'none' }] });
+      setProviderSource(sourceOf([...ALL, NK]));
+      config.set('provider', 'other-x');
+      const run = await openLogin();
+      const pressed = press(run, 'nk-x');
+      await run.login.callback(pressed.closed!);
+      const sentence = `${name} needs no API key. Switched to it.`;
+      expect(run.notices, name).toEqual(toast ? [sentence] : []);
+      expect(chatOf(run), name).toEqual(toast ? [] : [sentence]);
+      expect(config.get('provider')).toBe('nk-x');
+    }
+  });
+
+  it('the switch cannot be written after all: the sentence (always wider than 72 cells) is in the chat, nothing is written (loginMenu.ts:171)', async () => {
+    // the registry stops offering a stored protocol for the provider between the list and the switch (a reload while the key is read): switchTo refuses
+    const realOrigin = configIndex.keyOriginOf;
+    const realDefault = registry.defaultStoredProtocol;
+    vi.spyOn(configIndex, 'keyOriginOf').mockImplementation((id: string) => (id === 'keyed-x' ? 'https://keyed-x.example.test' : realOrigin(id)));
+    vi.spyOn(registry, 'defaultStoredProtocol').mockImplementation((id: string) => (id === 'keyed-x' ? undefined : realDefault(id)));
+    const run = await openLogin();
+    const pressed = press(run, 'keyed-x', 'sk-keyed-0123456789');
+    await run.login.callback(pressed.closed!);
+    expect(run.notices).toEqual([]);
+    expect(chatOf(run)).toEqual([LOGIN_TEXT.couldNotSwitch('Name of keyed-x')]);
+    expect(choice()).toEqual(['other-x', 'openai', 'kept-model']);
+    expect(storedKeyOrigins('keyed-x')).toEqual([]);
+  });
+
+  it('the store refuses with a sentence wider than 72 cells: in the chat; a short one stays a toast (loginMenu.ts:200)', async () => {
+    const long = 'The key was not saved: this session cannot save settings, and the system keychain is not available. Set it in the environment instead.';
+    vi.spyOn(configIndex, 'setApiKey').mockRejectedValueOnce(new KeyNotStoredError(long)).mockRejectedValueOnce(new KeyNotStoredError('The key was not saved: short.'));
+    config.set('provider', 'keyed-x');
+    let run = await openLogin();
+    await run.login.callback(press(run, 'keyed-x', 'sk-keyed-0123456789').closed!);
+    expect(run.notices).toEqual([]);
+    expect(chatOf(run)).toEqual([long]);
+    run = await openLogin();
+    await run.login.callback(press(run, 'keyed-x', 'sk-keyed-0123456789').closed!);
+    expect(run.notices).toEqual(['The key was not saved: short.']);
+    expect(chatOf(run)).toEqual([]);
+  });
+
+  it('a key the keychain will not remove: the sentence (always wider than 72 cells) is in the chat (loginMenu.ts:267)', async () => {
+    await setApiKey('sk-keyed-0123456789', 'keyed-x', 'https://keyed-x.example.test');
+    vi.spyOn(configIndex, 'clearApiKey').mockResolvedValue(false);
+    const run = await openLogoutRun();
+    await run.logout.callback('keyed-x');
+    expect(run.notices).toEqual([]);
+    expect(chatOf(run)).toEqual(['Could not remove the stored key for Name of keyed-x \u{2014} still logged in. Delete the "codeep" item from your system keychain, then run /logout again.']);
+  });
+
+  it('"Logged out from <name>": a name of 56 cells makes 72, a toast; 57 makes 73, a system message (loginMenu.ts:275)', async () => {
+    for (const [name, toast] of [['L'.repeat(56), true], ['L'.repeat(57), false]] as const) {
+      setProviderSource(sourceOf([...ALL, bare('long-x', { name })]));
+      await setApiKey('sk-long-0123456789', 'long-x', 'https://long-x.example.test');
+      const run = await openLogoutRun();
+      await run.logout.callback('long-x');
+      const sentence = `Logged out from ${name}`;
+      expect(run.notices, name).toEqual(toast ? [sentence] : []);
+      expect(chatOf(run), name).toEqual(toast ? [] : [sentence]);
+      expect(storedKeyOrigins('long-x')).toEqual([]);
+    }
+  });
+
+  it('"Switched to <name>" after /logout of the provider in use: a name of 60 cells makes 72, a toast; 61 makes 73, a system message (loginMenu.ts:290)', async () => {
+    for (const [name, toast] of [['S'.repeat(60), true], ['S'.repeat(61), false]] as const) {
+      setProviderSource(sourceOf([KEYED, bare('next-x', { name })]));
+      config.set('provider', 'keyed-x');
+      await setApiKey('sk-keyed-0123456789', 'keyed-x', 'https://keyed-x.example.test');
+      await setApiKey('sk-next-0123456789', 'next-x', 'https://next-x.example.test');
+      const run = await openLogoutRun();
+      await run.logout.callback('keyed-x');
+      const sentence = `Switched to ${name}`;
+      expect(run.notices, name).toEqual(toast ? ['Logged out from Name of keyed-x', sentence] : ['Logged out from Name of keyed-x']);
+      expect(chatOf(run), name).toEqual(toast ? [] : [sentence]);
+      expect(config.get('provider')).toBe('next-x');
+      await clearApiKey('next-x');
+    }
   });
 });

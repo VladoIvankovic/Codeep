@@ -42,11 +42,13 @@ function sourceOf(list: ProviderConfig[], withBuiltIn = false): ProviderSource {
 
 function makeCtx(running = false) {
   const notices: string[] = [];
+  /** The role of every notifyWarn call, in order (step 3.5c4b B2: RUN_GOING is shown in the amber `warning` role). */
+  const roles: unknown[] = [];
   const messages: Array<{ role: string; content: string }> = [];
   const shown: Array<{ title: string; items: Array<{ key: string; label: string; description?: string }>; current: string; pick: (item: { key: string; label: string }) => void }> = [];
   const app = {
     notify: (m: string) => { notices.push(m); },
-    notifyWarn: (m: string) => { notices.push(m); },
+    notifyWarn: (m: string, _duration?: number, role?: unknown) => { notices.push(m); roles.push(role); },
     addMessage: (m: { role: string; content: string }) => { messages.push(m); },
     showSelect: (title: string, items: Array<{ key: string; label: string; description?: string }>, current: string, pick: (item: { key: string; label: string }) => void) => { shown.push({ title, items, current, pick }); },
     showLogin: vi.fn(),
@@ -59,8 +61,10 @@ function makeCtx(running = false) {
     isAgentRunning: () => running, setAgentRunning: () => {}, abortController: null, setAbortController: () => {},
     handleCommand: async () => {}, sessionId: 's', setSessionId: () => {}, setProjectContext: () => {}, setHasWriteAccess: () => {},
   } as unknown as AppCommandContext;
-  return { ctx, notices, messages, shown, app };
+  return { ctx, notices, roles, messages, shown, app };
 }
+/** The system messages of a run (step 3.5c4b B1: a sentence wider than 72 cells goes there instead of the toast). */
+const chat = (run: { messages: Array<{ role: string; content: string }> }): string[] => run.messages.filter((m) => m.role === 'system').map((m) => m.content);
 
 /** Every request of the case: its URL and headers; the answer is `respond`'s (a thrown error by default: "offline"). */
 function requests(respond: (url: string) => Response | null = () => null) {
@@ -141,10 +145,13 @@ describe('/provider: the list of the registry, with what an item needs to say (O
   });
 
   it('picking the unusable provider is refused with its sentence and writes nothing', async () => {
-    const { ctx, shown, notices } = makeCtx();
+    const run = makeCtx();
+    const { ctx, shown, notices } = run;
     await handleCommand('provider', [], ctx);
     shown[0].pick({ key: 'resp-x', label: 'Name of resp-x' });
-    await vi.waitFor(() => expect(notices).toEqual([`Name of resp-x cannot be selected: ${UNUSABLE_RESPONSES_ONLY}.`]));
+    // re-pinned in step 3.5c4b B1: 120 cells, so the sentence is a system message (it was a toast cut at the status bar)
+    await vi.waitFor(() => expect(chat(run)).toEqual([`Name of resp-x cannot be selected: ${UNUSABLE_RESPONSES_ONLY}.`]));
+    expect(notices).toEqual([]);
     expect([config.get('provider'), config.get('protocol'), config.get('model')]).toEqual(['duo-x', 'anthropic', 'kept-model']);
   });
 
@@ -208,8 +215,10 @@ describe('/provider with a real providers.json: the disabled providers, the load
     const { ctx, shown, notices, messages } = makeCtx();
     await handleCommand('provider', [], ctx);
     expect(shown[0].items.map((i) => i.key)).toEqual(['good-a', 'warn-c']);
-    expect(notices).toEqual([`1 provider in ${file} cannot be used and is not listed: typo-b. Run codeep provider list in a terminal for the reasons.`]);
-    expect(messages).toHaveLength(1);
+    // re-pinned in step 3.5c4b B1: the disabled line is always wider than 72 cells, so it is a system message after the warnings (it was a toast)
+    expect(notices).toEqual([]);
+    expect(messages).toHaveLength(2);
+    expect(messages[1]).toEqual({ role: 'system', content: `1 provider in ${file} cannot be used and is not listed: typo-b. Run codeep provider list in a terminal for the reasons.` });
     const lines = messages[0].content.split('\n');
     expect(lines[0]).toMatch(new RegExp(`^\\d+ warnings in ${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(the parts named are ignored\\):$`));
     const shownWarnings = lines.slice(1).filter((l) => !l.startsWith('  +'));
@@ -219,28 +228,35 @@ describe('/provider with a real providers.json: the disabled providers, the load
   });
 
   it('a file that lists no usable provider, and a file that cannot be read: the sentence of the file instead of an empty picker; `use` says the same', async () => {
+    // re-pinned in step 3.5c4b B1: the sentences of a file are wider than 72 cells (the path alone is long), so they are system messages (they were toasts)
     let file = await realFile([]);
     let run = makeCtx();
     await handleCommand('provider', [], run.ctx);
     expect(run.shown).toEqual([]);
-    expect(run.notices).toEqual([`${file} lists no provider that Codeep can use. Add one to the file and start Codeep again.`]);
+    expect(run.notices).toEqual([]);
+    expect(chat(run)).toEqual([`${file} lists no provider that Codeep can use. Add one to the file and start Codeep again.`]);
     run = makeCtx();
     await handleCommand('provider', ['use', 'anything'], run.ctx);
-    expect(run.notices).toEqual([`${file} lists no provider that Codeep can use. Add one to the file and start Codeep again.`]);
+    expect(run.notices).toEqual([]);
+    expect(chat(run)).toEqual([`${file} lists no provider that Codeep can use. Add one to the file and start Codeep again.`]);
     file = await realFile('{ not json');
     run = makeCtx();
     await handleCommand('provider', [], run.ctx);
     expect(run.shown).toEqual([]);
-    expect(run.notices[0]).toMatch(new RegExp(`^Codeep could not read ${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: .+\\. No providers were loaded`));
+    expect(run.notices).toEqual([]);
+    expect(chat(run)).toHaveLength(1);
+    expect(chat(run)[0]).toMatch(new RegExp(`^Codeep could not read ${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: .+\\. No providers were loaded`));
   });
 
   it('`use` of a provider the file disabled gives the loader\'s reason (the sentence of a request)', async () => {
     const file = await realFile([element('good-a'), element('typo-b', { protocols: [{ protocol: 'openai-chatt', baseUrl: 'https://b.example.test/v1' }] })]);
     config.set('provider', 'good-a');
-    const { ctx, notices } = makeCtx();
-    await handleCommand('provider', ['use', 'typo-b'], ctx);
-    expect(notices).toHaveLength(1);
-    expect(notices[0].startsWith(`Provider typo-b is disabled in ${file}: `)).toBe(true);
+    const run = makeCtx();
+    await handleCommand('provider', ['use', 'typo-b'], run.ctx);
+    // re-pinned in step 3.5c4b B1: wider than 72 cells, a system message (it was a toast)
+    expect(run.notices).toEqual([]);
+    expect(chat(run)).toHaveLength(1);
+    expect(chat(run)[0].startsWith(`Provider typo-b is disabled in ${file}: `)).toBe(true);
     expect(config.get('provider')).toBe('good-a');
   });
 });
@@ -258,6 +274,12 @@ describe('/provider use <id> [protocol] (O2)', () => {
     const run = makeCtx();
     await handleCommand('provider', ['use', ...args], run.ctx);
     return run.notices;
+  };
+  /** Both channels of `use` (step 3.5c4b B1): the toasts, and the system messages a sentence wider than 72 cells goes to. */
+  const said = async (...args: string[]) => {
+    const run = makeCtx();
+    await handleCommand('provider', ['use', ...args], run.ctx);
+    return { notices: run.notices, chat: chat(run) };
   };
   const choice = (): string[] => [config.get('provider'), config.get('protocol'), config.get('model')];
 
@@ -290,31 +312,37 @@ describe('/provider use <id> [protocol] (O2)', () => {
   });
 
   it('an unknown id, a prototype name, and an unusable provider are refused with a sentence; nothing is written', async () => {
-    expect(await use('no-such-provider')).toEqual(['Unknown provider: no-such-provider. Run /provider to see the ones you can use.']);
-    expect(await use('constructor')).toEqual(['Unknown provider: constructor. Run /provider to see the ones you can use.']);
-    expect(await use('resp-x')).toEqual([`Name of resp-x cannot be selected: ${UNUSABLE_RESPONSES_ONLY}.`]);
+    // re-pinned in step 3.5c4b B1: say() by width in cells. "Unknown provider: <id>. ..." is 62 cells and the id: a toast up to an id of 10 cells,
+    // a system message from 11 ("constructor" makes it 73); the unusable sentence is 120 cells.
+    expect(await said('no-such-provider')).toEqual({ notices: [], chat: ['Unknown provider: no-such-provider. Run /provider to see the ones you can use.'] });
+    expect(await said('constructor')).toEqual({ notices: [], chat: ['Unknown provider: constructor. Run /provider to see the ones you can use.'] });
+    expect(await said('nope-x')).toEqual({ notices: ['Unknown provider: nope-x. Run /provider to see the ones you can use.'], chat: [] });
+    expect(await said('resp-x')).toEqual({ notices: [], chat: [`Name of resp-x cannot be selected: ${UNUSABLE_RESPONSES_ONLY}.`] });
     // with a protocol too: the provider is refused for what it is, not for the protocol
-    expect(await use('resp-x', 'openai-chat')).toEqual([`Name of resp-x cannot be selected: ${UNUSABLE_RESPONSES_ONLY}.`]);
+    expect(await said('resp-x', 'openai-chat')).toEqual({ notices: [], chat: [`Name of resp-x cannot be selected: ${UNUSABLE_RESPONSES_ONLY}.`] });
     expect(choice()).toEqual(['one-x', 'openai', 'kept-model']);
   });
 
   it('a protocol whose origin has no key: a sentence with the origin and /login; a key there: no sentence', async () => {
-    expect(await use('duo-x', 'anthropic')).toEqual(['Provider: Name of duo-x (anthropic)', `No key for Name of duo-x at ${CLAUDE}: run /login to store one.`]);
+    // re-pinned in step 3.5c4b B1: the choice stays a toast; the key sentences are wider than 72 cells (81 and 142), so they are system messages
+    expect(await said('duo-x', 'anthropic')).toEqual({ notices: ['Provider: Name of duo-x (anthropic)'], chat: [`No key for Name of duo-x at ${CLAUDE}: run /login to store one.`] });
     await setApiKey('sk-claude-0123456789', 'duo-x', CLAUDE);
     // a key stored for the OTHER origin: the request path's own sentence, which says so (keyMissingMessage), still with the origin and /login
     // (re-pinned in step 3.5c3b, L6: the sentence names the provider, not its id)
-    expect(await use('duo-x', 'openai-chat')).toEqual(['Provider: Name of duo-x (openai-chat)', `A key is stored for Name of duo-x at ${CLAUDE}, not for https://chat.example.test. Run /login to store one for this address.`]);
-    expect(await use('duo-x', 'anthropic')).toEqual(['Provider: Name of duo-x (anthropic)']);
+    expect(await said('duo-x', 'openai-chat')).toEqual({ notices: ['Provider: Name of duo-x (openai-chat)'], chat: [`A key is stored for Name of duo-x at ${CLAUDE}, not for https://chat.example.test. Run /login to store one for this address.`] });
+    expect(await said('duo-x', 'anthropic')).toEqual({ notices: ['Provider: Name of duo-x (anthropic)'], chat: [] });
   });
 
   it('OPENAI_API_KEY withheld because OPENAI_BASE_URL names another origin: the sentence says why (withheldEnvReason), not "no key"', async () => {
     setProviderSource(BUILT_IN_SOURCE);
     process.env.OPENAI_API_KEY = 'sk-env-0123456789';
     process.env.OPENAI_BASE_URL = 'https://proxy.example.test/v1';
-    const notices = await use('openai');
-    expect(notices[0]).toBe('Provider: OpenAI (openai-chat)');
-    expect(notices[1]).toMatch(/^OPENAI_API_KEY is not used: OPENAI_BASE_URL in this shell names https:\/\/proxy\.example\.test/);
-    expect(notices.join('\n')).not.toContain('sk-env-0123456789');
+    // re-pinned in step 3.5c4b B1: the sentence about the variable is wider than 72 cells, so it is a system message (it was the second toast)
+    const { notices, chat: messages } = await said('openai');
+    expect(notices).toEqual(['Provider: OpenAI (openai-chat)']);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatch(/^OPENAI_API_KEY is not used: OPENAI_BASE_URL in this shell names https:\/\/proxy\.example\.test/);
+    expect([...notices, ...messages].join('\n')).not.toContain('sk-env-0123456789');
   });
 
   it('the sub-commands of the terminal, `edit`, an unknown one and a wrong argument count each get their sentence', async () => {
@@ -350,10 +378,12 @@ describe('/provider during a run changes nothing and says why (O6, Q8)', () => {
     let run = makeCtx(true);
     await handleCommand('provider', ['use', 'duo-x'], run.ctx);
     expect(run.notices).toEqual([RUN_GOING]);
+    expect(run.roles).toEqual(['warning']); // step 3.5c4b B2: amber, as /login and /logout
     run = makeCtx(true);
     await handleCommand('provider', [], run.ctx);
     run.shown[0].pick({ key: 'duo-x', label: 'Name of duo-x' });
     await vi.waitFor(() => expect(run.notices).toEqual([RUN_GOING]));
+    expect(run.roles).toEqual(['warning']);
     expect([config.get('provider'), config.get('protocol'), config.get('model')]).toEqual(['one-x', 'openai', 'kept-model']);
     expect(keyLoads).not.toHaveBeenCalled();
   });
@@ -364,6 +394,7 @@ describe('/provider during a run changes nothing and says why (O6, Q8)', () => {
     const run = makeCtx(false);
     await handleCommand('provider', ['use', 'duo-x'], run.ctx);
     expect(run.notices).toEqual([RUN_GOING]);
+    expect(run.roles).toEqual(['warning']);
     finish();
     await going;
     const after = makeCtx(false);
@@ -448,6 +479,7 @@ describe('O5: the key of the new origin is loaded before the choice is written, 
     release();
     await pending;
     expect(run.notices).toEqual([RUN_GOING]);
+    expect(run.roles).toEqual(['warning']); // the second check (after the key was read) is amber too (step 3.5c4b B2)
     expect(config.get('provider')).toBe('one-x');
     finish();
     await going;
@@ -457,7 +489,9 @@ describe('O5: the key of the new origin is loaded before the choice is written, 
     vi.spyOn(configIndex, 'loadApiKey').mockRejectedValue(new Error('keychain locked'));
     let run = makeCtx();
     await handleCommand('provider', ['use', 'duo-x', 'anthropic'], run.ctx);
-    expect(run.notices).toEqual(['Provider: Name of duo-x (anthropic)', `No key for Name of duo-x at ${CLAUDE}: run /login to store one.`]);
+    // re-pinned in step 3.5c4b B1: the key sentence (81 cells) is a system message
+    expect(run.notices).toEqual(['Provider: Name of duo-x (anthropic)']);
+    expect(chat(run)).toEqual([`No key for Name of duo-x at ${CLAUDE}: run /login to store one.`]);
     run = makeCtx();
     await handleCommand('provider', [], run.ctx);
     run.shown[0].pick({ key: 'one-x', label: 'Name of one-x' });

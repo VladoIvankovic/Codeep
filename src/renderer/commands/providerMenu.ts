@@ -24,6 +24,7 @@ import { authModeFor, keyRequired } from '../../config/providerRequest';
 import { activeRunCount } from '../../config/runTracker';
 import { isProtocolId, safeText } from '../../providers/index';
 import type { AppCommandContext } from '../commands';
+import { say } from './say';
 
 const SEPARATOR = ' · ';
 /** At most this many loader warnings are shown; the rest are counted. */
@@ -32,8 +33,11 @@ export const MAX_WARNINGS_SHOWN = 10;
 const MAX_DISABLED_NAMED = 5;
 
 export const PROVIDER_USAGE = 'Usage: /provider [list] | /provider use <id> [openai-chat|anthropic]';
-/** O6: the sentence of a change asked for while a run is going. */
-export const RUN_GOING = 'The provider cannot change while a run is going: try again when it has finished.';
+/**
+ * O6: the sentence of a change asked for while a run is going. 72 cells (step 3.5c4b B2): it fits the status bar whole at 80 columns, behind the --yolo badge
+ * too (layout.ts STATUS_ROOM), and /provider, /login and /logout show it in the amber `warning` role.
+ */
+export const RUN_GOING = 'The provider cannot change during a run: try again when it has finished.';
 
 /** Whether a run is going: the agent the TUI started, or any tracked request (config/runTracker.ts, the rule of a swap of the providers). */
 export const runIsGoing = (ctx: AppCommandContext): boolean => ctx.isAgentRunning() || activeRunCount() > 0;
@@ -113,7 +117,7 @@ function warningsMessage(): string | null {
 export function showProviderMenu(ctx: AppCommandContext): void {
   const providers = listProviders();
   if (providers.length === 0) {
-    ctx.app.notify(emptyRegistrySentence());
+    say(ctx, emptyRegistrySentence());
     return;
   }
   // outside a run the fallback of getCurrentProvider may write (as in 3.14.0); during a run nothing is written (O1, review F20)
@@ -122,7 +126,7 @@ export function showProviderMenu(ctx: AppCommandContext): void {
   const warnings = warningsMessage();
   if (warnings !== null) ctx.app.addMessage({ role: 'system', content: warnings });
   const disabled = disabledLine();
-  if (disabled !== null) ctx.app.notify(disabled);
+  if (disabled !== null) say(ctx, disabled);
   ctx.app.showSelect('Select Provider', items, current, (item) => {
     void chooseProvider(item.key, undefined, ctx);
   });
@@ -161,19 +165,19 @@ export function chooseProvider(id: string, protocol: string | undefined, ctx: Ap
 
 async function chooseProviderNow(id: string, protocol: string | undefined, ctx: AppCommandContext): Promise<void> {
   if (runIsGoing(ctx)) {
-    ctx.app.notify(RUN_GOING);
+    ctx.app.notifyWarn(RUN_GOING, undefined, 'warning');
     return;
   }
   const info = providerInfo(id);
   if (info === null) {
-    if (listProviders().length === 0) ctx.app.notify(emptyRegistrySentence());
-    else if (disabledInFile(id) !== null) ctx.app.notify(unavailableProviderSentence(id) ?? `Provider ${safeText(id, 60)} is disabled in the providers file.`);
-    else ctx.app.notify(`Unknown provider: ${safeText(id, 60)}. Run /provider to see the ones you can use.`);
+    if (listProviders().length === 0) say(ctx, emptyRegistrySentence());
+    else if (disabledInFile(id) !== null) say(ctx, unavailableProviderSentence(id) ?? `Provider ${safeText(id, 60)} is disabled in the providers file.`);
+    else say(ctx, `Unknown provider: ${safeText(id, 60)}. Run /provider to see the ones you can use.`);
     return;
   }
   const name = info.name;
   if (info.unusable !== null) {
-    ctx.app.notify(`${name} cannot be selected: ${info.unusable}.`);
+    say(ctx, `${name} cannot be selected: ${info.unusable}.`);
     return;
   }
   const offered = offeredProtocolIds(id);
@@ -202,7 +206,7 @@ async function chooseProviderNow(id: string, protocol: string | undefined, ctx: 
   // a key that cannot be read is no key (the sentence below says so); never an unhandled rejection: the picker does not await this function
   await loadApiKey(id, origin).catch(() => '');
   if (runIsGoing(ctx)) {
-    ctx.app.notify(RUN_GOING); // a run started while the key was read
+    ctx.app.notifyWarn(RUN_GOING, undefined, 'warning'); // a run started while the key was read
     return;
   }
   if (!active) {
@@ -212,7 +216,7 @@ async function chooseProviderNow(id: string, protocol: string | undefined, ctx: 
   if (config.get('protocol') !== wanted) config.set('protocol', wanted);
   ctx.app.notify(`Provider: ${name} (${protocolIdOf(wanted)})`);
   if (!active && info.defaultModel === '') ctx.app.notify(`${name} names no default model: choose one with /model.`);
-  if (origin !== null && keyRequired(authModeFor(id, wanted)) && getApiKey(id, origin) === '') ctx.app.notify(missingKeySentence(id, name, origin));
+  if (origin !== null && keyRequired(authModeFor(id, wanted)) && getApiKey(id, origin) === '') say(ctx, missingKeySentence(id, name, origin));
 }
 
 /** `/provider <args>`: the list, `use`, or the sentence for a sub-command that lives in the terminal. */

@@ -2061,12 +2061,13 @@ describe('/thinking, /login and /rewind ask the registry for the protocol and th
 
     it('a provider it can select is logged in as before', async () => {
       config.set('provider', 'anthropic');
-      const { ctx, notices, shown } = pickers(projectDir);
+      const { ctx, notices, messages, shown } = pickers(projectDir);
       await handleCommand('login', [], ctx);
       const callback = shown[0].args[1] as (r: { providerId: string; apiKey: string } | null) => Promise<void>;
       await callback({ providerId: 'z.ai', apiKey: 'sk-test-0123456789' });
       expect(config.get('provider')).toBe('z.ai');
-      expect(notices.some((n) => n.startsWith('Could not switch'))).toBe(false);
+      // extended in step 3.5c4b B1: the refusal is wider than 72 cells, so it would be a system message now: both channels are looked at
+      expect([...notices, ...messages.map((m) => m.content)].some((n) => n.startsWith('Could not switch'))).toBe(false);
       await clearApiKey('z.ai');
     });
   });
@@ -2093,7 +2094,8 @@ describe('/thinking, /login and /rewind ask the registry for the protocol and th
       const notices = await logoutOf('cur-x', 'cur-x');
       expect(config.get('provider')).toBe('ok-x');
       expect(notices).toContain('Switched to Name of ok-x');
-      expect(notices.some((n) => n.includes('resp-only'))).toBe(false);
+      // extended in step 3.5c4b B1: a sentence can be a system message now, so the chat is looked at too
+      expect([...notices, ...lastMessages.map((m) => m.content)].some((n) => n.includes('resp-only'))).toBe(false);
     });
 
     it('says nothing about a switch when no remaining provider can be selected, and does not claim "No providers configured" either', async () => {
@@ -2101,7 +2103,8 @@ describe('/thinking, /login and /rewind ask the registry for the protocol and th
       for (const id of ['cur-x', 'resp-only']) await giveKey('sk-0123456789-test', id);
       const notices = await logoutOf('cur-x', 'cur-x');
       expect(config.get('provider')).toBe('cur-x');
-      expect(notices.some((n) => n.startsWith('Switched to'))).toBe(false);
+      // extended in step 3.5c4b B1: "Switched to" goes through say(), so the chat is looked at too
+      expect([...notices, ...lastMessages.map((m) => m.content)].some((n) => n.startsWith('Switched to'))).toBe(false);
       expect(notices.some((n) => n.startsWith('No providers configured'))).toBe(false);
       expect(notices.some((n) => n.startsWith('Logged out from'))).toBe(true);
       // extended in step 3.5c3b (L5, critic F4): the branch that said nothing has its sentence, whole, in the chat

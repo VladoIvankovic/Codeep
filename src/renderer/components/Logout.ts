@@ -3,10 +3,10 @@
  */
 
 import { Screen } from '../Screen';
-import { fg, style } from '../ansi';
+import { fg, stringWidth, style } from '../ansi';
 import { KeyEvent } from '../Input';
 import { palette } from '../palette';
-import { logoutWindowRows } from '../layout';
+import { drawnProviderName, logoutWindowRows } from '../layout';
 
 // Primary color: #f02a30 (Codeep red)
 
@@ -64,10 +64,12 @@ export function renderLogoutPanel(
     const isSelected = i === state.logoutIndex;
     const prefix = isSelected ? '→ ' : '  ';
 
+    // step 3.5c4b B4: the name as /login draws it (safeText, at most 40 cells), and "(current)" one cell after it, counted in cells
+    const shownName = drawnProviderName(provider.name);
     screen.write(0, y, prefix, isSelected ? palette.success : '');
-    screen.write(2, y, provider.name, isSelected ? palette.success + style.bold : fg.white);
+    screen.write(2, y, shownName, isSelected ? palette.success + style.bold : fg.white);
     if (provider.isCurrent) {
-      screen.write(2 + provider.name.length + 1, y, '(current)', palette.path);
+      screen.write(2 + stringWidth(shownName) + 1, y, '(current)', palette.path);
     }
     y++;
   }

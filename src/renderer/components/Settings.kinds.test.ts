@@ -139,15 +139,23 @@ describe('a list row of OpenRouter at the key handler (step 3.5c3a A3)', () => {
     expect(store.get('openrouterPreferences')).toEqual({ ignore: ['B'] });
   });
 
-  it('the editor opens with the stored names without hidden characters, not cut; the row shows them safely, cut at 60', () => {
+  // Re-pinned in step 3.5c4b: the row's text is safe and NOT cut here (B6: the App cuts it to the room on its line; it was cut at 60), and Enter with the field
+  // as it opened writes nothing (B3, named difference (d): it wrote the cleaned names); a change to the field writes them.
+  it('the editor opens with the stored names without hidden characters, not cut; the row\'s text shows them safely, whole; Enter with no change writes nothing', () => {
     const long = 'x'.repeat(64);
     store.set('openrouterPreferences', { ignore: ['a\u200bb', 'c\x1bd', long] });
     const open = handleSettingsKey('enter', false, { rows: ROWS, selectedIndex: IGNORE, editing: false, editValue: '' });
     expect(open.newState.editing).toBe(true);
     expect(open.newState.editValue).toBe(`ab, cd, ${long}`);
-    expect(settingValueText(ROWS[IGNORE])).toBe(`a?b, c?d, ${'x'.repeat(50)}...`);
-    // saving what the editor opened with writes the names without the hidden characters
-    handleSettingsKey('enter', false, open.newState);
+    expect(open.newState.openedWith).toBe(`ab, cd, ${long}`);
+    expect(settingValueText(ROWS[IGNORE])).toBe(`a?b, c?d, ${long}`);
+    const same = handleSettingsKey('enter', false, open.newState);
+    expect(same.newState.editing).toBe(false);
+    expect(same.newState.openedWith).toBeUndefined();
+    expect(same.notify).toBeUndefined();
+    expect(store.get('openrouterPreferences')).toEqual({ ignore: ['a\u{200b}b', 'c\x1bd', long] });
+    // a change: the names are written without the hidden characters
+    handleSettingsKey('enter', false, { ...open.newState, editValue: `${open.newState.editValue},` });
     expect(store.get('openrouterPreferences')).toEqual({ ignore: ['ab', 'cd', long] });
   });
 

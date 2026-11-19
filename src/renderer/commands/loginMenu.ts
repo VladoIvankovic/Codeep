@@ -11,7 +11,8 @@
  *
  * Neither command changes the provider while a run is going (step 3.5c1 O6, the rule of /provider), and every change goes through the same queue as /provider. A
  * sentence names the provider by its name, never by its id; the id appears only inside a command to paste. A sentence that can be longer than the status bar
- * holds (72 characters at 80 columns behind the --yolo badge, with the longest built-in name) goes into the chat as a system message, which is shown whole. A
+ * holds (72 characters at 80 columns behind the --yolo badge, with the longest built-in name) goes into the chat as a system message, which is shown whole: tell()
+ * always, and since step 3.5c4b B1 say() (commands/say.ts) for the notify calls whose length depends on a name, a path or a message, by their width in cells. A
  * system message is kept in the local session file and is not synced, but /compact puts it into the summary prompt it sends to the provider in use (review C-3);
  * so it holds names and origins only: a variable's NAME, never a value, a key or a token.
  * No provider id is written in this file.
@@ -32,6 +33,7 @@ import { safeText } from '../../providers/index';
 import type { AppCommandContext } from '../commands';
 import type { LoginProvider } from '../handlers';
 import { currentWithoutWriting, queueProviderChange, RUN_GOING, runIsGoing } from './providerMenu';
+import { say } from './say';
 
 /** A /login item: what the panel draws and what its keys branch on (step 3.5c3b L1). */
 export type LoginItem = LoginProvider & { description: string };
@@ -74,7 +76,11 @@ export const LOGOUT_TEXT = {
 /** The provider as a sentence names it: its display-safe name, or the id through safeText when the registry does not hold it. */
 const nameOf = (id: string): string => providerInfo(id)?.name ?? safeText(id, 60);
 
-/** A sentence that can be longer than the status bar: into the chat, whole (a system message is not synced; /compact sends it to the provider in use: names only). */
+/**
+ * A sentence that can be longer than the status bar: into the chat, whole (a system message is not synced; /compact sends it to the provider in use: names only).
+ * ALWAYS the chat, never say() (step 3.5c4b B1, critic F14): the App has one toast slot, and these sentences follow a toast ("Logged out from ...", "Logged in
+ * successfully") that a second toast would replace.
+ */
 const tell = (ctx: AppCommandContext, content: string): void => { ctx.app.addMessage({ role: 'system', content }); };
 
 /** Why /login refuses the provider, in this order (an unusable provider has no address either): it cannot be selected; it has no address a key can be bound to. */
@@ -121,7 +127,7 @@ export const keysPushed = (): boolean => isKeySyncEnabled() && getSyncToken() !=
 /** `/login`. An empty registry gets the sentence of the source instead of an empty panel. */
 export function loginCommand(ctx: AppCommandContext): void {
   if (listProviders().length === 0) {
-    ctx.app.notify(emptyRegistrySentence());
+    say(ctx, emptyRegistrySentence());
     return;
   }
   const items = loginItems();
@@ -168,10 +174,10 @@ async function loginWith(result: { providerId: string; apiKey: string }, items: 
     // L3 again, after the read and BEFORE anything is written (review A-3): the address may have moved while the key was read; for a provider not in use this is the
     // address of its starting entry, the one the switch keeps
     if (keyOriginOf(id) !== now) { tell(ctx, LOGIN_TEXT.changed(name)); return; }
-    if (!switchTo(id)) { ctx.app.notify(LOGIN_TEXT.couldNotSwitch(name)); return; }
+    if (!switchTo(id)) { say(ctx, LOGIN_TEXT.couldNotSwitch(name)); return; }
   }
   if (none) {
-    ctx.app.notify(LOGIN_TEXT.noKeyNeeded(name, switching)); // nothing is stored (L4)
+    say(ctx, LOGIN_TEXT.noKeyNeeded(name, switching)); // nothing is stored (L4)
     return;
   }
   if (result.apiKey === '') {
@@ -197,7 +203,7 @@ async function loginWith(result: { providerId: string; apiKey: string }, items: 
     const variable = approvedEnvVariable(id, bound);
     if (variable !== null) tell(ctx, LOGIN_TEXT.envFirst(variable));
   } catch (error) {
-    ctx.app.notify(error instanceof KeyNotStoredError ? error.message : 'Could not save the API key (secure storage unavailable).');
+    say(ctx, error instanceof KeyNotStoredError ? error.message : 'Could not save the API key (secure storage unavailable).');
   }
 }
 
@@ -207,7 +213,7 @@ type LogoutItem = { id: string; name: string; isCurrent: boolean };
 export function logoutCommand(ctx: AppCommandContext): void {
   const providers = listProviders();
   if (providers.length === 0) {
-    ctx.app.notify(emptyRegistrySentence());
+    say(ctx, emptyRegistrySentence());
     return;
   }
   // outside a run the fallback of getCurrentProvider may write, as in 3.14.0 (the identity corpus records it); during a run nothing is written (as /provider)
@@ -264,7 +270,7 @@ async function logoutWith(result: string, configured: readonly LogoutItem[], ctx
   }
   resetModelListCache(); // a list fetched with a key that is gone now is not served from the cache (O7)
   if (kept.length > 0) {
-    ctx.app.notify(`Could not remove the stored key for ${kept.join(', ')} — still logged in. Delete the "codeep" item from your system keychain, then run /logout again.`);
+    say(ctx, `Could not remove the stored key for ${kept.join(', ')} — still logged in. Delete the "codeep" item from your system keychain, then run /logout again.`);
   }
   if (removed.length === 0) return;
   const loggedOut = removed.filter((p) => !envOnly.includes(p.id));
@@ -272,7 +278,7 @@ async function logoutWith(result: string, configured: readonly LogoutItem[], ctx
     if (result === 'all' && kept.length === 0 && envOnly.length === 0) {
       ctx.app.notify('Logged out from all providers. Use /login to sign in.');
     } else {
-      ctx.app.notify(`Logged out from ${loggedOut.map((p) => p.name).join(', ')}`);
+      say(ctx, `Logged out from ${loggedOut.map((p) => p.name).join(', ')}`);
     }
   }
   for (const sentence of envSentences) tell(ctx, sentence);
@@ -287,7 +293,7 @@ async function logoutWith(result: string, configured: readonly LogoutItem[], ctx
     if (next === undefined) { tell(ctx, LOGOUT_TEXT.stays(nameOf(current))); return; }
     await loadApiKey(next.id, keyOriginOf(next.id)).catch(() => '');
     if (runIsGoing(ctx)) { ctx.app.notifyWarn(RUN_GOING, undefined, 'warning'); return; } // a run started while the key was read
-    if (switchTo(next.id)) ctx.app.notify(`Switched to ${next.name}`);
+    if (switchTo(next.id)) say(ctx, `Switched to ${next.name}`);
     else tell(ctx, LOGOUT_TEXT.stays(nameOf(current)));
   } else if (result !== 'all') {
     ctx.app.notify('No providers configured. Use /login to sign in.');
