@@ -986,6 +986,20 @@ export async function moveApiKeySlot(providerId: string, from: string, to: strin
   return keyStore().moveSlot(providerId, from, to);
 }
 
+/**
+ * Step 3.5c4c0 G3: reads the stored key of ONE slot (provider, origin) into the cache WITHOUT adopting a 3.x record, under the read rule of the key store (config/keyStore.ts
+ * `readSlot`): a read that a /login or /logout overtook writes nothing. `mark` puts the slot into the read set when the read wrote the cache. Resolves whether a key went into
+ * the cache; the key itself is not handed out. NO PRODUCTION CALLER until step 3.5c4c1 (the narrower follow-up of a providers.json reload, K6), BY DESIGN: proven in c0.
+ */
+export async function readKeySlot(providerId: string, origin: string | null, options: { mark: boolean }): Promise<boolean> {
+  return keyStore().readSlot(providerId, origin, options);
+}
+
+/** Step 3.5c4c0 G3: the slots of the index this process has not read into the cache (`readKeySlot`). No production caller until step 3.5c4c1, BY DESIGN. */
+export function unreadKeySlots(): string[] {
+  return keyStore().unreadIndexedSlots();
+}
+
 export async function isConfiguredAsync(providerId: string, origin: string | null): Promise<boolean> {
   const key = await loadApiKey(providerId, origin);
   return Boolean(key);

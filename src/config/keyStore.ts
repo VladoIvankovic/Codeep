@@ -164,6 +164,16 @@ export interface KeyStore {
   approveForSession(triple: ApprovedTriple): void;
   /** Moves the ONE stored key of (id, `from`) to (id, `to`): copy, read back, then delete the source (step 3.5b2 O8). See `MoveSlotResult`; never throws, never loses the key. */
   moveSlot(providerId: string, from: string, to: string): Promise<MoveSlotResult>;
+  /**
+   * Step 3.5c4c0 G3: reads the stored key of ONE slot into the cache WITHOUT adopting a 3.x record (no `adopt`, no `settleSecuredFlag`). Under the read rule of G1: the
+   * generation is taken when the read starts, and the cache is written only for a non-empty key whose slot no write touched meanwhile. Marks the slot in the read set (G2)
+   * only when `mark` is true and this read wrote the cache. Resolves whether this read put a key into the cache; the key itself is never handed out. Never throws.
+   */
+  readSlot(providerId: string, origin: string | null, options: { mark: boolean }): Promise<boolean>;
+  /** Step 3.5c4c0 G3: the slots of the index that are not in the read set (G2), in index order. */
+  unreadIndexedSlots(): string[];
+  /** Step 3.5c4c0 G2: whether the slot is in the read set (the cache reflects it). */
+  slotRead(slot: string): boolean;
 }
 
 /**
@@ -184,6 +194,65 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
   const inflight = new Map<string, Promise<void>>();
   let inflightAll: Promise<void> | null = null;
   const { config } = deps;
+
+  // ---------------------------------------------------------------- step 3.5c4c0 G1: no read puts an older key over a newer one
+  //
+  // PER SLOT `<id>@<origin>`: a generation and the COUNT of writes of the slot in flight (a count, not a flag: the first of two writes that ends must not leave the second
+  // unprotected). PER ID: an epoch and the COUNT of writers of the id in flight (set, clear, and moveSlot once its own adoption resolved).
+  //   - set and clear bump the generation of their slots and the epoch of the id at their START and at their END (in `finally`, so also when the backend fails), and
+  //     count as writes in flight in between;
+  //   - a READ (readSlots, the slot read of load, readSlot) takes the slot's generation when it STARTS (load: before its adoption) and writes the cache only when the
+  //     generation is unchanged and no write of the slot is in flight; reads never wait, and only writers bump, so a read can be dropped but the newest value is never
+  //     lost (set re-writes the cache at its end, clear deletes it);
+  //   - adopt() takes the epoch when it starts and, synchronously right before its keychain write and right before the addSlot of its heal branch, checks that the id
+  //     has no slot, its epoch is unchanged and no writer of it is in flight; otherwise it writes nothing (the 3.x record stays for later). Once that check passed it is
+  //     in its WRITE PHASE (`writePhase`): the write, the plaintext restore, addSlot, the marker and the old-field clean-up always run; only its two cache writes follow
+  //     the read rule (per slot and per id). set and clear wait for an adopt of the same id that is in its write phase, never for one still on its 3.x read (owner's Q6),
+  //     and adopt never waits for set or clear (no cycle).
+  // In-process only (re-critic 2 N8): a write of another process between the start and the end of a read still leaves the older value until the next read.
+  // Outside the rule, named: sweepBoundPlaintext (loadAll only, before the TUI starts) writes the values it took at its start.
+  const gens = new Map<string, number>();
+  const slotWrites = new Map<string, number>();
+  const epochs = new Map<string, number>();
+  const idWriters = new Map<string, number>();
+  /** The ids whose adopt() passed its check and is writing (from the check until the adoption resolves). */
+  const writePhase = new Set<string>();
+  /** Step 3.5c4c0 G2: the slots the cache reflects (a read that wrote the cache, set, adopt's bind, moveSlot's target, readSlot with `mark`). */
+  const readSet = new Set<string>();
+
+  const genOf = (slot: string): number => gens.get(slot) ?? 0;
+  const writingSlot = (slot: string): boolean => (slotWrites.get(slot) ?? 0) > 0;
+  const epochOf = (id: string): number => epochs.get(id) ?? 0;
+  const writersOf = (id: string): number => idWriters.get(id) ?? 0;
+  function beginSlotWrite(slot: string): void {
+    gens.set(slot, genOf(slot) + 1);
+    slotWrites.set(slot, (slotWrites.get(slot) ?? 0) + 1);
+  }
+  function endSlotWrite(slot: string): void {
+    gens.set(slot, genOf(slot) + 1);
+    const left = (slotWrites.get(slot) ?? 0) - 1;
+    if (left > 0) slotWrites.set(slot, left); else slotWrites.delete(slot);
+  }
+  /** Returns the epoch right after this writer's start bump. */
+  function beginIdWrite(id: string): number {
+    const epoch = epochOf(id) + 1;
+    epochs.set(id, epoch);
+    idWriters.set(id, writersOf(id) + 1);
+    return epoch;
+  }
+  function endIdWrite(id: string): void {
+    epochs.set(id, epochOf(id) + 1);
+    const left = writersOf(id) - 1;
+    if (left > 0) idWriters.set(id, left); else idWriters.delete(id);
+  }
+  /** The read rule: the slot's generation is the one the read started with, and no write of the slot is in flight. */
+  const readMayLand = (slot: string, gen: number): boolean => genOf(slot) === gen && !writingSlot(slot);
+  /** A read that ended: a non-empty value goes into the cache (and the read set) only under the read rule. A dropped read leaves the mark as the newer writer left it. */
+  function landRead(slot: string, gen: number, value: unknown): void {
+    if (!nonEmpty(value) || !readMayLand(slot, gen)) return;
+    cache.set(slot, value);
+    readSet.add(slot);
+  }
 
   // ---------------------------------------------------------------- approvals
 
@@ -301,6 +370,7 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
   function adopt(id: string): Promise<void> {
     const running = inflight.get(id);
     if (running) return running;
+    const startEpoch = epochOf(id); // G1: the epoch of the id when this adoption starts
     const run = (async () => {
       // In a throw-away configuration (a session that could not save settings) the index that remembers "this provider was adopted, at that origin" is gone at exit, so the next
       // session would adopt again, possibly at another address: exactly the copy P2 forbids. Nothing is adopted there; a key stored with /login still works (its slot is read directly).
@@ -308,6 +378,11 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
       if (slotsOf(id).length > 0) return; // bound already, for some origin: never again, never for another
       const slot = slotOf(id, deps.adoptionOrigin(id));
       if (slot === null) return; // no address (or no template): the old records stay as they are
+      const startGen = genOf(slot);
+      // G1, the check right before a write (synchronous with it): still no slot for the id, no set/clear of the id started since this adoption did, none in flight
+      const unbound = (): boolean => slotsOf(id).length === 0 && epochOf(id) === startEpoch && writersOf(id) === 0;
+      // G1: the two cache writes of the write phase follow the read rule, per slot and per id
+      const mayCache = (): boolean => readMayLand(slot, startGen) && epochOf(id) === startEpoch && writersOf(id) === 0;
       const backend = deps.secure();
       let key: string | null = null;
       let fromKeychain = false;
@@ -328,9 +403,13 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
       // Adopted before (the index was lost, or never written): heal the index, bind nothing new. The key is the one already at that slot, if it is still there.
       const earlier = await adoptedSlot(backend, id);
       if (earlier !== null) {
-        if (await backend.hasApiKey(earlier).catch(() => false)) addSlot(earlier);
+        // the heal writes the index: the same check as the write below, right before it (a /logout or /login meanwhile wins; the record stays for later)
+        if ((await backend.hasApiKey(earlier).catch(() => false)) && unbound()) addSlot(earlier);
         return;
       }
+      if (!unbound()) return; // a set or clear of the id started meanwhile (or the id got a slot): write nothing, the 3.x record stays for later
+      // the WRITE PHASE from here on: everything below runs; set and clear of the id wait for it (G1)
+      writePhase.add(id);
       const before = hasOwn(oldMap(), slot) ? oldMap()[slot] : undefined;
       try {
         await backend.setApiKey(slot, key);
@@ -344,11 +423,15 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
         const map = { ...oldMap() };
         if (before === undefined) delete map[slot]; else map[slot] = before;
         config.set('apiKeys', map);
-        cache.set(slot, key);
+        if (mayCache()) cache.set(slot, key);
         return;
       }
+      // the index and the marker are NOT cache writes: they always land, or a clear that waited for this phase would not find the slot (an orphan in the keychain)
       addSlot(slot);
-      cache.set(slot, key);
+      if (mayCache()) {
+        cache.set(slot, key);
+        readSet.add(slot);
+      }
       try {
         await backend.setApiKey(markerOf(id), slot);
       } catch { /* the slot is stored and indexed; the marker only hardens against a lost index */ }
@@ -358,10 +441,13 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
       if (legacyArray().some((e) => e && e.providerId === id)) config.set('providerApiKeys', legacyArray().filter((e) => !(e && e.providerId === id)));
       if (id === 'z.ai' && legacySingle()) config.set('apiKey', '');
       settleSecuredFlag();
-    })().finally(() => { inflight.delete(id); });
+    })().finally(() => { writePhase.delete(id); inflight.delete(id); });
     inflight.set(id, run);
     return run;
   }
+
+  /** G1: set and clear wait for an adopt() of the same id that is in its write phase, and only then; a CONDITIONAL wait (no extra tick when there is none). */
+  const writePhaseOf = (id: string): Promise<void> | null => (writePhase.has(id) ? (inflight.get(id) ?? Promise.resolve()).catch(() => undefined) : null);
 
   /** The records `adopt` reads, in its order, and nothing else: whether a 3.x record of the id may hold a key waiting for adoption (see KeyStore.legacyKeyHeld). */
   async function legacyKeyHeld(id: string): Promise<boolean> {
@@ -398,10 +484,12 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
 
   async function readSlots(): Promise<void> {
     const backend = deps.secure();
-    for (const slot of slotIndex()) {
+    const slots = slotIndex();
+    const started = new Map<string, number>(slots.map((slot) => [slot, genOf(slot)])); // G1: the generations when the reads START
+    for (const slot of slots) {
       if (parseSlot(slot) === null) continue;
       const key = await backend.getApiKey(slot).catch(() => null);
-      if (nonEmpty(key)) cache.set(slot, key);
+      landRead(slot, started.get(slot) ?? 0, key);
     }
   }
 
@@ -440,6 +528,7 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
   async function load(id: string, origin: string | null): Promise<string> {
     const slot = slotOf(id, origin);
     if (slot === null) { settleSecuredFlag(); return ''; }
+    const gen = genOf(slot); // G1: at the START, before the adoption
     // Every load is an adoption point (L7), also one that an approved environment variable then answers: left for a LATER load, the old key would be bound to the address
     // of THAT day (review C-1), which is exactly the carry to a second origin P2 forbids.
     await adopt(id);
@@ -447,8 +536,20 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
     const fromEnv = envKey(id, origin);
     if (fromEnv) return fromEnv;
     const stored = await readStored(slot);
-    if (stored) cache.set(slot, stored);
+    landRead(slot, gen, stored);
     return stored;
+  }
+
+  // Step 3.5c4c0 G3: no production caller until step 3.5c4c1 (its narrower follow-up, K6), BY DESIGN: it is proven here so that c1 only calls it.
+  async function readSlot(id: string, origin: string | null, options: { mark: boolean }): Promise<boolean> {
+    const slot = slotOf(id, origin);
+    if (slot === null) return false;
+    const gen = genOf(slot); // when the read STARTS
+    const stored = await readStored(slot); // never adopts
+    if (!nonEmpty(stored) || !readMayLand(slot, gen)) return false;
+    cache.set(slot, stored);
+    if (options.mark) readSet.add(slot);
+    return true;
   }
 
   // ---------------------------------------------------------------- writing
@@ -459,40 +560,77 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
     if (slot === null) throw new KeyNotStoredError(noAddressSentence(id));
     // The synchronous cache is updated first, so callers that fire and forget still see the key at once; a failure below is thrown for them to report.
     cache.set(slot, key);
-    await deps.secure().setApiKey(slot, key);
-    addSlot(slot);
-    // No plaintext key was written to the old fields, so the store is "secured".
-    config.set('keysSecured', true);
+    readSet.add(slot);
+    // G1: the start bumps, then (only if there is one) the wait for an adoption of the id in its write phase, THEN the backend write
+    beginSlotWrite(slot);
+    const mine = beginIdWrite(id);
+    try {
+      const phase = writePhaseOf(id);
+      if (phase) await phase;
+      await deps.secure().setApiKey(slot, key);
+      addSlot(slot);
+      // No plaintext key was written to the old fields, so the store is "secured".
+      config.set('keysSecured', true);
+    } finally {
+      // G1 (re-critic 2 N2): the cache says this key again only when no other set/clear of the id started since this one did, also after a failed backend write (the
+      // cache is never "restored": the session keeps the key, keyStore.test.ts). A set that ends after a later clear does not bring the logged-out key back.
+      if (epochOf(id) === mine) cache.set(slot, key);
+      endSlotWrite(slot);
+      endIdWrite(id);
+    }
   }
 
   async function clear(id: string): Promise<boolean> {
     const backend = deps.secure();
-    const slots = new Set<string>(slotsOf(id));
-    for (const name of Object.keys(oldMap())) if (parseSlot(name)?.id === id) slots.add(name);
-    const today = slotOf(id, deps.effectiveOrigin(id));
-    if (today !== null) slots.add(today);
-    // and every slot this process has a key cached for, whatever the index says: a logout must not leave a key in memory or in a store it loaded from
-    for (const slot of cache.keys()) if (parseSlot(slot)?.id === id) slots.add(slot);
-    // the old records go too, or the adoption of the next start would bring a logged-out key back
-    const names = [...slots, id];
-    for (const name of names) {
-      try { await backend.deleteApiKey(name); } catch { /* verified below */ }
+    const slotSet = (): Set<string> => {
+      const slots = new Set<string>(slotsOf(id));
+      for (const name of Object.keys(oldMap())) if (parseSlot(name)?.id === id) slots.add(name);
+      const today = slotOf(id, deps.effectiveOrigin(id));
+      if (today !== null) slots.add(today);
+      // and every slot this process has a key cached for, whatever the index says: a logout must not leave a key in memory or in a store it loaded from
+      for (const slot of cache.keys()) if (parseSlot(slot)?.id === id) slots.add(slot);
+      return slots;
+    };
+    // G1: the start bumps (the epoch, and the slots it can see now), then the wait for an adoption of the id in its write phase, THEN the slot set (the slot that adoption
+    // just bound is in it). The set is not widened beyond today's four sources (the lost-index orphan is named, step 3.5d).
+    const touched = new Set<string>();
+    const touch = (slots: Iterable<string>): void => {
+      for (const slot of slots) if (!touched.has(slot)) { touched.add(slot); beginSlotWrite(slot); }
+    };
+    beginIdWrite(id);
+    try {
+      let slots = slotSet();
+      touch(slots);
+      const phase = writePhaseOf(id);
+      if (phase) {
+        await phase;
+        slots = slotSet();
+        touch(slots);
+      }
+      // the old records go too, or the adoption of the next start would bring a logged-out key back
+      const names = [...slots, id];
+      for (const name of names) {
+        try { await backend.deleteApiKey(name); } catch { /* verified below */ }
+      }
+      config.set('providerApiKeys', legacyArray().filter((e) => !(e && e.providerId === id)));
+      if (id === 'z.ai' && legacySingle()) config.set('apiKey', '');
+      let allGone = true;
+      for (const name of names) {
+        if (await backend.hasApiKey(name)) { allGone = false; continue; }
+        if (name === id) removeOldIndexId(id);
+        else { cache.delete(name); readSet.delete(name); removeSlot(name); }
+      }
+      // The marker of the adoption goes LAST and only when the old record is gone too: a record that refuses to die, with its marker deleted, would be adopted again by the next
+      // start (a logged-out key brought back); with the marker kept, that start finds the provider adopted, binds nothing and the key stays logged out.
+      if (allGone) {
+        try { await backend.deleteApiKey(markerOf(id)); } catch { /* verified below */ }
+        if (await backend.hasApiKey(markerOf(id))) allGone = false;
+      }
+      return allGone;
+    } finally {
+      for (const slot of touched) endSlotWrite(slot);
+      endIdWrite(id);
     }
-    config.set('providerApiKeys', legacyArray().filter((e) => !(e && e.providerId === id)));
-    if (id === 'z.ai' && legacySingle()) config.set('apiKey', '');
-    let allGone = true;
-    for (const name of names) {
-      if (await backend.hasApiKey(name)) { allGone = false; continue; }
-      if (name === id) removeOldIndexId(id);
-      else { cache.delete(name); removeSlot(name); }
-    }
-    // The marker of the adoption goes LAST and only when the old record is gone too: a record that refuses to die, with its marker deleted, would be adopted again by the next
-    // start (a logged-out key brought back); with the marker kept, that start finds the provider adopted, binds nothing and the key stays logged out.
-    if (allGone) {
-      try { await backend.deleteApiKey(markerOf(id)); } catch { /* verified below */ }
-      if (await backend.hasApiKey(markerOf(id))) allGone = false;
-    }
-    return allGone;
   }
 
   /**
@@ -525,6 +663,18 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
       return { status: 'not-written' }; // nothing was written; the record of `from` (if any) is as it was
     }
     if (!key) return { status: 'no-key' };
+    // G1 (re-critic 2 N4, skeptic S1): a writer of the id only from here, AFTER its own adoption resolved (registered before it, that adoption would see a writer in flight,
+    // write nothing, and the move would answer `no-key`). Its writes in flight of a slot cover only its own backend write and delete of that slot.
+    beginIdWrite(id);
+    try {
+      return await moveReadKey(id, source, target, key, backend);
+    } finally {
+      endIdWrite(id);
+    }
+  }
+
+  /** moveSlot from step 1 on (the key of `source` was read after the adoption). */
+  async function moveReadKey(id: string, source: string, target: string, key: string, backend: KeyBackend): Promise<MoveSlotResult> {
     // A keychain read that FAILS must not read as "no key here" (the lenient hasApiKey swallows it into false): the user's other key at `to` would be overwritten (review C-1)
     const holds = (name: string): Promise<boolean> => (backend.hasApiKeyStrict ? backend.hasApiKeyStrict(name) : backend.hasApiKey(name));
     let taken: boolean;
@@ -540,22 +690,29 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
     const keychainBefore = backend.isKeychainAvailable ? await backend.isKeychainAvailable().catch(() => false) : false;
     const fromKeychain = !(hasOwn(oldMap(), source) && oldMap()[source] === key);
     let back: string | null = null;
+    beginSlotWrite(target);
     try {
-      await backend.setApiKey(target, key);
-      back = await backend.getApiKey(target);
-    } catch {
-      back = null;
-    }
-    const keychainAfter = backend.isKeychainAvailable ? await backend.isKeychainAvailable().catch(() => false) : false;
-    if (back !== key || (keychainBefore && !keychainAfter) || (fromKeychain && hasOwn(oldMap(), target))) {
-      // `to` was empty a moment ago: what is there now is this attempt's, and it goes again
-      try { await backend.deleteApiKey(target); } catch { /* the key is still at `from` either way */ }
-      return { status: 'not-written' };
+      try {
+        await backend.setApiKey(target, key);
+        back = await backend.getApiKey(target);
+      } catch {
+        back = null;
+      }
+      const keychainAfter = backend.isKeychainAvailable ? await backend.isKeychainAvailable().catch(() => false) : false;
+      if (back !== key || (keychainBefore && !keychainAfter) || (fromKeychain && hasOwn(oldMap(), target))) {
+        // `to` was empty a moment ago: what is there now is this attempt's, and it goes again
+        try { await backend.deleteApiKey(target); } catch { /* the key is still at `from` either way */ }
+        return { status: 'not-written' };
+      }
+    } finally {
+      endSlotWrite(target);
     }
     // from here on the key is safely at `to`: a failure can only leave it at both places
+    beginSlotWrite(source);
     try {
       addSlot(target);
       cache.set(target, key);
+      readSet.add(target);
       try { await backend.deleteApiKey(source); } catch { /* verified below */ }
       let gone = false;
       // the strict probe here too: a delete that did not take, plus a read that failed, must not pass for "gone" (it would leave an unindexed record behind)
@@ -563,9 +720,12 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
       if (!gone) return { status: 'source-kept' };
       removeSlot(source);
       cache.delete(source);
+      readSet.delete(source);
     } catch {
       const still = await backend.hasApiKey(source).catch(() => true);
       return { status: still ? 'source-kept' : 'moved' };
+    } finally {
+      endSlotWrite(source);
     }
     if ((await adoptedSlot(backend, id)) === source) {
       try { await backend.setApiKey(markerOf(id), target); } catch { /* the marker only hardens against a lost index */ }
@@ -605,6 +765,9 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
       session.splice(0, session.length, ...withTriple(session, triple));
     },
     moveSlot,
+    readSlot,
+    unreadIndexedSlots: () => [...new Set(slotIndex())].filter((slot) => parseSlot(slot) !== null && !readSet.has(slot)),
+    slotRead: (slot) => readSet.has(slot),
   };
 }
 
