@@ -7,6 +7,7 @@ import { analyzeForClarification } from '../utils/interactive';
 import { PROVIDERS } from '../config/providers';
 import { handleInlineConfirmKey, confirmFooter } from './handlers';
 import type { ConfirmOptions } from './App';
+import type { runLoginFlow } from './loginFlow';
 import { sourceOfElements } from '../config/providerFile';
 import { migratedElements } from '../config/providerMigration';
 
@@ -52,7 +53,7 @@ vi.mock('../utils/logger', async (importOriginal) => ({
 // What the key store answers at the startup ('' = no key: the first-run login), and the login flow the startup runs then.
 const startup = vi.hoisted(() => ({
   key: 'test-key',
-  logins: [] as Array<{ providers: Array<Record<string, unknown>> }>,
+  login: vi.fn<typeof runLoginFlow>().mockResolvedValue('configured'),
   /** Runs inside launch() after the modules are loaded and before main() starts: a place to write the config and to inject a provider source. */
   before: null as null | ((modules: { config: typeof import('../config/index'); registry: typeof import('../config/providerRegistry') }) => void),
 }));
@@ -60,10 +61,7 @@ const startup = vi.hoisted(() => ({
 // new life but keeps the result of a mock factory, so with this mock they all read the registry the test sets a source on.
 // Without it the module that '../config/index' wraps (importOriginal) and the test each end up with their own.
 vi.mock('../config/providerRegistry', async (importOriginal) => importOriginal<typeof import('../config/providerRegistry')>());
-vi.mock('./loginFlow', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./loginFlow')>()),
-  runLoginFlow: vi.fn(async (options: { providers: Array<Record<string, unknown>> }) => { startup.logins.push(options); return 'sk-test-0123456789'; }),
-}));
+vi.mock('./loginFlow', () => ({ runLoginFlow: startup.login }));
 vi.mock('../config/index', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../config/index')>()),
   loadAllApiKeys: vi.fn(async () => {}),
@@ -147,6 +145,7 @@ async function launch(...args: string[]) {
   const pins = await import('./agentConfirmation');
   const { runAgentTask, executeAgentTask } = await import('./agentExecution');
   const { selectSessionMcpServers } = await import('../utils/mcpConfig');
+  vi.mocked(config.loadApiKey).mockClear();
   vi.mocked(config.setProjectPermission).mockClear();
   vi.mocked(config.initializeAsProject).mockClear();
   vi.mocked(runAgentTask).mockClear();
@@ -200,7 +199,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   startup.key = 'test-key';
-  startup.logins.length = 0;
+  startup.login.mockClear();
   startup.before = null;
   (await import('../config/providerRegistry')).resetProviderSource();
   for (const watch of watches.splice(0)) watch.stop();
@@ -928,41 +927,49 @@ describe('provider identity at the launch (step 3.3c)', () => {
     }
   });
 
-  it('the first-run login lists the registry\'s providers in display order, with the key link and the key flag of each', async () => {
+  it('the first-run login lists the registry\'s providers in display order, with their key links and protocol-specific key modes', async () => {
     const restore = await keep('provider', 'model', 'protocol');
     try {
       startup.key = '';
       startup.before = ({ config, registry }) => {
         withProviders([provider('keyless-x', { description: 'd' }, 'none'), provider('linked-x', { keyUrl: 'https://keys.example.test/new' })])(registry);
         config.config.set('provider', 'anthropic');
+        config.config.set('protocol', 'anthropic');
       };
       await launch('--yolo');
-      expect(startup.logins).toHaveLength(1);
-      const items = startup.logins[0].providers;
+      expect(startup.login).toHaveBeenCalledTimes(1);
+      const { providers: items } = startup.login.mock.calls[0][0];
       expect(items).toHaveLength(26);
       expect(items.slice(0, 3).map((i) => i.id)).toEqual(['anthropic', 'openai', 'openrouter']);
       expect(items.slice(-2).map((i) => i.id)).toEqual(['keyless-x', 'linked-x']);
-      expect(items.find((i) => i.id === 'z.ai')).toEqual({ id: 'z.ai', name: 'Z.AI (ZhipuAI)', description: 'GLM Coding Plan', subscribeUrl: 'https://z.ai/subscribe', noApiKey: false });
-      expect(items.find((i) => i.id === 'keyless-x')).toMatchObject({ noApiKey: true, description: 'd' });
-      expect(items.find((i) => i.id === 'linked-x')).toMatchObject({ noApiKey: false, subscribeUrl: 'https://keys.example.test/new' });
-      expect(items.filter((i) => i.noApiKey === true).map((i) => i.id)).toEqual(['ollama', 'custom', 'keyless-x']);
+      expect(items.find((i) => i.id === 'z.ai')).toEqual({
+        id: 'z.ai', name: 'Z.AI (ZhipuAI)', description: 'GLM Coding Plan', subscribeUrl: 'https://z.ai/subscribe',
+        target: { protocol: 'openai', origin: 'https://api.z.ai', keyMode: 'required' },
+      });
+      expect(items.find((i) => i.id === 'keyless-x')).toMatchObject({ description: 'd', target: { keyMode: 'none' } });
+      expect(items.find((i) => i.id === 'linked-x')).toMatchObject({
+        subscribeUrl: 'https://keys.example.test/new', target: { protocol: 'openai', origin: 'https://x.example.test', keyMode: 'required' },
+      });
+      expect(items.filter((i) => i.target?.keyMode === 'none').map((i) => i.id)).toEqual(['ollama', 'keyless-x']);
+      expect(items.filter((i) => i.target?.keyMode === 'optional').map((i) => i.id)).toEqual(['custom']);
     } finally {
       restore();
     }
   });
 
-  it('the startup asks for a key unless the registry says the provider needs none (by the auth of its protocol, whatever it is called)', async () => {
+  it('without a key, startup opens setup for a missing provider or a required key, not an optional key or no auth', async () => {
     const restore = await keep('provider', 'model', 'protocol');
     try {
       startup.key = '';
       for (const [stored, asks] of [['anthropic', true], ['bearer-x', true], ['keyless-x', false], ['optional-x', false], ['ollama', false], ['custom', false], ['no-such-provider', true]] as const) {
-        startup.logins.length = 0;
+        startup.login.mockClear();
         startup.before = ({ config, registry }) => {
           withProviders([provider('bearer-x'), provider('keyless-x', {}, 'none'), provider('optional-x', {}, 'bearer-optional')])(registry);
           config.config.set('provider', stored);
+          config.config.set('protocol', stored === 'anthropic' ? 'anthropic' : 'openai');
         };
         await launch('--yolo');
-        expect(startup.logins.length, stored).toBe(asks ? 1 : 0);
+        expect(startup.login, stored).toHaveBeenCalledTimes(asks ? 1 : 0);
       }
     } finally {
       restore();
@@ -1084,15 +1091,11 @@ describe('keys at the launch are keys of (provider, origin) (step 3.4)', () => {
     try {
       startup.before = ({ config }) => { config.config.set('provider', 'z.ai'); config.config.set('protocol', 'openai'); };
       const { config } = await launch('--yolo');
-      const asked = vi.mocked(config.loadApiKey).mock.calls.filter((c) => c[0] === 'z.ai');
-      expect(asked.length).toBeGreaterThan(0);
-      expect(asked.every((c) => c[1] === 'https://api.z.ai' && c.length === 2)).toBe(true);
+      expect(vi.mocked(config.loadApiKey).mock.calls).toEqual([['z.ai', 'https://api.z.ai']]);
       // with openai at a proxy in the providers file the origin of `openai` is the proxy's, not api.openai.com (re-pinned in 3.6a: the file, no longer OPENAI_BASE_URL)
-      vi.mocked(config.loadApiKey).mockClear();
       startup.before = ({ config: c, registry }) => { registry.setProviderSource(proxyFile()); c.config.set('provider', 'openai'); c.config.set('protocol', 'openai'); };
       const second = await launch('--yolo');
-      expect(vi.mocked(second.config.loadApiKey).mock.calls).toContainEqual(['openai', 'http://proxy.example.test']);
-      expect(vi.mocked(second.config.loadApiKey).mock.calls.filter((c) => c[0] === 'openai' && c[1] === 'https://api.openai.com')).toEqual([]);
+      expect(vi.mocked(second.config.loadApiKey).mock.calls).toEqual([['openai', 'http://proxy.example.test']]);
     } finally {
       restore();
     }
@@ -1102,14 +1105,26 @@ describe('keys at the launch are keys of (provider, origin) (step 3.4)', () => {
     const restore = await keep();
     try {
       startup.key = '';
-      startup.before = ({ config }) => { config.config.set('provider', 'anthropic'); };
+      delete process.env.OPENAI_API_KEY;
+      startup.before = ({ config, registry }) => {
+        registry.setProviderSource(proxyFile());
+        config.config.set('provider', 'anthropic');
+        config.config.set('protocol', 'anthropic');
+      };
       const { config } = await launch('--yolo');
-      const options = startup.logins[0] as unknown as { setApiKey: (key: string, providerId: string) => Promise<void> };
-      await options.setApiKey('sk-launch-0123456789', 'deepseek');
-      expect(config.getApiKey('deepseek', 'https://api.deepseek.com')).toBe('sk-launch-0123456789');
-      expect(config.getApiKey('deepseek', 'http://elsewhere.example.test')).toBe('');
-      expect(config.getApiKey('anthropic', 'https://api.anthropic.com')).toBe('');
-      expect(await config.clearApiKey('deepseek')).toBe(true);
+      expect(startup.login).toHaveBeenCalledTimes(1);
+      const { providers, setApiKey } = startup.login.mock.calls[0][0];
+      const picked = providers.find(p => p.id === 'openai')!;
+      expect(picked.target).toEqual({ protocol: 'openai', origin: 'http://proxy.example.test', keyMode: 'required' });
+
+      // The callback must use the displayed origin even if a fresh lookup would now return api.openai.com.
+      (await import('../config/providerRegistry')).resetProviderSource();
+      const key = 'sk-launch-0123456789';
+      await setApiKey(key, picked.id, picked.target!.origin);
+      expect(config.getApiKey('openai', 'http://proxy.example.test')).toBe(key);
+      expect(config.getApiKey('openai', 'https://api.openai.com')).toBe('');
+      expect(config.getApiKey('anthropic', 'http://proxy.example.test')).toBe('');
+      expect(await config.clearApiKey('openai')).toBe(true);
     } finally {
       restore();
     }

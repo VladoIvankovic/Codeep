@@ -16,6 +16,7 @@ import { reloadProviders } from '../config/providerReload';
 import { resetRunTracker, trackRun } from '../config/runTracker';
 import { resetModelListCache } from '../config/modelList';
 import { RUN_GOING } from './commands/providerMenu';
+import { loginCommand, logoutCommand, LOGIN_TEXT, LOGOUT_TEXT } from './commands/loginMenu';
 import type { ProviderConfig } from '../providers/index';
 
 const CHAT = 'https://chat.example.test/v1';
@@ -115,6 +116,163 @@ async function realFile(providers: unknown[] | string): Promise<string> {
   return file;
 }
 const element = (id: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ id, name: `Name of ${id}`, protocols: [{ protocol: 'openai-chat', baseUrl: `https://${id}.example.test/v1` }], defaultModel: `${id}-m`, ...extra });
+
+describe('live command boundaries (3.5c2)', () => {
+  const one = element('one-x');
+  const duo = (baseUrl: string, auth = 'bearer') => element('duo-x', { protocols: [{ protocol: 'openai-chat', baseUrl, auth }] });
+  const key = 'sk-FAKE-panel-0123456789';
+  async function live(providers: unknown[] = [one]) {
+    config.set('provider', 'one-x');
+    config.set('model', 'kept-model');
+    config.set('protocol', 'openai');
+    const file = await realFile(providers);
+    const run = makeCtx();
+    const refresh = vi.fn(async () => {
+      if ((await reloadProviders(file, { onlyIfChanged: true })).status === 'applied') resetModelListCache();
+    });
+    run.ctx.refreshProviderFile = refresh;
+    const edit = (...entries: unknown[]) => writeFileSync(file, JSON.stringify({ schemaVersion: 1, providers: entries }));
+    return { ...run, refresh, edit };
+  }
+
+  it.each(['address', 'auth'] as const)('/login refreshes on open; changing the %s in the file refuses a pending key', async (change) => {
+    const run = await live();
+    run.edit(one, duo(CHAT)); // the target did not exist in the installed source
+    await loginCommand(run.ctx);
+    const [items, save] = run.app.showLogin.mock.calls[0];
+    expect(items).toContainEqual(expect.objectContaining({ id: 'duo-x', keyOrigin: new URL(CHAT).origin }));
+    run.edit(one, change === 'address' ? duo(CLAUDE) : duo(CHAT, 'x-api-key'));
+    const store = vi.spyOn(configIndex, 'setApiKey');
+    const approvals = config.get('approvedEnvKeys');
+    await save({ providerId: 'duo-x', apiKey: key });
+    expect(store).not.toHaveBeenCalled();
+    expect(storedKeyOrigins('duo-x')).toEqual([]);
+    expect(config.get('approvedEnvKeys')).toEqual(approvals);
+    expect(config.get('provider')).toBe('one-x');
+    expect(chat(run)).toContain(change === 'address' ? LOGIN_TEXT.changed('Name of duo-x') : LOGIN_TEXT.selectionChanged);
+  });
+
+  it('/login saves only to the shown origin and does not announce a late keychain success under a replacement provider', async () => {
+    const run = await live([one, duo(CHAT)]);
+    await loginCommand(run.ctx);
+    const [, save] = run.app.showLogin.mock.calls[0];
+    const real = configIndex.setApiKey;
+    const store = vi.spyOn(configIndex, 'setApiKey').mockImplementationOnce(async (...args) => {
+      run.edit(one, duo(CLAUDE));
+      await real(...args);
+    });
+    await save({ providerId: 'duo-x', apiKey: key });
+    expect(store).toHaveBeenCalledExactlyOnceWith(key, 'duo-x', new URL(CHAT).origin);
+    expect(storedKeyOrigins('duo-x')).toEqual([new URL(CHAT).origin]);
+    expect(keyOriginOf('duo-x')).toBe(CLAUDE);
+    expect(getApiKey('duo-x', CLAUDE)).toBe('');
+    expect(run.notices).not.toContain('Logged in successfully');
+  });
+
+  it('/login refuses a protocol change even if both protocols use the exact same origin and auth', async () => {
+    const run = await live([element('one-x', { protocols: ['openai-chat', 'anthropic'].map(protocol => ({ protocol, baseUrl: CHAT, auth: 'bearer' })) })]);
+    await loginCommand(run.ctx);
+    const [, save] = run.app.showLogin.mock.calls[0];
+    config.set('protocol', 'anthropic');
+    await save({ providerId: 'one-x', apiKey: key });
+    expect(chat(run)).toContain(LOGIN_TEXT.selectionChanged);
+    expect(config.get('protocol')).toBe('anthropic');
+    expect(storedKeyOrigins('one-x')).toEqual([]);
+  });
+
+  it('a tracked run skips the refresh, but cannot use the unverified panel to save even a key for the active provider', async () => {
+    const run = await live();
+    await loginCommand(run.ctx);
+    run.edit(element('one-x', { protocols: [{ protocol: 'openai-chat', baseUrl: CLAUDE }] }));
+    run.refresh.mockClear();
+    await trackRun(() => run.app.showLogin.mock.calls[0][1]({ providerId: 'one-x', apiKey: key }));
+    expect(run.refresh).not.toHaveBeenCalled();
+    expect(storedKeyOrigins('one-x')).toEqual([]);
+    expect(run.notices).toEqual([RUN_GOING]);
+  });
+
+  it('/logout refreshes before listing and before deletion; a reused id is not cleared', async () => {
+    const run = await live();
+    const origin = new URL(CHAT).origin;
+    await setApiKey(key, 'duo-x', origin);
+    run.edit(one, duo(CHAT));
+    await logoutCommand(run.ctx);
+    const [items, remove] = run.app.showLogoutPicker.mock.calls[0];
+    expect(items).toContainEqual(expect.objectContaining({ id: 'duo-x' }));
+    run.edit(one, duo(CLAUDE));
+    await remove('all');
+    expect(chat(run)).toContain(LOGOUT_TEXT.changed);
+    expect(storedKeyOrigins('duo-x')).toEqual([origin]);
+    expect(getApiKey('duo-x', origin)).toBe(key);
+  });
+
+  it('/provider use resolves the refreshed target, and validates it again after loading the key', async () => {
+    const run = await live();
+    run.edit(one, duo(CHAT));
+    const load = vi.spyOn(configIndex, 'loadApiKey').mockImplementationOnce(async () => { run.edit(one, duo(CLAUDE)); return ''; });
+    await handleCommand('provider', ['use', 'duo-x'], run.ctx);
+    expect(load).toHaveBeenCalledWith('duo-x', new URL(CHAT).origin);
+    expect(run.notices).toContain('The providers or selection changed. Run /provider again.');
+    expect(config.get('provider')).toBe('one-x');
+  });
+
+  it.each(['provider', 'model'] as const)('/%s does not write a pick from before a file edit', async command => {
+    const run = await live();
+    run.edit(element('one-x', { models: { list: [{ id: 'first' }], endpoint: null } }), duo(CHAT));
+    await handleCommand(command, [], run.ctx);
+    const pick = run.shown[0].items.find(i => i.key === (command === 'model' ? 'first' : 'duo-x'))!;
+    expect(pick).toBeDefined();
+    run.edit(one, duo(CLAUDE));
+    await run.shown[0].pick(pick);
+    expect(config.get('provider')).toBe('one-x');
+    expect(config.get('model')).not.toBe('first');
+    expect(run.notices.at(-1)).toContain(`Run /${command} again.`);
+  });
+
+  it('a picker callback fails closed if the live refresh rejects, without reporting its raw error', async () => {
+    const run = await live([one, duo(CHAT)]);
+    await handleCommand('provider', [], run.ctx);
+    run.refresh.mockRejectedValueOnce(new Error('private file contents'));
+    await run.shown[0].pick({ key: 'duo-x', label: 'Name of duo-x' });
+    expect(config.get('provider')).toBe('one-x');
+    expect(run.notices).toEqual(['Could not refresh the providers file. Try the command again.']);
+  });
+
+  it('/model does not send a request if the file changed while its key was read', async () => {
+    const run = await live([element('one-x', { models: { list: [], endpoint: '/models' } })]);
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    vi.spyOn(configIndex, 'loadApiKey').mockImplementationOnce(async () => { run.edit(one); return ''; });
+    await handleCommand('model', [], run.ctx);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(run.shown).toEqual([]);
+  });
+
+  it.each(['file edit', 'selection', 'credential change'] as const)('/model neither shows nor caches a late list after a %s', async change => {
+    const list = element('one-x', { kind: 'openrouter', models: { list: [], endpoint: '/models' } });
+    const run = await live([list]);
+    let finish!: (response: Response) => void;
+    const held = new Promise<Response>(resolve => { finish = resolve; });
+    const fetch = vi.fn().mockReturnValueOnce(held).mockResolvedValueOnce(json({ data: [{ id: 'fresh' }] }));
+    vi.stubGlobal('fetch', fetch);
+    const pending = handleCommand('model', [], run.ctx);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    if (change === 'file edit') run.edit({ ...list, name: 'Edited provider' }); // same id and URL, same credentials flag
+    else if (change === 'selection') config.set('model', 'chosen-elsewhere');
+    else {
+      await loginCommand(run.ctx);
+      await run.app.showLogin.mock.calls[0][1]({ providerId: 'one-x', apiKey: key });
+    }
+    finish(json({ data: [{ id: 'late' }] }));
+    await pending;
+    expect(run.shown).toEqual([]);
+    expect(run.notices.at(-1)).toContain('Run /model again.');
+    if (change === 'selection') expect(config.get('model')).toBe('chosen-elsewhere');
+    await handleCommand('model', [], run.ctx);
+    expect(run.shown[0].items.map(i => i.key)).toEqual(['fresh']);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
 
 // ---------------------------------------------------------------- the list (O1)
 
@@ -234,11 +392,12 @@ describe('/provider with a real providers.json: the disabled providers, the load
     await handleCommand('provider', [], run.ctx);
     expect(run.shown).toEqual([]);
     expect(run.notices).toEqual([]);
-    expect(chat(run)).toEqual([`${file} lists no provider that Codeep can use. Add one to the file and start Codeep again.`]);
+    const empty = `${file} lists no provider that Codeep can use. Add one to the file, then reopen /provider in the TUI when no run is active, or restart Codeep.`;
+    expect(chat(run)).toEqual([empty]);
     run = makeCtx();
     await handleCommand('provider', ['use', 'anything'], run.ctx);
     expect(run.notices).toEqual([]);
-    expect(chat(run)).toEqual([`${file} lists no provider that Codeep can use. Add one to the file and start Codeep again.`]);
+    expect(chat(run)).toEqual([empty]);
     file = await realFile('{ not json');
     run = makeCtx();
     await handleCommand('provider', [], run.ctx);
@@ -345,17 +504,14 @@ describe('/provider use <id> [protocol] (O2)', () => {
     expect([...notices, ...messages].join('\n')).not.toContain('sk-env-0123456789');
   });
 
-  it('the sub-commands of the terminal, `edit`, an unknown one and a wrong argument count each get their sentence', async () => {
-    for (const sub of ['add', 'remove', 'import', 'set-url']) {
+  it('delegates management commands to an interactive wizard (never --yes); invalid selection commands still show usage', async () => {
+    for (const sub of ['add', 'remove', 'import', 'set-url', 'edit']) {
       const run = makeCtx();
-      await handleCommand('provider', [sub, 'x'], run.ctx);
-      expect(run.notices, sub).toEqual([`/provider ${sub} is a terminal command for now: run codeep provider ${sub} in a terminal (codeep provider help lists what it takes).`]);
+      await handleCommand('provider', [sub, '--yes'], run.ctx);
+      expect(run.notices, sub).toContain('Omit --yes and --move-key: answer the questions in Codeep.');
     }
-    let run = makeCtx();
-    await handleCommand('provider', ['edit', 'one-x'], run.ctx);
-    expect(run.notices[0]).toMatch(/^There is no \/provider edit: edit .+ by hand, or change an address with codeep provider set-url <id> <address> in a terminal\.$/);
     for (const args of [['frobnicate'], ['use'], ['use', 'a', 'b', 'c'], ['list', 'x']]) {
-      run = makeCtx();
+      const run = makeCtx();
       await handleCommand('provider', args, run.ctx);
       expect(run.notices, args.join(' ')).toEqual(['Usage: /provider [list] | /provider use <id> [openai-chat|anthropic]']);
     }
@@ -679,7 +835,7 @@ describe('/model: the request of SCHEMA 8.3 with the 16.3 recipe, the signing en
     ]);
     expect(run.shown[0].title).toBe('Select Name of list-x model (2)');
     expect(run.shown[0].items).toEqual([{ key: 'live-1', label: 'live-1', description: '' }, { key: 'live-3', label: 'live-3', description: '' }]);
-    run.shown[0].pick({ key: 'live-3', label: 'live-3' });
+    await run.shown[0].pick({ key: 'live-3', label: 'live-3' });
     expect(config.get('model')).toBe('live-3');
     expect(run.notices.at(-1)).toBe('Model: live-3');
   });

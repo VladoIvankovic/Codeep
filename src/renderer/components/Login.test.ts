@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Screen } from '../Screen';
 import { Input } from '../Input';
+import clipboardy from 'clipboardy';
 import { LoginScreen, renderProviderSelect } from './Login';
 
 /**
@@ -171,14 +172,73 @@ describe('the provider list with a hint', () => {
   });
 });
 
+describe('the first-run browser shortcut', () => {
+  const requestOrigin = 'https://api.example';
+  function form(subscribeUrl: string, mode: 'required' | 'none' = 'required', columns = 80) {
+    const screen = screenOf(24, columns);
+    const openBrowser = vi.fn(), onSubmit = vi.fn();
+    const login = new LoginScreen(screen, new Input(), {
+      providerName: 'Portal', subscribeUrl, openBrowser, onSubmit, onCancel: vi.fn(),
+      target: { protocol: 'openai', origin: requestOrigin, keyMode: mode },
+    });
+    screen.onResize(() => login.render());
+    const ctrlB = () => login.handleKey({ key: 'b', raw: '\x02', ctrl: true, alt: false, shift: false });
+    return { screen, openBrowser, login, ctrlB, onSubmit, frame: () => rowsOf(screen).join('\n') };
+  }
+
+  it('shows the browser origin separately before Ctrl+B opens exactly that link, never the typed key', () => {
+    const f = form('https://DASHBOARD.example:8443/account/keys');
+    f.ctrlB(); expect(f.openBrowser).not.toHaveBeenCalled();
+    f.login.render(); const rows = rowsOf(f.screen);
+    expect(rows[rowOf(rows, 'Request origin') + 1]).toContain(requestOrigin);
+    expect(rows[rowOf(rows, 'Ctrl+B: Open key page at') + 1]).toContain('https://dashboard.example:8443');
+    f.login.handleKey({ key: 'typed-secret', raw: 'typed-secret', ctrl: false, alt: false, shift: false, isPaste: true });
+    expect(f.openBrowser).not.toHaveBeenCalled(); f.ctrlB();
+    expect(f.openBrowser.mock.calls).toEqual([['https://dashboard.example:8443/account/keys']]);
+    expect(f.onSubmit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'http://dashboard.example/keys', 'file:///keys', 'https:///dashboard.example',
+    'https://user:secret@dashboard.example/keys', 'https://@dashboard.example',
+    'https://dashboard.example\\other.example', 'https://dash\tboard.example',
+    'https://%64ashboard.example', 'https://2130706433', 'https://bad.example:99999',
+    'https://dashboard.example/keys?token=secret', 'https://dashboard.example/#access_token=secret',
+  ])('omits an unsafe shortcut without disabling local setup (%#)', raw => {
+    const f = form(raw); f.login.render(); f.ctrlB();
+    expect(f.openBrowser).not.toHaveBeenCalled(); expect(f.frame()).not.toMatch(/Ctrl\+B|secret/);
+    expect(f.frame()).toContain('Enter your API key');
+  });
+
+  it('does not arm a link on a keyless form', () => {
+    const f = form('https://dashboard.example/keys', 'none'); f.login.render(); f.ctrlB();
+    expect(f.frame()).not.toContain('Ctrl+B'); expect(f.openBrowser).not.toHaveBeenCalled();
+  });
+
+  it('disarms on resize when the full host and port no longer fit; key entry still works', () => {
+    const host = 'https://the-long-dashboard-host.at-a-different-destination.example:8443';
+    const f = form(host + '/keys', 'required', 40); f.login.render();
+    const rows = rowsOf(f.screen), first = rowOf(rows, 'Ctrl+B: Open key page at') + 1;
+    expect(rows.slice(first, first + 3).map(row => row.replace(/[│ ]/g, '')).join('')).toBe(host);
+    Object.defineProperty(process.stdout, 'rows', { value: 16, configurable: true });
+    process.stdout.emit('resize'); expect(f.frame()).not.toContain('Ctrl+B'); expect(f.frame()).toContain(requestOrigin);
+    f.ctrlB(); expect(f.openBrowser).not.toHaveBeenCalled();
+    f.login.handleKey({ key: 'typed-secret', raw: 'typed-secret', ctrl: false, alt: false, shift: false, isPaste: true });
+    f.login.handleKey({ key: 'enter', raw: '\r', ctrl: false, alt: false, shift: false });
+    expect(f.onSubmit).toHaveBeenCalledWith('typed-secret');
+  });
+});
+
 describe('the API key screen', () => {
   const SAVE_ERROR = 'Could not save the API key (secure storage unavailable). Please try again.';
 
   function keyScreen(height: number, error?: string) {
     const screen = screenOf(height);
     const login = new LoginScreen(screen, new Input(), {
-      providerName: 'Alpha', error, onSubmit: () => {}, onCancel: () => {},
+      providerName: 'Alpha', target: { protocol: 'openai', origin: 'https://alpha.example', keyMode: 'required' },
+      error, onSubmit: () => {}, onCancel: () => {},
     });
+    login.render();
     login.handleKey({ key: 'abcdefghij', ctrl: false, alt: false, shift: false, raw: 'abcdefghij', isPaste: true });
     const rows = rowsOf(screen);
     const cursorY = (screen as unknown as { cursorY: number }).cursorY;
@@ -186,9 +246,9 @@ describe('the API key screen', () => {
   }
 
   for (const [label, error, minHeight] of [
-    ['no error', undefined, 12],
-    ['a short error', 'API key too short', 13],
-    ['a long error', SAVE_ERROR, 14],
+    ['no error', undefined, 14],
+    ['a short error', 'API key too short', 15],
+    ['a long error', SAVE_ERROR, 16],
   ] as const) {
     for (let height = minHeight; height <= 30; height++) {
       it(`keeps the title, the field and the key hints on screen at ${height} rows (${label})`, () => {
@@ -210,7 +270,7 @@ describe('the API key screen', () => {
         expect(cursorY).toBe(field);
         const hints = rowOf(rows, 'Ctrl+V: Paste');
         expect(hints).toBeGreaterThan(field);
-        expect(rowOf(rows, 'Esc: Cancel')).toBe(hints + 1);
+        expect(rowOf(rows, 'Esc: Back')).toBe(hints + 1);
         expect(hints + 1).toBeLessThan(bottom);
         if (error) {
           const shown = rows.slice(field + 1, hints).join(' ').replace(/[│\s]+/g, ' ');
@@ -221,15 +281,49 @@ describe('the API key screen', () => {
     }
   }
 
+  it('wraps the entire destination including the port; a terminal too small for it cannot confirm', () => {
+    const origin = 'http://long-subdomain.with-another-long-label.and-the-real-host.example:8000';
+    const screen = screenOf(24, 44);
+    const onSubmit = vi.fn(), onCancel = vi.fn();
+    const login = new LoginScreen(screen, new Input(), {
+      providerName: 'Long', target: { protocol: 'anthropic', origin, keyMode: 'optional' }, onSubmit, onCancel,
+    });
+    const press = (key: string) => login.handleKey({ key, raw: key, ctrl: false, alt: false, shift: false });
+    screen.onResize(() => login.render()); login.render();
+    const rows = rowsOf(screen); const first = rowOf(rows, 'Request origin (anthropic)') + 1;
+    expect(rows.slice(first, first + 3).map(row => row.replace(/[│ ]/g, '')).join('')).toBe(origin);
+    expect(rowOf(rows, 'unencrypted')).toBeGreaterThan(first);
+    Object.defineProperty(process.stdout, 'rows', { value: 8, configurable: true });
+    process.stdout.emit('resize'); expect(rowsOf(screen).join('\n')).toContain('Enlarge terminal');
+    press('enter'); expect(onSubmit).not.toHaveBeenCalled();
+    press('escape'); expect(onCancel).toHaveBeenCalledOnce();
+    Object.defineProperty(process.stdout, 'rows', { value: 24, configurable: true });
+    process.stdout.emit('resize'); press('enter'); expect(onSubmit).toHaveBeenCalledWith('');
+  });
+
+  it('a late clipboard read cannot show a key or repaint a dismissed form', async () => {
+    const screen = screenOf(24);
+    let release!: (text: string) => void;
+    vi.spyOn(clipboardy, 'read').mockReturnValue(new Promise(resolve => { release = resolve; }));
+    const login = new LoginScreen(screen, new Input(), {
+      providerName: 'Old', target: { protocol: 'openai', origin: 'https://old.example', keyMode: 'required' }, onSubmit: vi.fn(), onCancel: vi.fn(),
+    });
+    login.render();
+    login.handleKey({ key: 'v', raw: '\x16', ctrl: true, alt: false, shift: false });
+    login.dispose(); const render = vi.spyOn(login, 'render'); release('should-not-reappear'); await Promise.resolve();
+    expect(render).not.toHaveBeenCalled();
+  });
+
   it('keeps its full layout where there is room', () => {
-    // As before 3.9.1: a 14-row box centred in 24 rows, the field on row 10.
+    // The origin is above the field, never in place of the error or the hints.
     const { rows, cursorY } = keyScreen(24, 'API key too short');
     expect(rowOf(rows, 'Alpha API Key')).toBe(5);
     expect(rows[18]).toContain('╰');
-    expect(rowOf(rows, 'Enter your API key')).toBe(7);
-    expect(cursorY).toBe(10);
-    expect(rowOf(rows, 'API key too short')).toBe(13);
-    expect(rowOf(rows, 'Ctrl+V: Paste')).toBe(14);
+    const origin = rowOf(rows, 'https://alpha.example');
+    expect(origin).toBeGreaterThan(5);
+    expect(rowOf(rows, 'Enter your API key')).toBeGreaterThan(origin);
+    expect(rowOf(rows, 'API key too short')).toBeGreaterThan(cursorY);
+    expect(rowOf(rows, 'Ctrl+V: Paste')).toBeGreaterThan(cursorY);
   });
 
   it('still draws something on a terminal shorter than that', () => {

@@ -3,6 +3,10 @@
  */
 
 import { Screen } from '../Screen';
+import type { LoginTarget } from '../firstRunProviders';
+import { isPlainHttp } from '../../config/plainHttp';
+import { isPlainOrigin } from '../../config/keyOrigin';
+import { safeText } from '../../providers/index';
 import { Input, LineEditor, KeyEvent } from '../Input';
 import { fg, style } from '../ansi';
 import { createBox, centerBox } from './Box';
@@ -17,8 +21,31 @@ export interface LoginOptions {
   onSubmit: (apiKey: string) => void;
   onCancel: () => void;
   providerName: string;
+  target: LoginTarget;
   error?: string;
   subscribeUrl?: string;
+  openBrowser?: (url: string) => void;
+}
+
+/** The file supplies this optional shortcut. Only open a plain HTTPS dashboard link, never userinfo,
+ * a token/redirect query or fragment, or an authority the URL parser silently rewrites. */
+function parseKeyPage(raw: string | undefined): URL | null {
+  if (!raw || raw.length > 4096 || /[^\x21-\x7e]|[\\?#]/.test(raw)) return null;
+  const authority = /^https:\/\/([^/]+)/.exec(raw)?.[1].toLowerCase();
+  if (!authority) return null;
+  try {
+    const page = new URL(raw);
+    if (page.username || page.password || !isPlainOrigin(page.origin)) return null;
+    if (authority !== page.host && !(page.port === '' && authority === `${page.hostname}:443`)) return null;
+    return page;
+  } catch { return null; }
+}
+
+/** Origins are ASCII. Wrap without an ellipsis: even the final port must be visible before the action. */
+function originRows(origin: string, width: number): string[] {
+  const rows: string[] = [];
+  for (let i = 0; i < origin.length; i += width) rows.push(origin.slice(i, i + width));
+  return rows;
 }
 
 /**
@@ -28,12 +55,18 @@ export class LoginScreen {
   private screen: Screen;
   private editor: LineEditor;
   private options: LoginOptions;
+  private readonly keyPage: URL | null;
+  private keyPageShown = false;
   private showKey = false;
+  private disposed = false;
+  private pending = '';
+  private fits = false;
   
   constructor(screen: Screen, input: Input, options: LoginOptions) {
     this.screen = screen;
     this.editor = new LineEditor();
     this.options = options;
+    this.keyPage = parseKeyPage(options.subscribeUrl);
   }
   
   /**
@@ -41,6 +74,17 @@ export class LoginScreen {
    * Returns true if handled, false to pass to parent
    */
   handleKey(event: KeyEvent): boolean {
+    if (this.disposed || this.pending) return true;
+    if (!event.isPaste && event.key === 'escape') {
+      this.options.onCancel();
+      return true;
+    }
+    // Never confirm a destination that did not fit on screen, even on a tiny terminal.
+    if (!this.fits) return true;
+    if (this.options.target.keyMode === 'none') {
+      if (!event.isPaste && event.key === 'enter') this.options.onSubmit('');
+      return true;
+    }
     // Toggle visibility
     if (event.ctrl && event.key === 't') {
       this.showKey = !this.showKey;
@@ -49,8 +93,8 @@ export class LoginScreen {
     }
     
     // Open subscribe URL in browser
-    if (event.ctrl && event.key === 'b' && this.options.subscribeUrl) {
-      openUrl(this.options.subscribeUrl);
+    if (!event.isPaste && event.ctrl && event.key === 'b') {
+      if (this.keyPageShown && this.keyPage) (this.options.openBrowser ?? openUrl)(this.keyPage.href);
       return true;
     }
     
@@ -61,7 +105,7 @@ export class LoginScreen {
     }
     
     // Paste detection (fast input)
-    if (event.isPaste && event.key.length > 1) {
+    if (event.isPaste) {
       this.editor.setValue(event.key.trim());
       this.render();
       return true;
@@ -70,15 +114,7 @@ export class LoginScreen {
     // Submit
     if (event.key === 'enter') {
       const value = this.editor.getValue().trim();
-      if (value) {
-        this.options.onSubmit(value);
-      }
-      return true;
-    }
-    
-    // Cancel
-    if (event.key === 'escape') {
-      this.options.onCancel();
+      this.options.onSubmit(value);
       return true;
     }
     
@@ -100,6 +136,7 @@ export class LoginScreen {
    * covered the title.
    */
   render(): void {
+    if (this.disposed) return;
     const { width, height } = this.screen.getSize();
     
     this.screen.clear();
@@ -112,15 +149,28 @@ export class LoginScreen {
     // Box dimensions
     const boxWidth = Math.min(60, width - 4);
     const textWidth = Math.max(10, boxWidth - 6);
-    const errorLines = this.options.error ? wrapText(this.options.error, textWidth, 2) : [];
-    const helpParts2: string[] = [];
-    if (this.options.subscribeUrl) {
-      helpParts2.push('Ctrl+B: Get API key');
-    }
-    helpParts2.push('Esc: Cancel');
-    // Instruction, the 3-row field, the error, two lines of key hints.
-    const essential = 1 + 3 + errorLines.length + 2;
+    const { origin, protocol, keyMode } = this.options.target;
+    const takesKey = keyMode !== 'none';
+    const originLines = originRows(origin, textWidth);
+    const warning = isPlainHttp(origin) ? wrapText('Warning: remote HTTP is unencrypted.', textWidth, 3) : [];
+    const instruction = keyMode === 'none' ? 'No API key. Enter to use this provider.'
+      : keyMode === 'optional' ? 'Optional key. Leave blank to keep existing keys.' : 'Enter your API key to store locally for this origin:';
+    const instructions = wrapText(instruction, textWidth, 3);
+    const errorLines = this.options.error ? wrapText(this.options.error, textWidth, 3) : [];
     const boxTop = 3;
+    const formRows = 1 + originLines.length + warning.length + instructions.length + (takesKey ? 3 + 2 : 1) + errorLines.length;
+    this.fits = width >= 40 && height >= boxTop + formRows + 3;
+    const pageRows = takesKey && !this.pending && this.keyPage ? originRows(this.keyPage.origin, textWidth) : [];
+    // An optional shortcut must not displace the key field, or remain armed after a resize hides its destination.
+    this.keyPageShown = this.fits && pageRows.length > 0 && height >= boxTop + formRows + 1 + pageRows.length + 3;
+    const essential = formRows + (this.keyPageShown ? 1 + pageRows.length : 0);
+    if (!this.fits) {
+      this.screen.write(1, 2, 'Enlarge terminal to continue.', fg.yellow);
+      this.screen.write(1, 3, 'Esc: Back', fg.gray);
+      this.screen.showCursor(false);
+      this.screen.fullRender();
+      return;
+    }
     const boxHeight = Math.max(essential + 2, Math.min(LOGIN_BOX_HEIGHT, height - 1 - boxTop));
     const boxX = Math.floor((width - boxWidth) / 2);
     const boxY = Math.max(boxTop, Math.floor((height - boxHeight) / 2));
@@ -132,7 +182,7 @@ export class LoginScreen {
       width: boxWidth,
       height: boxHeight,
       style: 'rounded',
-      title: ` ${this.options.providerName} API Key `,
+      title: ` ${this.options.providerName}${takesKey ? ' API Key' : ''} `,
       borderColor: PRIMARY_COLOR,
       titleColor: PRIMARY_BRIGHT,
     });
@@ -154,8 +204,19 @@ export class LoginScreen {
     let contentY = boxY + 1 + padTop;
     
     // Instructions
-    this.screen.write(contentX, contentY, 'Enter your API key to get started:', fg.white);
-    contentY += 1 + gapAfterInstruction;
+    this.screen.write(contentX, contentY++, `Request origin (${protocol === 'openai' ? 'openai-chat' : protocol}):`, fg.white);
+    for (const line of originLines) this.screen.write(contentX, contentY++, line, PRIMARY_BRIGHT);
+    for (const line of warning) this.screen.write(contentX, contentY++, line, fg.yellow);
+    if (this.pending || !takesKey) {
+      const lines = this.pending ? wrapText(this.pending, textWidth, 3) : instructions;
+      for (const line of lines) this.screen.write(contentX, contentY++, line, fg.white);
+      if (!this.pending) this.screen.write(contentX, contentY, 'Esc: Back', fg.gray);
+      this.screen.showCursor(false);
+      this.screen.fullRender();
+      return;
+    }
+    for (const line of instructions) this.screen.write(contentX, contentY++, line, fg.white);
+    contentY += gapAfterInstruction;
     
     // Input field
     const inputValue = this.editor.getValue();
@@ -163,9 +224,9 @@ export class LoginScreen {
     
     let displayValue: string;
     if (this.showKey) {
-      displayValue = inputValue.length > maxInputWidth 
+      displayValue = safeText(inputValue.length > maxInputWidth
         ? '...' + inputValue.slice(-(maxInputWidth - 3))
-        : inputValue;
+        : inputValue, maxInputWidth);
     } else {
       // Mask the key
       displayValue = '*'.repeat(Math.min(inputValue.length, maxInputWidth));
@@ -191,7 +252,11 @@ export class LoginScreen {
     // Help text
     this.screen.write(contentX, contentY, 'Ctrl+V: Paste | Ctrl+T: Toggle visibility', fg.gray);
     contentY++;
-    this.screen.write(contentX, contentY, helpParts2.join(' | '), fg.gray);
+    if (this.keyPageShown) {
+      this.screen.write(contentX, contentY++, 'Ctrl+B: Open key page at', fg.white);
+      for (const line of pageRows) this.screen.write(contentX, contentY++, line, PRIMARY_BRIGHT);
+    }
+    this.screen.write(contentX, contentY, 'Esc: Back', fg.gray);
     
     // Position cursor
     this.screen.setCursor(cursorX, inputY);
@@ -206,7 +271,7 @@ export class LoginScreen {
   private async pasteFromClipboard(): Promise<void> {
     try {
       const text = await clipboardy.read();
-      if (text) {
+      if (text && !this.disposed && !this.pending) {
         this.editor.setValue(text.trim());
         this.render();
       }
@@ -215,10 +280,15 @@ export class LoginScreen {
     }
   }
   
-  /**
-   * Reset state
-   */
-  reset(): void {
+  wait(message: string): void {
+    this.pending = message;
+    this.editor.clear();
+    this.showKey = false;
+    this.render();
+  }
+
+  dispose(): void {
+    this.disposed = true;
     this.editor.clear();
     this.showKey = false;
   }
@@ -258,6 +328,7 @@ function openUrl(url: string): void {
       : process.platform === 'win32' ? 'start' 
       : 'xdg-open';
     const child = spawn(cmd, [url], { detached: true, stdio: 'ignore' });
+    child.on('error', () => {}); // No opener installed.
     child.unref();
   } catch {
     // Silently fail if browser can't be opened
@@ -269,7 +340,7 @@ function openUrl(url: string): void {
  */
 export function renderProviderSelect(
   screen: Screen,
-  providers: Array<{ id: string; name: string; description?: string }>,
+  providers: readonly { id: string; name: string; description?: string; target?: LoginTarget | null; refusal?: string }[],
   selectedIndex: number,
   hint?: string,
 ): void {
@@ -299,7 +370,11 @@ export function renderProviderSelect(
   // height, which put it over the title at 30 rows.
   const footerY = height - 2;
   const boxTop = 5;
-  const boxBottom = footerY - 2;
+  const marked = providers[selectedIndex];
+  const preview = marked?.target
+    ? `${isPlainHttp(marked.target.origin) ? 'Warning: unencrypted HTTP' : 'Request origin'}: ${marked.target.origin}`
+    : marked?.refusal;
+  const boxBottom = footerY - (preview ? 3 : 2);
   const visible = Math.min(providers.length, Math.max(1, boxBottom - boxTop + 1 - 4));
   const first = Math.max(0, Math.min(selectedIndex - Math.floor(visible / 2), providers.length - visible));
   const boxHeight = visible + 4;
@@ -346,8 +421,9 @@ export function renderProviderSelect(
     const nameStyle = isSelected ? PRIMARY_BRIGHT + style.bold : fg.white;
     const descStyle = isSelected ? fg.white : fg.gray;
 
-    screen.write(contentX, contentY + row, prefix + provider.name.padEnd(nameColWidth), nameStyle);
-    if (provider.description && descBudget > 0) {
+    const label = provider.target === null ? `${provider.name} (unavailable)` : provider.name;
+    screen.write(contentX, contentY + row, prefix + label.slice(0, boxInnerRight - contentX - 2), nameStyle);
+    if (provider.target !== null && provider.description && descBudget > 0) {
       const desc = provider.description.length > descBudget
         ? provider.description.slice(0, Math.max(1, descBudget - 1)) + '…'
         : provider.description;
@@ -364,6 +440,11 @@ export function renderProviderSelect(
   // every row it had. Left out on a terminal too short for that row to be
   // below the box and the subtitle; cut at the width, so a hint puts what
   // matters first.
+  if (preview && footerY - 2 > boxY + boxHeight - 1) {
+    const room = Math.max(1, width - 4);
+    screen.write(2, footerY - 2, preview.length > room ? preview.slice(0, room - 1) + '…' : preview,
+      !marked.target || isPlainHttp(marked.target.origin) ? fg.yellow : fg.white);
+  }
   const hintY = footerY - 1;
   if (hint && hintY > Math.max(3, boxY + boxHeight - 1)) {
     const room = Math.max(1, width - 4);

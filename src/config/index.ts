@@ -17,7 +17,7 @@ import { ensurePrivateDir, writePrivateFile } from '../utils/privateFiles';
 import { configStoreKind, openConfigStore } from './configStore';
 import { createKeyStore } from './keyStore';
 import type { KeyConfig, KeyStore, MoveSlotResult } from './keyStore';
-import { originOf } from './keyOrigin';
+import { originOf, parseSlot, slotOf } from './keyOrigin';
 import { adoptionOriginOf } from './adoptionOrigin';
 import type { AdoptionOverrides } from './adoptionOrigin';
 import { missingKeySentence, PASTABLE_ID } from './keyApproval';
@@ -805,16 +805,20 @@ export async function loadAllApiKeys(): Promise<void> {
 let keysLoaded = false;
 
 /**
- * Brings the key cache up to date after the providers were replaced (step 3.5b1 O12): `getApiKey` reads only the cache (memory `api-key-cache`), so a request after a swap
- * would otherwise be sent with the key of the OLD addresses or none. Does nothing while the cache was never loaded (the entry point loads it, after the source is chosen). Otherwise it
- * runs `loadAllApiKeys` again (every slot of the index, the adoption of anything the old stores name) and loads the key of the active provider at the address it sends to NOW:
- * a key stored by another program (the Mac app) has no entry in the index, and only this load finds it.
+ * After a provider swap, read unread indexed slots and refresh the active slot even if another client stored it without indexing it (K6).
+ * Leave initial loading, 3.x adoption and the plaintext sweep to the entry point; a reload only reads bound keys.
  */
 export async function refreshKeyCache(): Promise<void> {
   if (!keysLoaded) return;
-  await loadAllApiKeys();
+  const unread = unreadKeySlots();
+  for (const slot of unread) {
+    const parsed = parseSlot(slot);
+    if (parsed !== null) await readKeySlot(parsed.id, parsed.origin, { mark: true });
+  }
   const active = config.get('provider');
-  await loadApiKey(active, keyOriginOf(active));
+  const origin = keyOriginOf(active);
+  const slot = slotOf(active, origin);
+  if (slot !== null && !unread.includes(slot)) await readKeySlot(active, origin, { mark: false });
 }
 
 /**
@@ -987,15 +991,14 @@ export async function moveApiKeySlot(providerId: string, from: string, to: strin
 }
 
 /**
- * Step 3.5c4c0 G3: reads the stored key of ONE slot (provider, origin) into the cache WITHOUT adopting a 3.x record, under the read rule of the key store (config/keyStore.ts
- * `readSlot`): a read that a /login or /logout overtook writes nothing. `mark` puts the slot into the read set when the read wrote the cache. Resolves whether a key went into
- * the cache; the key itself is not handed out. NO PRODUCTION CALLER until step 3.5c4c1 (the narrower follow-up of a providers.json reload, K6), BY DESIGN: proven in c0.
+ * Read one bound key without adoption. A read overtaken by a same-slot write leaves the cache alone. Resolves whether the read filled the cache;
+ * `mark` then records the slot as read for subsequent reloads.
  */
 export async function readKeySlot(providerId: string, origin: string | null, options: { mark: boolean }): Promise<boolean> {
   return keyStore().readSlot(providerId, origin, options);
 }
 
-/** Step 3.5c4c0 G3: the slots of the index this process has not read into the cache (`readKeySlot`). No production caller until step 3.5c4c1, BY DESIGN. */
+/** Indexed slots not yet marked as read in this process, in index order. */
 export function unreadKeySlots(): string[] {
   return keyStore().unreadIndexedSlots();
 }

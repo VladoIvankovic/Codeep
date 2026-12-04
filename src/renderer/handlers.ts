@@ -279,6 +279,8 @@ export interface ConfirmHandlerContext {
 }
 
 export function handleInlineConfirmKey(event: KeyEvent, ctx: ConfirmHandlerContext): void {
+  // Pasted text may literally be a key name (including "enter"). It is never a decision.
+  if (event.isPaste) return;
   const hasExtra = !!ctx.options.extraOption;
 
   if (event.key === 'escape') {
@@ -309,7 +311,7 @@ export function handleInlineConfirmKey(event: KeyEvent, ctx: ConfirmHandlerConte
   // the footer then says "y/n quick") the key also answers; on one that
   // approves an agent action or grants trust it only selects, and Enter
   // answers. A pasted "y" is text that landed here, not a choice.
-  if ((event.key === 'y' || event.key === 'n') && !event.isPaste) {
+  if (event.key === 'y' || event.key === 'n') {
     const answer = event.key === 'y' ? 'yes' : 'no';
     ctx.setSelection(answer);
     if (ctx.options.quickAnswer) ctx.close(answer);

@@ -433,7 +433,7 @@ describe('the /login callback (step 3.5c3b L3, L4, L0)', () => {
     expect(await loadStoredApiKey('keyed-x', 'https://keyed-x.example.test')).toBe('');
   });
 
-  it('L0: while a run is going a switch is refused in the amber role (nothing written), and a key for the provider in use is stored', async () => {
+  it('while a run is going neither a switch nor a new key for the provider in use is written', async () => {
     const run = await openLogin();
     run.running.on = true;
     await run.login.callback(press(run, 'keyed-x', 'sk-keyed-0123456789').closed!);
@@ -447,8 +447,26 @@ describe('the /login callback (step 3.5c3b L3, L4, L0)', () => {
     }
     expect(run.warnings).toHaveLength(3);
     await run.login.callback(press(run, 'other-x', 'sk-other-0123456789').closed!);
-    expect(run.notices).toEqual(['Logged in successfully']);
-    expect(storedKeyOrigins('other-x')).toEqual(['https://other-x.example.test']);
+    expect(run.notices).toEqual([]);
+    expect(run.warnings).toHaveLength(4);
+    expect(storedKeyOrigins('other-x')).toEqual([]);
+  });
+
+  it.each([
+    ['fails', 'The key was not saved.'],
+    ['succeeds', LOGIN_TEXT.savedFor('Name of other-x', 'https://other-x.example.test')],
+  ])('a run that starts while the key is being saved does not hide the result: the save %s', async (outcome, sentence) => {
+    const real = configIndex.setApiKey;
+    const run = await openLogin();
+    vi.spyOn(configIndex, 'setApiKey').mockImplementation(async (key: string, id: string, origin: string | null) => {
+      run.running.on = true;
+      if (outcome === 'fails') throw new KeyNotStoredError('The key was not saved.');
+      await real(key, id, origin);
+    });
+    await run.login.callback(press(run, 'other-x', 'sk-other-0123456789').closed!);
+    expect(run.messages.map((m) => m.content)).toEqual([sentence]);
+    expect(run.notices).toEqual([]);
+    expect(storedKeyOrigins('other-x')).toEqual(outcome === 'fails' ? [] : ['https://other-x.example.test']);
   });
 
   it('L0: a run that starts while the key of the new origin is read stops the switch (the check after the read)', async () => {
@@ -471,7 +489,7 @@ describe('the /login callback (step 3.5c3b L3, L4, L0)', () => {
     expect(run.warnings).toEqual([{ message: RUN_GOING, role: 'warning' }]);
   });
 
-  it('L0: /provider and /login run one after the other in the same queue: /login waits for the change before it, then reads the address again', async () => {
+  it('L0: /provider and /login run one after the other in the same queue: /login waits for the change before it, then refuses the stale panel', async () => {
     const real = configIndex.loadApiKey;
     const loads: Array<{ id: string; release: () => void }> = [];
     vi.spyOn(configIndex, 'loadApiKey').mockImplementation(async (id: string, origin: string | null) => {
@@ -493,11 +511,11 @@ describe('the /login callback (step 3.5c3b L3, L4, L0)', () => {
     await first;
     await flush();
     expect([config.get('provider'), config.get('protocol')]).toEqual(['duo-x', 'anthropic']);
-    expect(loads.map((l) => l.id)).toEqual(['duo-x', 'keyed-x']);
-    loads[1].release();
     await second;
-    expect(choice()).toEqual(['keyed-x', 'openai', 'keyed-x-m']);
-    expect(storedKeyOrigins('keyed-x')).toEqual(['https://keyed-x.example.test']);
+    expect(loads.map((l) => l.id)).toEqual(['duo-x']);
+    expect(run.messages.map((m) => m.content)).toEqual([LOGIN_TEXT.selectionChanged]);
+    expect(choice()).toEqual(['duo-x', 'anthropic', 'duo-x-m']);
+    expect(storedKeyOrigins('keyed-x')).toEqual([]);
   });
 
   it('L5 (critic F6 b): after a key is stored, an approved variable that answers first is named; never its value; an unapproved one is not named', async () => {
@@ -612,7 +630,7 @@ describe('/logout (step 3.5c3b L5, L0)', () => {
     expect(run.notices).toEqual(['Logged out from Name of gw-x', 'Switched to Name of other-x']);
   });
 
-  it('L0: while a run is going the provider in use is not logged out (nothing deleted, the sentence whole); another provider\'s key may go', async () => {
+  it('while a run is going the provider in use is not logged out (the sentence whole); another provider\'s key also stays', async () => {
     await setApiKey('sk-other-0123456789', 'other-x', 'https://other-x.example.test');
     await setApiKey('sk-keyed-0123456789', 'keyed-x', 'https://keyed-x.example.test');
     const run = makeRun();
@@ -627,8 +645,33 @@ describe('/logout (step 3.5c3b L5, L0)', () => {
     expect(run.messages.map((m) => m.content)).toEqual([LOGOUT_TEXT.runGoing('Name of other-x'), LOGOUT_TEXT.runGoing('Name of other-x')]);
     expect(LOGOUT_TEXT.runGoing('Name of other-x')).toBe('Name of other-x is in use by the run that is going: try /logout again when it has finished.');
     await run.logout!.callback('keyed-x');
-    expect(storedKeyOrigins('keyed-x')).toEqual([]);
-    expect(run.notices).toEqual(['Logged out from Name of keyed-x']);
+    expect(storedKeyOrigins('keyed-x')).toEqual(['https://keyed-x.example.test']);
+    expect(run.warnings).toEqual([{ message: RUN_GOING, role: 'warning' }]);
+    expect(run.notices).toEqual([]);
+    expect(config.get('provider')).toBe('other-x');
+  });
+
+  it.each([
+    [false, 'Could not remove the stored key for Name of keyed-x'],
+    [true, 'Logged out from Name of keyed-x'],
+  ])('a run that starts while a key is being removed does not hide the result (removed: %s), and the rest of "all" stays', async (gone, start) => {
+    await setApiKey('sk-other-0123456789', 'other-x', 'https://other-x.example.test');
+    await setApiKey('sk-keyed-0123456789', 'keyed-x', 'https://keyed-x.example.test');
+    const real = configIndex.clearApiKey;
+    const run = makeRun();
+    await openLogout(run);
+    const clear = vi.spyOn(configIndex, 'clearApiKey').mockImplementation(async (id: string) => {
+      run.running.on = true;
+      return gone ? real(id) : false;
+    });
+    await run.logout!.callback('all');
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(clear).toHaveBeenCalledWith('keyed-x');
+    expect(run.messages).toHaveLength(1);
+    expect(run.messages[0].content.startsWith(start), run.messages[0].content).toBe(true);
+    expect(run.notices).toEqual([]);
+    expect(run.warnings).toEqual([{ message: RUN_GOING, role: 'warning' }]);
+    expect(storedKeyOrigins('other-x')).toEqual(['https://other-x.example.test']);
     expect(config.get('provider')).toBe('other-x');
   });
 
@@ -681,7 +724,7 @@ describe('/logout (step 3.5c3b L5, L0)', () => {
     });
     await run.logout.callback('other-x');
     expect(run.notices).toEqual(['Logged out from Name of other-x']);
-    expect(run.messages.map((m) => m.content)).toEqual([LOGOUT_TEXT.stays('Name of other-x')]);
+    expect(run.messages.map((m) => m.content)).toEqual([LOGOUT_TEXT.changed]);
     expect(config.get('provider')).toBe('other-x');
   });
 
@@ -751,7 +794,7 @@ describe('/logout (step 3.5c3b L5, L0)', () => {
     expect(run.messages.map((m) => m.content)).toEqual(['Nothing is stored for Name of gw-x; GW_TOKEN gives it its key.']);
   });
 
-  it('L0: the switch of /logout waits in the queue of /provider: a /provider change that is still loading its key goes first, then /logout reads the provider in use', async () => {
+  it('L0: the switch of /logout waits in the queue of /provider: a /provider change that is still loading its key goes first, then /logout refuses the stale picker', async () => {
     await setApiKey('sk-other-0123456789', 'other-x', 'https://other-x.example.test');
     await setApiKey('sk-keyed-0123456789', 'keyed-x', 'https://keyed-x.example.test');
     const real = configIndex.loadApiKey;
@@ -775,10 +818,10 @@ describe('/logout (step 3.5c3b L5, L0)', () => {
     loads[0].release();
     await first;
     await second;
-    expect(storedKeyOrigins('other-x')).toEqual([]);
-    // the provider in use when /logout ran was keyed-x (the change before it): nothing to switch away from
+    expect(storedKeyOrigins('other-x')).toEqual(['https://other-x.example.test']);
     expect(config.get('provider')).toBe('keyed-x');
-    expect(run.notices).toEqual(['Logged out from Name of other-x']);
+    expect(run.notices).toEqual([]);
+    expect(run.messages.map((m) => m.content)).toEqual([LOGOUT_TEXT.changed]);
   });
 });
 
@@ -800,7 +843,7 @@ describe('the notify calls of /login and /logout that B1 names go through say():
       writeFileSync(file, JSON.stringify({ schemaVersion: 1, providers: [] }));
       resetProviderSource();
       expect((await reloadProviders(file, { reconcile: false })).status).toBe('applied');
-      const sentence = `${file} lists no provider that Codeep can use. Add one to the file and start Codeep again.`;
+      const sentence = `${file} lists no provider that Codeep can use. Add one to the file, then reopen /provider in the TUI when no run is active, or restart Codeep.`;
       expect(emptyRegistrySentence()).toBe(sentence);
       for (const command of ['login', 'logout']) {
         const run = makeRun();

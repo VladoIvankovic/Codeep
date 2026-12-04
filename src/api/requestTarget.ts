@@ -66,9 +66,8 @@
  * (config/selection.ts); a provider that has ONLY a Responses entry is `ProviderInfo.unusable`. The file is an untrusted source: nothing that decides what a key may be sent to
  * reads it (config/adoptionOrigin.ts, config/keyApproval.ts).
  *
- * DONE SINCE: `codeep provider list|show|add|import|remove|set-url` (3.5b2), the migration that writes the file (3.6a), `/provider` with `use <id> [protocol]` and `/model` from
- * `models.endpoint` (3.5c1). STILL TO COME: a running TUI that reads the file again (3.5c2); the wizard and the question "use the key of <other origin>?" / "move the key to the
- * new address?" (SCHEMA 16.1, step 3.5d): until then a key does not move.
+ * The TUI checks the file before a tracked run starts from idle. Rereading never moves a stored key: changing an address in the wizard requires separate consent to move the key.
+ * The request always asks for the slot of its own target origin.
  */
 
 import { getApiKey, isEnvReadable, keyMissingMessage, withheldEnvReason } from '../config/index';

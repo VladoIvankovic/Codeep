@@ -11,7 +11,7 @@
  *      (id, origin, variable) (config/keyApproval.ts, SCHEMA 16.3);
  *   2. the key stored for the slot.
  * The environment is read when the key is asked for (it is the process's own, and a variable the shell sets later is the shell's business),
- * the stored keys are loaded into a cache by `load`/`loadAll`. The 3.x pair of loaders (one ranked ZHIPUAI_API_KEY above the keychain, the other
+ * the stored keys are loaded into a cache by `load`/`loadAll` and refreshed after a provider swap by `readSlot`. The 3.x pair of loaders (one ranked ZHIPUAI_API_KEY above the keychain, the other
  * below it; one read the environment of every provider, the other of one) is gone: a key is asked for through `get` and nothing else.
  *
  * STORAGE (SCHEMA 16.2; decision L6): the secure storage (keychain, else the plaintext map `apiKeys` of the configuration) is addressed by
@@ -148,7 +148,7 @@ export interface KeyStore {
   loadAll(): Promise<void>;
   /** Store a key for the slot (cache first, then the secure storage, then the index). Throws `KeyNotStoredError` when the key is empty, there is no slot, or the key cannot be kept. */
   set(key: string, providerId: string, origin: string | null): Promise<void>;
-  /** Remove every slot of the provider (any origin) and its old records, and the old plaintext fields; true once nothing is left. */
+  /** Remove the provider's discoverable slots and old records. False for a partial or unverifiable removal. A later set supersedes clear for its slot. */
   clear(providerId: string): Promise<boolean>;
   /** The provider ids that have a key stored (a bound slot, or still only an old index entry), in index order. */
   configuredIds(): string[];
@@ -210,11 +210,19 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
   //     the read rule (per slot and per id). set and clear wait for an adopt of the same id that is in its write phase, never for one still on its 3.x read (owner's Q6),
   //     and adopt never waits for set or clear (no cycle).
   // In-process only (re-critic 2 N8): a write of another process between the start and the end of a read still leaves the older value until the next read.
-  // Outside the rule, named: sweepBoundPlaintext (loadAll only, before the TUI starts) writes the values it took at its start.
+  // The plaintext sweep skips snapshots invalidated before dispatch; a sweep already writing participates in slot reconciliation.
   const gens = new Map<string, number>();
   const slotWrites = new Map<string, number>();
   const epochs = new Map<string, number>();
   const idWriters = new Map<string, number>();
+  // Keep request order separate from completion order. Retain these only until this id is idle:
+  // a clear can discover a slot after a later set of it has already returned.
+  type Intent = { order: number; key: string | null; pending: boolean; sweep?: true };
+  type SlotMutations = { latest: Intent; applied?: Intent; running: number; raced: boolean; sawKeychain?: boolean };
+  // SmartStorage can switch to plaintext mid-write and thereafter cannot see the native item.
+  // A map-only retry in this session cannot verify that item either. Retain names, never keys.
+  const uncheckedNative = new Set<string>();
+  const mutations = new Map<string, Map<string, SlotMutations>>();
   /** The ids whose adopt() passed its check and is writing (from the check until the adoption resolves). */
   const writePhase = new Set<string>();
   /** Step 3.5c4c0 G2: the slots the cache reflects (a read that wrote the cache, set, adopt's bind, moveSlot's target, readSlot with `mark`). */
@@ -243,7 +251,8 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
   function endIdWrite(id: string): void {
     epochs.set(id, epochOf(id) + 1);
     const left = writersOf(id) - 1;
-    if (left > 0) idWriters.set(id, left); else idWriters.delete(id);
+    if (left > 0) idWriters.set(id, left);
+    else { idWriters.delete(id); mutations.delete(id); }
   }
   /** The read rule: the slot's generation is the one the read started with, and no write of the slot is in flight. */
   const readMayLand = (slot: string, gen: number): boolean => genOf(slot) === gen && !writingSlot(slot);
@@ -352,8 +361,7 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
    * which can be deleted, restored from a backup, or replaced by pointing CODEEP_CONFIG_DIR at an empty folder. The 3.x record is kept until 4.1 and the keychain is
    * global, so without a second memory a lost index would adopt the same old key AGAIN at whatever address is current: the copy to a second origin that P2 forbids.
    * So the adoption leaves `<id>@adopted` = the slot it bound to, in the SECURE storage next to the key itself (not a secret: the name of a slot). `<id>@adopted` is
-   * not a slot (`adopted` is no origin: `parseSlot` says null), so nothing else reads it as one. It is read only when an old record is found, so a provider that
-   * never had one costs no extra read.
+   * not a slot (`adopted` is no origin: `parseSlot` says null). Logout also reads it: after index loss it can be the only name for the bound key.
    */
   const markerOf = (id: string): string => `${id}@adopted`;
   async function adoptedSlot(backend: KeyBackend, id: string): Promise<string | null> {
@@ -476,9 +484,20 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
     const backend = deps.secure();
     const bound = Object.entries(oldMap()).filter(([name, key]) => (parseSlot(name) !== null || NON_PROVIDER_CREDENTIALS.includes(name)) && nonEmpty(key));
     if (bound.length === 0) return;
+    const started = new Map(bound.map(([name]) => [name, genOf(name)]));
     if (!backend.isKeychainAvailable || !(await backend.isKeychainAvailable())) return;
     for (const [name, key] of bound) {
-      try { await backend.setApiKey(name, key as string); } catch { /* the entry stays where it is */ }
+      const slot = parseSlot(name);
+      if (!slot) {
+        try { await backend.setApiKey(name, key as string); } catch { /* non-provider credential stays where it is */ }
+        continue;
+      }
+      if (writePhase.has(slot.id) || !readMayLand(name, started.get(name)!) || oldMap()[name] !== key) continue;
+      const order = beginIdWrite(slot.id);
+      beginSlotWrite(name);
+      try {
+        await mutateSlot(backend, slot.id, name, { order, key: key as string, pending: true, sweep: true });
+      } finally { endSlotWrite(name); endIdWrite(slot.id); }
     }
   }
 
@@ -540,7 +559,7 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
     return stored;
   }
 
-  // Step 3.5c4c0 G3: no production caller until step 3.5c4c1 (its narrower follow-up, K6), BY DESIGN: it is proven here so that c1 only calls it.
+  // A provider reload reads the bound slot directly: unlike load(), it is not an adoption point.
   async function readSlot(id: string, origin: string | null, options: { mark: boolean }): Promise<boolean> {
     const slot = slotOf(id, origin);
     if (slot === null) return false;
@@ -553,6 +572,116 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
   }
 
   // ---------------------------------------------------------------- writing
+
+  const holds = (backend: KeyBackend, name: string): Promise<boolean> =>
+    backend.hasApiKeyStrict ? backend.hasApiKeyStrict(name) : backend.hasApiKey(name);
+
+  async function deleteAndCheck(backend: KeyBackend, name: string): Promise<boolean> {
+    try { await backend.deleteApiKey(name); } catch { /* absence, not the delete acknowledgement, decides */ }
+    return !(await holds(backend, name)); // a failed probe is NOT absence
+  }
+
+  async function requireNative(backend: KeyBackend, slot: string): Promise<void> {
+    if (!backend.isKeychainAvailable || !(await backend.isKeychainAvailable().catch(() => false))) {
+      uncheckedNative.add(slot);
+      addSlot(slot); // a later session with a working keychain must still know where to retry
+      throw new KeyNotStoredError('The stored key could not be verified. Retry with the system keychain available.');
+    }
+    uncheckedNative.delete(slot);
+  }
+
+  // Writes must reach the backend independently (including two writes of the same slot). When
+  // they overlap, the last one out verifies the highest-order successful intent, not necessarily
+  // its own. This also covers a backend that lands a write before acknowledging it. Another
+  // arrival during verification/repair sets `raced` again; nobody waits for another writer.
+  async function reconcile(backend: KeyBackend, slot: string, state: SlotMutations): Promise<void> {
+    const winner = state.applied;
+    if (!winner) return;
+
+    if (winner.key === null) {
+      if (await holds(backend, slot)) {
+        if (winner !== state.applied) return;
+        if (!(await deleteAndCheck(backend, slot)) && !state.raced) throw new KeyNotStoredError('A newer logout could not remove the stored key. Retry logout.');
+      }
+      if (winner === state.applied) removeSlot(slot);
+    } else {
+      if (await backend.getApiKey(slot) !== winner.key) {
+        if (winner !== state.applied) return;
+        await backend.setApiKey(slot, winner.key);
+        if (await backend.getApiKey(slot) !== winner.key && !state.raced) {
+          throw new KeyNotStoredError('The newer stored key could not be verified. Retry login.');
+        }
+      }
+      if (winner === state.applied) addSlot(slot);
+    }
+  }
+
+  async function finishSlot(backend: KeyBackend, slot: string, state: SlotMutations): Promise<void> {
+    let failure: { error: unknown } | undefined;
+    try {
+      while (state.running === 1 && state.raced) {
+        state.raced = false;
+        try { await reconcile(backend, slot, state); }
+        catch (error) {
+          // A failed repair must leave even a late, swept key discoverable for retry.
+          addSlot(slot);
+          failure = { error };
+        }
+        // Repair the accessible store, but don't take a plaintext-only readback for proof
+        // about a keychain that stopped answering (possibly during the repair itself).
+        if (state.sawKeychain) {
+          try { await requireNative(backend, slot); } catch (error) { failure = { error }; }
+        }
+      }
+      if (failure) throw failure.error;
+    } finally { state.running--; } // no await between the loop's exit and releasing this writer
+  }
+
+  async function mutateSlot(backend: KeyBackend, id: string, slot: string, intent: Intent): Promise<void> {
+    let slots = mutations.get(id);
+    if (!slots) mutations.set(id, slots = new Map());
+    let state = slots.get(slot);
+    if (!state) slots.set(slot, state = { latest: intent, running: 0, raced: false });
+    if (state.applied && state.applied.order > intent.order) return; // discovered after a newer write landed
+    if (state.latest.order <= intent.order) state.latest = intent;
+    if (++state.running > 1) state.raced = true;
+    try {
+      if (backend.isKeychainAvailable && await backend.isKeychainAvailable()) state.sawKeychain = true;
+
+      if (intent.key !== null) {
+        if (intent.sweep) {
+          try { await backend.setApiKey(slot, intent.key); } catch { /* opportunistic; the original entry stays */ }
+          return; // never bind, index or cache just because a plaintext entry was swept
+        }
+        await backend.setApiKey(slot, intent.key);
+        addSlot(slot); // keep even a late write discoverable if its compensating delete fails
+        if (uncheckedNative.has(slot)) await requireNative(backend, slot);
+      } else {
+        let gone = await deleteAndCheck(backend, slot);
+        // A concurrent write can land between deletion and verification. A newer successful set
+        // owns the slot now; an older write must still be removed. Never retry a stuck delete in a loop.
+        const superseded = () => state.applied !== undefined && state.applied.order > intent.order;
+        if (!gone && state.raced && !superseded()) gone = await deleteAndCheck(backend, slot);
+        if (!gone && !superseded()) throw new KeyNotStoredError('The stored key could not be removed. Retry logout.');
+        if (uncheckedNative.has(slot)) await requireNative(backend, slot);
+        if (gone) {
+          if (!superseded()) removeSlot(slot);
+          if (state.latest === intent || state.latest.pending) { cache.delete(slot); readSet.delete(slot); }
+        }
+      }
+
+      if (!state.applied || state.applied.order < intent.order) state.applied = intent;
+    } finally {
+      intent.pending = false;
+      if (!intent.sweep && intent.key !== null && state.latest === intent) {
+        // Also after a failed set: the session keeps the requested key. An earlier clear may
+        // have removed both the optimistic cache entry and its mark while this write was held.
+        cache.set(slot, intent.key);
+        readSet.add(slot);
+      }
+      await finishSlot(backend, slot, state);
+    }
+  }
 
   async function set(key: string, id: string, origin: string | null): Promise<void> {
     if (key === '') throw new KeyNotStoredError(EMPTY_KEY_SENTENCE);
@@ -567,14 +696,10 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
     try {
       const phase = writePhaseOf(id);
       if (phase) await phase;
-      await deps.secure().setApiKey(slot, key);
-      addSlot(slot);
+      await mutateSlot(deps.secure(), id, slot, { order: mine, key, pending: true });
       // No plaintext key was written to the old fields, so the store is "secured".
       config.set('keysSecured', true);
     } finally {
-      // G1 (re-critic 2 N2): the cache says this key again only when no other set/clear of the id started since this one did, also after a failed backend write (the
-      // cache is never "restored": the session keeps the key, keyStore.test.ts). A set that ends after a later clear does not bring the logged-out key back.
-      if (epochOf(id) === mine) cache.set(slot, key);
       endSlotWrite(slot);
       endIdWrite(id);
     }
@@ -589,42 +714,49 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
       if (today !== null) slots.add(today);
       // and every slot this process has a key cached for, whatever the index says: a logout must not leave a key in memory or in a store it loaded from
       for (const slot of cache.keys()) if (parseSlot(slot)?.id === id) slots.add(slot);
+      for (const slot of mutations.get(id)?.keys() ?? []) slots.add(slot);
       return slots;
     };
-    // G1: the start bumps (the epoch, and the slots it can see now), then the wait for an adoption of the id in its write phase, THEN the slot set (the slot that adoption
-    // just bound is in it). The set is not widened beyond today's four sources (the lost-index orphan is named, step 3.5d).
+    // Fence the known slots immediately, then include any slot a writing adoption just bound.
     const touched = new Set<string>();
     const touch = (slots: Iterable<string>): void => {
       for (const slot of slots) if (!touched.has(slot)) { touched.add(slot); beginSlotWrite(slot); }
     };
-    beginIdWrite(id);
+    const order = beginIdWrite(id);
     try {
-      let slots = slotSet();
-      touch(slots);
+      touch(slotSet());
       const phase = writePhaseOf(id);
       if (phase) {
         await phase;
-        slots = slotSet();
-        touch(slots);
+        touch(slotSet());
       }
-      // the old records go too, or the adoption of the next start would bring a logged-out key back
-      const names = [...slots, id];
-      for (const name of names) {
-        try { await backend.deleteApiKey(name); } catch { /* verified below */ }
+      const marker = markerOf(id);
+      let allGone = true;
+      try {
+        // The backend cannot enumerate accounts. Follow only a canonical slot of THIS id,
+        // never an opaque name supplied by a damaged marker. Keep an unreadable marker for retry.
+        if (!backend.hasApiKeyStrict || await backend.hasApiKeyStrict(marker)) {
+          const value = await backend.getApiKey(marker);
+          if (nonEmpty(value) && parseSlot(value)?.id === id) touch([value]);
+          else if (!value && backend.hasApiKeyStrict) allGone = false;
+        }
+      } catch { allGone = false; }
+      for (const slot of touched) {
+        try { await mutateSlot(backend, id, slot, { order, key: null, pending: true }); }
+        catch { allGone = false; }
       }
+      // The old records go too, or the adoption of the next start would bring a logged-out key back.
+      try {
+        if (await deleteAndCheck(backend, id)) removeOldIndexId(id);
+        else allGone = false;
+      } catch { allGone = false; }
       config.set('providerApiKeys', legacyArray().filter((e) => !(e && e.providerId === id)));
       if (id === 'z.ai' && legacySingle()) config.set('apiKey', '');
-      let allGone = true;
-      for (const name of names) {
-        if (await backend.hasApiKey(name)) { allGone = false; continue; }
-        if (name === id) removeOldIndexId(id);
-        else { cache.delete(name); readSet.delete(name); removeSlot(name); }
-      }
+
       // The marker of the adoption goes LAST and only when the old record is gone too: a record that refuses to die, with its marker deleted, would be adopted again by the next
       // start (a logged-out key brought back); with the marker kept, that start finds the provider adopted, binds nothing and the key stays logged out.
       if (allGone) {
-        try { await backend.deleteApiKey(markerOf(id)); } catch { /* verified below */ }
-        if (await backend.hasApiKey(markerOf(id))) allGone = false;
+        try { allGone = await deleteAndCheck(backend, marker); } catch { allGone = false; }
       }
       return allGone;
     } finally {

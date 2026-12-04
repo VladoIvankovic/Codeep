@@ -99,9 +99,17 @@ export function whenSettled(): Promise<void> {
   return settling ?? Promise.resolve();
 }
 
+// Only the interactive host installs this. It starts its read/swap synchronously
+// while idle. Concurrent callers share its outcome; nested turns keep the same registry.
+let preflight: (() => Promise<void>) | null = null;
+let starting: Promise<void> | null = null;
+export function setRunPreflight(check: (() => Promise<void>) | null): void { preflight = check; }
+
 function release(): void {
   active--;
-  if (active === 0 && deferred !== null) {
+  if (active !== 0) return;
+  starting = null;
+  if (deferred !== null) {
     const change = deferred;
     deferred = null;
     try { applyNow(change); } catch { /* a swap that throws is dropped */ }
@@ -113,8 +121,12 @@ function release(): void {
  * It waits for the follow-up work of the last swap first (the key cache), counted as part of the run, so that no swap can slip in between.
  */
 export async function trackRun<T>(fn: () => Promise<T> | T): Promise<T> {
+  // A synchronous admission refusal must not increment the count: an already queued provider change owns the idle slot.
+  // Keep even a rejected promise until the last waiter releases, so a late caller cannot slip past its failure.
+  if (active === 0 && preflight) starting = preflight();
   active++;
   try {
+    if (starting !== null) await starting;
     if (settling !== null) await settling;
     return await fn();
   } finally {
@@ -124,6 +136,8 @@ export async function trackRun<T>(fn: () => Promise<T> | T): Promise<T> {
 
 /** For tests: forget the count, the deferred change and the pending work. Not for production code. */
 export function resetRunTracker(): void {
+  preflight = null;
+  starting = null;
   active = 0;
   deferred = null;
   settling = null;

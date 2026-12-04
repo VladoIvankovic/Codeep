@@ -1,6 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { describe, it, expect, vi } from 'vitest';
+import { currentProviderSource, setProviderSource } from '../config/providerRegistry';
+import { VERSION } from '../version';
 import { buildCatalogue } from './catalogueExport';
-import { PROVIDERS } from '../config/providers';
 
 // `npm run export:catalogue` writes this object to codeep.dev's
 // src/data/catalogue.json. The site's reader types `pricing` as
@@ -13,10 +15,24 @@ describe('buildCatalogue', () => {
     return found!;
   };
 
-  it('counts what PROVIDERS offers', () => {
-    expect(catalogue.providerCount).toBe(Object.keys(PROVIDERS).length);
-    expect(catalogue.modelCount).toBe(Object.values(PROVIDERS).reduce((n, p) => n + p.models.length, 0));
-    expect(catalogue.generatedBy).toMatch(/^codeep@\d+\.\d+\.\d+/);
+  it('preserves the published catalogue, including provider and model order, through the V4 migration', () => {
+    // Captured from the 3.x exporter. Only the release stamp changes independently of the catalogue.
+    const baseline = JSON.parse(readFileSync(new URL('./__fixtures__/catalogue-pre-v4.json', import.meta.url), 'utf8'));
+    expect(JSON.parse(JSON.stringify(catalogue))).toStrictEqual({ ...baseline, generatedBy: `codeep@${VERSION}` });
+  });
+
+  it('never reads or replaces a user-installed source while building the public catalogue', () => {
+    const previous = currentProviderSource();
+    const user = { ids: vi.fn(() => ['private-provider']), get: vi.fn(() => null) };
+    setProviderSource(user);
+    try {
+      expect(buildCatalogue()).toStrictEqual(catalogue);
+      expect(user.ids).not.toHaveBeenCalled();
+      expect(user.get).not.toHaveBeenCalled();
+      expect(currentProviderSource()).toBe(user);
+    } finally {
+      setProviderSource(previous);
+    }
   });
 
   it('carries the long-prompt tier of Claude Haiku 5.5, beside the base rates', () => {

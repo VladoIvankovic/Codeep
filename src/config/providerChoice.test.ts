@@ -153,7 +153,7 @@ describe('E-2: the request says what is wrong with providers.json', () => {
     expect(viaChat.status).toBe(400);
     expect(viaChat.message).toMatch(/^Provider mine is disabled in .*providers\.json: .*openai-chatt/);
     expect(viaChat.message).toContain(file);
-    expect(viaChat.message).toContain('Fix the file and start Codeep again.');
+    expect(viaChat.message).toContain('Fix the file, then reopen /provider in the TUI when no run is active, or restart Codeep.');
     const viaAgent = await messageOf(() => resolveAgentRequestTarget());
     expect(viaAgent).toEqual(viaChat);
     expect(keyMissingMessage('mine', null)).toBe(viaChat.message);
@@ -166,7 +166,7 @@ describe('E-2: the request says what is wrong with providers.json', () => {
     noFetch();
     const result = await messageOf(() => chat('hi'));
     expect(result.status).toBe(400);
-    expect(result.message).toMatch(/^Codeep could not read .*providers\.json: .*No providers were loaded, so there is no provider to send this to\. Fix the file and start Codeep again\.$/);
+    expect(result.message).toMatch(/^Codeep could not read .*providers\.json: .*No providers were loaded, so there is no provider to send this to\. Fix the file, then reopen \/provider in the TUI when no run is active, or restart Codeep\.$/);
     expect(choice()).toBe(KEPT);
   });
 
@@ -177,7 +177,7 @@ describe('E-2: the request says what is wrong with providers.json', () => {
     noFetch();
     const said = await messageOf(() => chat('hi'));
     expect(said.status).toBe(400);
-    expect(said.message).toBe(`${file} lists no provider that Codeep can use. Add one to the file and start Codeep again.`);
+    expect(said.message).toBe(`${file} lists no provider that Codeep can use. Add one to the file, then reopen /provider in the TUI when no run is active, or restart Codeep.`);
     expect(choice()).toBe(KEPT);
   });
 
@@ -188,7 +188,7 @@ describe('E-2: the request says what is wrong with providers.json', () => {
     noFetch();
     const said = await messageOf(() => chat('hi'));
     expect(said.status).toBe(400);
-    expect(said.message).toBe(`Provider mine is not in ${file}. Choose one that is with /login, or add it to the file and start Codeep again.`);
+    expect(said.message).toBe(`Provider mine is not in ${file}. Choose a listed provider with /login. To use this one, add it to the file, then reopen /provider in the TUI when no run is active, or restart Codeep.`);
   });
 
   it('the id, the path and the loader reason go through safeText: nothing from the file reaches the sentence raw', async () => {

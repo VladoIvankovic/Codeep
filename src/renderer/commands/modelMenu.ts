@@ -13,8 +13,9 @@
  * `/model pull|browse|rm|remove|delete` start the `ollama` program on this machine: only for a provider of `kind: ollama`, at the native root of the SAME entry the
  * model list uses, and with OLLAMA_HOST set to that address, so the program talks to the daemon that was checked (3.5a E-2).
  */
+import { execFile } from 'child_process';
 import { config } from '../../config/index';
-import { EMPTY_LIST_REASON } from '../../config/modelList';
+import { EMPTY_LIST_REASON, modelListGeneration } from '../../config/modelList';
 import type { CleanedList } from '../../config/modelList';
 import { isLocalOllamaAddress } from '../../config/ollamaAddress';
 import { emptyRegistrySentence, unavailableProviderSentence } from '../../config/providerFile';
@@ -23,7 +24,10 @@ import type { ProviderInfo } from '../../config/providerRegistry';
 import { entryFor } from '../../config/providerRequest';
 import { ollamaNativeRoot, safeText } from '../../providers/index';
 import type { ProviderConfig } from '../../providers/index';
+import { OLLAMA_CODING_MODELS, catalogAgentHint } from '../../utils/ollamaCatalog';
 import { ollamaModelHint } from '../ollamaHint';
+import { providerSelection, queueProviderChange, refreshForChange, stillSelected } from './providerCommandState';
+import type { ProviderSelection } from './providerCommandState';
 import { requestModelList } from './modelListRequest';
 import type { AppCommandContext } from '../commands';
 
@@ -78,9 +82,21 @@ function ollamaClause(provider: ProviderConfig, baseUrl: string): string {
   return ` Is Ollama running at ${safeText(baseUrl, 300)}? Codeep asks the provider's address (codeep provider set-url changes it), not OLLAMA_HOST.`;
 }
 
+const CHANGED = 'The providers or selection changed. Run /model again.';
+
+function modelSelectionMatches(ctx: AppCommandContext, opened: ProviderSelection, generation?: number): boolean {
+  if (stillSelected(opened) && (generation === undefined || generation === modelListGeneration())) return true;
+  ctx.app.notify(CHANGED);
+  return false;
+}
+
 /** `/model` with no sub-command and no profile: the picker of the active provider's models. */
 export async function showModelMenu(ctx: AppCommandContext): Promise<void> {
-  const providerId = config.get('provider');
+  const opened = await queueProviderChange(async () => await refreshForChange(ctx) ? providerSelection() : null);
+  if (!opened || !modelSelectionMatches(ctx, opened)) return;
+  const generation = modelListGeneration();
+  const matches = () => modelSelectionMatches(ctx, opened, generation);
+  const providerId = opened.provider;
   const provider = providerFor(providerId);
   const info = providerInfo(providerId);
   if (provider === null || info === null) {
@@ -88,17 +104,22 @@ export async function showModelMenu(ctx: AppCommandContext): Promise<void> {
     return;
   }
   const name = info.name;
-  const current = config.get('model');
-  const pick = (item: { key: string }): void => {
+  const pick = (item: { key: string }): Promise<void> => queueProviderChange(async () => {
+    if (!await refreshForChange(ctx) || !matches()) return;
     config.set('model', item.key);
     ctx.app.notify(`Model: ${item.key}`);
-  };
-  const show = (items: MenuItem[]): void => ctx.app.showSelect(`Select ${name} model (${items.length})`, items, current, pick);
+  });
+  const show = (items: MenuItem[]): void => ctx.app.showSelect(`Select ${name} model (${items.length})`, items, opened.model, pick);
   const listed = listedItems(info);
   // The request is the one the Ollama health check makes too (./modelListRequest.ts, step 3.5c2 O6): the selected entry, models.endpoint, the key loaded and
   // awaited first (O5), the recipe of SCHEMA 16.3, fetchModelList.
-  const asked = await requestModelList(providerId, { onAsk: () => ctx.app.notify(`Fetching models from ${name}…`) });
+  const asked = await requestModelList(providerId, {
+    onAsk: () => ctx.app.notify(`Fetching models from ${name}…`),
+    beforeSend: () => queueProviderChange(() => refreshForChange(ctx)),
+  });
+  if (!await queueProviderChange(() => refreshForChange(ctx)) || !matches()) return;
   if (!asked.asked) {
+    if (asked.why === 'changed') return;
     // no endpoint: the visible entries; a stored protocol the provider does not offer: a sentence too (there is no entry to send the request over)
     if (asked.why === 'no-entry') ctx.app.notify(unofferedProtocolSentence(providerId, name));
     show(listed);
@@ -184,69 +205,50 @@ const pathRefusal = (sub: string, daemon: { readonly providerId: string; readonl
 export async function ollamaSubcommand(args: string[], ctx: AppCommandContext): Promise<boolean> {
   const sub = args[0];
   if (sub === undefined || !OLLAMA_SUBCOMMANDS.includes(sub)) return false;
+  await queueProviderChange(async () => {
+    if (await refreshForChange(ctx)) runOllamaSubcommand(sub, args[1], ctx);
+  });
+  return true;
+}
+
+function runOllamaSubcommand(sub: string, modelName: string | undefined, ctx: AppCommandContext): void {
+  const opened = providerSelection();
   const daemon = ollamaDaemon(sub === 'remove' || sub === 'delete' ? 'rm' : sub);
   if ('refusal' in daemon) {
     ctx.app.notify(daemon.refusal);
-    return true;
+    return;
   }
   const root = safeText(daemon.root, 300);
-
-  if (sub === 'pull') {
-    const modelName = args[1];
-    if (!modelName) { ctx.app.notify('Usage: /model pull <model-name>'); return true; }
+  const execute = (verb: 'pull' | 'rm', model: string): void => {
     if (!daemon.local) {
-      ctx.app.notify(`Ollama is on a remote server (${root}).\nSSH into that machine and run: ollama pull ${modelName}`);
-      return true;
+      const instruction = sub === 'pull' ? '\nSSH into that machine and run:' : ' SSH in and run:';
+      ctx.app.notify(`Ollama is on a remote server (${root}).${instruction} ollama ${verb} ${model}`);
+      return;
     }
-    if (daemon.ollamaHost === null) { ctx.app.notify(pathRefusal('pull', daemon)); return true; }
-    const host = daemon.ollamaHost;
-    ctx.app.notify(`Pulling ${modelName}... (this may take a while)`);
-    const { execFile } = await import('child_process');
-    execFile('ollama', ['pull', modelName], { timeout: 600_000, env: ollamaEnv(host) }, (err) => {
-      if (err) ctx.app.notify(`Pull failed: ${err.message}`);
-      else ctx.app.notify(`✓ ${modelName} ready — use /model to select it`);
+    if (daemon.ollamaHost === null) { ctx.app.notify(pathRefusal(sub === 'browse' ? sub : verb, daemon)); return; }
+    const pull = verb === 'pull';
+    ctx.app.notify(pull ? `Pulling ${model}... (this may take a while)` : `Removing ${model}…`);
+    const timeout = pull ? (sub === 'browse' ? 1_200_000 : 600_000) : 60_000;
+    execFile('ollama', [verb, model], { timeout, env: ollamaEnv(daemon.ollamaHost) }, (err) => {
+      // A pull takes minutes: its result is said whatever runs or is selected by then. Only the hint to select the model needs the same provider.
+      if (err) ctx.app.notify(`${pull ? 'Pull' : 'Remove'} of ${model} failed: ${err.message}`);
+      else if (!pull) ctx.app.notify(`✓ Removed ${model}`);
+      else ctx.app.notify(`✓ ${model} ready${config.get('provider') === opened.provider ? ' — use /model to select it' : ''}`);
     });
-    return true;
-  }
+  };
 
   if (sub === 'browse') {
-    const { OLLAMA_CODING_MODELS, catalogAgentHint } = await import('../../utils/ollamaCatalog');
     const items = OLLAMA_CODING_MODELS.map(m => ({
       key: m.pull,
       label: m.name,
       description: `${m.pull} · ${m.vram} · ${catalogAgentHint(m.params)} — ${m.description}`,
     }));
-    ctx.app.showSelect('Recommended coding models (pull)', items, '', (item) => {
-      if (!daemon.local) {
-        ctx.app.notify(`Ollama is on a remote server (${root}). SSH in and run: ollama pull ${item.key}`);
-        return;
-      }
-      if (daemon.ollamaHost === null) { ctx.app.notify(pathRefusal('browse', daemon)); return; }
-      const host = daemon.ollamaHost;
-      ctx.app.notify(`Pulling ${item.key}... (this may take a while)`);
-      import('child_process').then(({ execFile }) => {
-        execFile('ollama', ['pull', item.key], { timeout: 1_200_000, env: ollamaEnv(host) }, (err) => {
-          if (err) ctx.app.notify(`Pull failed: ${err.message}`);
-          else ctx.app.notify(`✓ ${item.key} ready — use /model to select it`);
-        });
-      });
-    });
-    return true;
+    ctx.app.showSelect('Recommended coding models (pull)', items, '', (item) => queueProviderChange(async () => {
+      if (await refreshForChange(ctx) && modelSelectionMatches(ctx, opened)) execute('pull', item.key);
+    }));
+    return;
   }
-
-  // rm | remove | delete: no confirmation, as in 3.14.0
-  const modelName = args[1];
-  if (!modelName) { ctx.app.notify('Usage: /model rm <model-name>'); return true; }
-  if (!daemon.local) {
-    ctx.app.notify(`Ollama is on a remote server (${root}). SSH in and run: ollama rm ${modelName}`);
-    return true;
-  }
-  if (daemon.ollamaHost === null) { ctx.app.notify(pathRefusal('rm', daemon)); return true; }
-  ctx.app.notify(`Removing ${modelName}…`);
-  const { execFile } = await import('child_process');
-  execFile('ollama', ['rm', modelName], { timeout: 60_000, env: ollamaEnv(daemon.ollamaHost) }, (err) => {
-    if (err) ctx.app.notify(`Remove failed: ${err.message}`);
-    else ctx.app.notify(`✓ Removed ${modelName}`);
-  });
-  return true;
+  const verb = sub === 'pull' ? 'pull' : 'rm';
+  if (!modelName) { ctx.app.notify(`Usage: /model ${verb} <model-name>`); return; }
+  execute(verb, modelName);
 }

@@ -24,7 +24,7 @@ import { safeText } from '../providers/index';
 import { configStoreKind } from './configStore';
 import { REJECTED, runProviderMigration } from './providerMigration';
 import type { MigrationDeps, MigrationOutcome } from './providerMigration';
-import { applyProviderSourceWhenIdle, defaultProvidersPath, providerFileNotice, providerFileState, recordProviderFileState, registryIsOurs, selectProviderSource, selectionSwitchNotice } from './providerFile';
+import { applyProviderSourceWhenIdle, defaultProvidersPath, providerFileNotice, providerFileState, recordProviderFileState, registryIsOurs, selectChangedProviderSource, selectProviderSource, selectionSwitchNotice } from './providerFile';
 import type { ProviderFileState, SelectionSwitch } from './providerFile';
 import { currentProviderSource } from './providerRegistry';
 import { cancelDeferredChange, whenSettled } from './runTracker';
@@ -32,6 +32,8 @@ import { cancelDeferredChange, whenSettled } from './runTracker';
 export type ReloadStatus = 'applied' | 'deferred' | 'unchanged' | 'foreign-source';
 
 export interface ReloadOptions {
+  /** Live TUI check: skip unchanged bytes and never treat a missing installed file as a new installation. */
+  readonly onlyIfChanged?: boolean;
   /**
    * Whether the saved (provider, model, protocol) is put right after the swap (default true). Only a launch that SENDS a request with the saved choice needs it (the TUI, `review --ai`
    * and `--fix`); `usage`, `keys`, `account` and `acp` read the file and leave the shared configuration alone (review F-2).
@@ -48,7 +50,7 @@ export interface ReloadResult {
   /**
    * applied         the source is installed (and the selection and the key cache are up to date);
    * deferred        a run is going: the source will be installed when the last run ends;
-   * unchanged       there is no file and the built-in set is already installed: nothing was done;
+   * unchanged       no file with the built-in set already installed, or a live check read the same file; no swap;
    * foreign-source  somebody else's source is in the registry: nothing was done.
    */
   readonly status: ReloadStatus;
@@ -118,8 +120,9 @@ export function migrationAnnouncedOpenaiBaseUrl(outcome: MigrationOutcome): bool
 }
 
 export async function reloadProviders(file: string = defaultProvidersPath(), options: ReloadOptions = {}): Promise<ReloadResult> {
-  const selection = selectProviderSource(file);
   if (!registryIsOurs()) return { status: 'foreign-source', state: providerFileState(), notice: null, switched: null };
+  const selection = options.onlyIfChanged ? selectChangedProviderSource(file) : selectProviderSource(file);
+  if (selection === null) return { status: 'unchanged', state: providerFileState(), notice: null, switched: null };
   if (selection.source === currentProviderSource()) {
     // no file and the built-in set is already there: only the state is remembered. The newest request wins, so a swap that an earlier reload left waiting is dropped (review D-1).
     cancelDeferredChange();

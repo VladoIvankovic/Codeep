@@ -1,154 +1,162 @@
-/**
- * The first-run setup, before the App starts: pick a provider ("Welcome to
- * Codeep"), then paste its API key. Full screen, on its own Screen and Input.
- *
- * It repaints whenever what it shows would otherwise go stale: on an Omarchy
- * theme switch (the palette changed) and on a terminal resize, which clears
- * the screen. Before, only a key press redrew it — the picker kept the old
- * theme's colours, and after `tmux attach` at a smaller size it was blank.
- */
+/** First-run setup. No provider request, key check over the network, or change of selection while browsing. */
 import { KeyNotStoredError } from '../config/configStore';
 import { Screen } from './Screen';
-import { Input, type KeyEvent } from './Input';
+import { Input } from './Input';
 import { LoginScreen, renderProviderSelect } from './components/Login';
+import type { LoginFlowProvider, LoginTarget } from './firstRunProviders';
 import { onPaletteChange } from './palette';
 
-export interface LoginFlowProvider {
-  id: string;
-  name: string;
-  description?: string;
-  subscribeUrl?: string;
-  noApiKey?: boolean;
-}
+export type LoginFlowResult = 'configured' | 'cancelled' | 'unavailable';
 
 export interface LoginFlowOptions {
-  providers: LoginFlowProvider[];
-  /** Selects the provider; false when the CLI cannot use it (a provider file whose protocols it does not implement). Then nothing is saved. */
+  providers: readonly LoginFlowProvider[];
+  /** Re-read/install providers.json without reconciling the saved selection. Reject if the fresh view cannot be installed. */
+  rereadProviders: () => Promise<readonly LoginFlowProvider[]>;
+  /** Synchronous commit. Keep model/protocol if id is already active; otherwise select its registry default. */
   setProvider: (id: string) => boolean;
-  /** Stores the key under the provider the user picked (never "the active one": the provider id is explicit). Rejects when the key cannot be kept. */
-  setApiKey: (key: string, providerId: string) => Promise<void>;
-  /** One line on the provider screen, above its key hints — on a linked
-   *  machine, the way to keys already on codeep.dev (utils/accountSync.ts). */
+  /** Store locally at exactly this slot; do not look up the active provider/origin here. */
+  setApiKey: (key: string, providerId: string, origin: string) => Promise<void>;
   hint?: string;
-  /** For tests; a new Screen and Input otherwise. */
   screen?: Screen;
   input?: Input;
 }
 
-/**
- * Resolves with the API key that was saved, 'ollama' for a provider that
- * needs none, or null when setup was cancelled.
- */
-export function runLoginFlow(options: LoginFlowOptions): Promise<string | null> {
-  const { providers, setProvider, setApiKey } = options;
-  return new Promise((resolve) => {
+export function runLoginFlow(options: LoginFlowOptions): Promise<LoginFlowResult> {
+  let providers = options.providers;
+  if (!providers.some(p => p.target !== null)) return Promise.resolve('unavailable');
+
+  return new Promise(resolve => {
     const screen = options.screen ?? new Screen();
     const input = options.input ?? new Input();
+    let index = 0;
+    let notice: string | undefined;
+    let form: LoginScreen | null = null;
+    let busy = false;
+    let write: { origin: string; state: 'pending' | 'cancelling' | 'saved' } | null = null;
 
-    let currentStep: 'provider' | 'apikey' = 'provider';
-    let selectedProviderIndex = 0;
-    let selectedProvider = providers[0];
-    let loginScreen: LoginScreen | null = null;
-    let loginError = '';
+    function render() {
+      if (form) form.render();
+      else renderProviderSelect(screen, providers, index, notice ?? options.hint);
+    }
+    function back(message?: string) {
+      form?.dispose();
+      form = null;
+      busy = false;
+      write = null;
+      notice = message;
+      render();
+    }
+    function finish(result: LoginFlowResult, receipt?: string) {
+      form?.dispose();
+      form = null;
+      stopKeys();
+      stopRepainting();
+      input.stop();
+      screen.cleanup();
+      if (receipt) process.stdout.write(`${receipt}\n`);
+      resolve(result);
+    }
 
-    screen.init();
-    input.start();
-
-    let stopRepainting = () => {};
-    const cleanup = () => { stopRepainting(); input.stop(); screen.cleanup(); };
-
-    const renderCurrentStep = () => {
-      if (currentStep === 'provider') {
-        renderProviderSelect(screen, providers, selectedProviderIndex, options.hint);
-      } else if (loginScreen) {
-        loginScreen.render();
-      }
-    };
-
-    /**
-     * The API-key screen for the chosen provider, showing loginError if
-     * there is one. Every attempt gets the same screen: after "API key too
-     * short" or a failed save, Enter tries the new key and Esc goes back to
-     * the provider list. The retry screen used to ignore Enter, and its Esc
-     * ended setup.
-     */
-    const showKeyScreen = () => {
-      loginScreen = new LoginScreen(screen, input, {
-        providerName: selectedProvider.name,
-        error: loginError,
-        subscribeUrl: selectedProvider.subscribeUrl,
-        onSubmit: async (key) => {
-          if (key.length < 10) {
-            loginError = 'API key too short';
-            showKeyScreen();
-            return;
-          }
-          try {
-            await setApiKey(key, selectedProvider.id);
-          } catch (error) {
-            // a refusal with a reason of its own (a configuration file others can read, no address to bind the key to) says so; any other failure keeps the old sentence
-            loginError = error instanceof KeyNotStoredError ? error.message : 'Could not save the API key (secure storage unavailable). Please try again.';
-            showKeyScreen();
-            return;
-          }
-          cleanup();
-          resolve(key);
-        },
-        onCancel: () => {
-          currentStep = 'provider';
-          loginScreen = null;
-          loginError = '';
-          renderCurrentStep();
-        },
-      });
-      renderCurrentStep();
-    };
-
-    // A resize rebuilds the Screen's buffers and clears the terminal; a palette
-    // change leaves every colour on screen out of date. Both redraw the step
-    // that is showing, the way the chat screen does.
-    screen.onResize(renderCurrentStep);
-    stopRepainting = onPaletteChange(renderCurrentStep);
-
-    input.onKey((event: KeyEvent) => {
-      // Ctrl+C / Ctrl+D leave setup on either step, as Esc does on the list.
-      // The terminal is in raw mode here, so nothing else would end it.
-      if (event.ctrl && (event.key === 'c' || event.key === 'd')) {
-        cleanup();
-        resolve(null);
+    function cancelSetup() {
+      if (write && write.state !== 'saved') {
+        // main exits on 'cancelled'. Keep raw input and the promise alive until the backend AND its slot index settle.
+        if (write.state === 'pending') {
+          write.state = 'cancelling';
+          form?.wait('Cancelling. Waiting for the local key write…');
+        }
         return;
       }
-      if (currentStep === 'provider') {
-        if (event.key === 'up') {
-          selectedProviderIndex = Math.max(0, selectedProviderIndex - 1);
-          renderCurrentStep();
-        } else if (event.key === 'down') {
-          selectedProviderIndex = Math.min(providers.length - 1, selectedProviderIndex + 1);
-          renderCurrentStep();
-        } else if (event.key === 'enter') {
-          const picked = providers[selectedProviderIndex];
-          // A provider the CLI cannot select leaves the screen on the choice: going on would save the typed key under the PREVIOUS provider
-          if (!setProvider(picked.id)) return;
-          selectedProvider = picked;
-          // Providers that don't need a key (Ollama, Custom OpenAI-compatible)
-          // skip the API-key prompt entirely. Their address is in providers.json:
-          // codeep provider set-url <id> <address> changes it.
-          if (selectedProvider.noApiKey) {
-            cleanup();
-            resolve('ollama'); // non-null sentinel so the caller proceeds
+      finish('cancelled', write ? `Key saved locally for ${write.origin}. Provider not switched.` : undefined);
+    }
+
+    function open(item: LoginFlowProvider, target: LoginTarget, error?: string) {
+      form?.dispose();
+      busy = false;
+      write = null;
+      const current = new LoginScreen(screen, input, {
+        providerName: item.name, subscribeUrl: item.subscribeUrl, target, error,
+        onCancel: () => back(),
+        onSubmit: key => { void submit(key); },
+      });
+      form = current;
+      render();
+
+      // Reads may finish after Esc, even after a different form for the same id has opened. Only the submitting form may act.
+      async function stillMatches(): Promise<boolean> {
+        const fresh = await options.rereadProviders();
+        if (form !== current) return false;
+        providers = fresh;
+        if (!fresh.some(p => p.target !== null)) { finish('unavailable'); return false; }
+        const at = fresh.findIndex(p => p.id === item.id);
+        index = Math.max(0, at);
+        const next = fresh[at]?.target;
+        return next?.origin === target.origin && next.protocol === target.protocol && next.keyMode === target.keyMode;
+      }
+      async function submit(key: string) {
+        if (busy || form !== current) return;
+        if ((key || target.keyMode === 'required') && key.length < 10) {
+          open(item, target, 'API key too short (min 10 characters)');
+          return;
+        }
+        busy = true;
+        current.wait('Checking providers.json…');
+        try {
+          const matches = await stillMatches();
+          if (form !== current) return;
+          if (!matches) { back('Provider changed. Nothing saved. Choose again.'); return; }
+          if (key !== '') {
+            write = { origin: target.origin, state: 'pending' };
+            current.wait('Saving locally; Esc cancels the provider switch.');
+            try { await options.setApiKey(key, item.id, target.origin); }
+            catch (error) {
+              if (write.state === 'cancelling') finish('cancelled', 'Local key save failed. Provider not switched.');
+              else if (form === current) open(item, target, error instanceof KeyNotStoredError ? error.message : 'Could not save the API key (secure storage unavailable). Please try again.');
+              return;
+            }
+            const cancelled = write.state === 'cancelling';
+            write.state = 'saved';
+            if (cancelled) { cancelSetup(); return; }
+            // Storage can prompt or block. The key stays at the shown origin, even if the file changed during that write.
+            const unchanged = await stillMatches();
+            if (form !== current) return;
+            if (!unchanged) { back('Key saved at shown origin. Provider changed; not switched.'); return; }
+          }
+          if (!options.setProvider(item.id)) {
+            back(write ? 'Key saved at shown origin. Provider not selected.' : 'Provider not selected. Choose again.');
             return;
           }
-          currentStep = 'apikey';
-          showKeyScreen();
-        } else if (event.key === 'escape') {
-          cleanup();
-          resolve(null);
+          finish('configured');
+        } catch {
+          if (form === current) back(write ? 'Key saved at shown origin. Could not confirm selection.' : 'Could not confirm provider. Nothing saved. Choose again.');
         }
-      } else if (loginScreen) {
-        loginScreen.handleKey(event);
+      }
+    }
+
+    screen.init();
+    screen.onResize(render);
+    const stopRepainting = onPaletteChange(render);
+    const stopKeys = input.onKey(event => {
+      if (event.ctrl && (event.key === 'c' || event.key === 'd')) { cancelSetup(); return; }
+      if (busy) {
+        if (!event.isPaste && event.key === 'escape') {
+          if (write) cancelSetup(); else back();
+        }
+        return;
+      }
+      if (form) { form.handleKey(event); return; }
+      if (event.isPaste) return;
+      if (event.key === 'escape') { finish('cancelled'); return; }
+      if (event.key === 'up' || event.key === 'down') {
+        index = Math.max(0, Math.min(providers.length - 1, index + (event.key === 'up' ? -1 : 1)));
+        notice = undefined;
+        render();
+      } else if (event.key === 'enter') {
+        const picked = providers[index];
+        if (picked?.target) open(picked, picked.target);
+        else { notice = picked?.refusal ?? 'No providers available. Fix providers.json and restart.'; render(); }
       }
     });
-
-    renderCurrentStep();
+    input.start();
+    render();
   });
 }

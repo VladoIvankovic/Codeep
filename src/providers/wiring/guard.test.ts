@@ -590,17 +590,17 @@ describe('3.3e: no production file puts the stand-in key `ollama` into a request
   const files = (dir: string): string[] => readdirSync(`${root}${dir}`, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(`${dir}/${e.name}`) : [`${dir}/${e.name}`]));
   const production = files('src').filter((f) => isProductionFile(f) && !isOracle(f) && !isHarness(f));
 
-  it('the literal appears only as the "carry on" sentinel of the first-run screen (loginFlow.ts), never next to a key', () => {
+  it('the literal never appears next to a key', () => {
     const hits = production.flatMap((file) => readFileSync(`${root}${file}`, 'utf8').split('\n')
       .map((text, i) => ({ file, line: i + 1, text }))
       .filter(({ text }) => /apiKey|getApiKey|Bearer|Authorization/.test(text) && /['"`]ollama['"`]/.test(text) && !/^\s*(\/\/|\*)/.test(text)));
     expect(hits, JSON.stringify(hits)).toEqual([]);
   });
 
-  it('main.ts has no second key check that assigns a stand-in; loginFlow.ts still resolves its sentinel exactly once', () => {
+  it('main.ts has no second key check that assigns a stand-in; loginFlow.ts returns setup status, not a stand-in key', () => {
     expect(readFileSync(`${root}src/renderer/main.ts`, 'utf8')).not.toMatch(/apiKey\s*=\s*['"]ollama['"]/);
     const login = readFileSync(`${root}src/renderer/loginFlow.ts`, 'utf8');
-    expect(login.match(/resolve\('ollama'\)/g)).toHaveLength(1);
+    expect(login).not.toMatch(/resolve\(['"]ollama['"]\)/);
   });
 });
 

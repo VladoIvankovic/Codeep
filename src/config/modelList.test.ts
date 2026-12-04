@@ -216,6 +216,32 @@ describe('the fetch: GET with no body, the reasons of a failure, the limits, the
     expect(announced).toEqual({ ok: false, reason: 'the answer is larger than 8 MB' });
   });
 
+  it('two signing protocols at the same OpenRouter list URL do not share a cached response', async () => {
+    const router = provider({ kind: 'openrouter', protocols: [chat, sameOriginClaude] });
+    const endpoint = `${API}/models`;
+    const first = modelListTarget(router, chat, endpoint);
+    const second = modelListTarget(router, sameOriginClaude, endpoint);
+    const { fetcher, calls } = recording(() => answer({ data: [{ id: 'ok' }] }));
+    await fetchModelList(router, first, headers, fetcher);
+    expect(await fetchModelList(router, second, headers, fetcher)).toMatchObject({ fromCache: false });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('a response still in flight at reset cannot replace the new list in the identical cache slot', async () => {
+    const router = provider({ kind: 'openrouter' });
+    const t = modelListTarget(router, chat, '/models');
+    let finish!: (response: Response) => void;
+    const held = new Promise<Response>((resolve) => { finish = resolve; });
+    const old = fetchModelList(router, t, headers, async () => held);
+    resetModelListCache();
+    const fresh = recording(() => answer({ data: [{ id: 'fresh' }] }));
+    expect(await fetchModelList(router, t, headers, fresh.fetcher)).toMatchObject({ fromCache: false });
+    finish(answer({ data: [{ id: 'obsolete' }] }));
+    await old;
+    expect(await fetchModelList(router, t, headers, fresh.fetcher)).toMatchObject({ fromCache: true, list: { models: [{ id: 'fresh' }] } });
+    expect(fresh.calls).toHaveLength(1);
+  });
+
   it('an OpenRouter list that was fetched is kept for 5 minutes per (provider, URL, credentials sent); a failure is never kept; other kinds are never kept', async () => {
     const router = provider({ kind: 'openrouter' });
     const t = modelListTarget(router, chat, '/models');

@@ -1,80 +1,79 @@
-/**
- * The shipped model catalogue as the JSON codeep.dev renders.
- *
- * The site used to hand-maintain its own short list, which drifted the moment a
- * model was added here — it was showing 4 models against a catalogue of 70+.
- * This builds the catalogue straight from `PROVIDERS`, the context table and the
- * pricing table, so "what does Codeep support" can only ever be answered from
- * the code that actually answers it at runtime. `scripts/export-catalogue.ts`
- * writes it to the web repo (`npm run export:catalogue`); it lives here, and not
- * in the script, so a test can read the output without writing a file.
- */
-import {
-  PROVIDERS,
-  isDynamicModelsProvider,
-  isFlatFeeProvider,
-  availableReasoningTiers,
-} from '../config/providers';
-import { getModelContextWindow, getPricingTable } from './tokenTracker';
+/** The shipped catalogue for codeep.dev. Never use the active (possibly user-installed) provider source. */
+import { BUILT_IN_SOURCE } from '../config/providerRegistry';
+import { availableTiers, DEFAULT_CONTEXT_WINDOW, isHiddenEntry, resolveModel, type ResolvedPrice } from '../providers/index';
 import { VERSION } from '../version';
 
-// 128k is the unknown-model fallback in getModelContextWindow, so a model that
-// resolves to exactly that has no explicit entry. Say "not published" rather
-// than printing a number nobody verified.
-const FALLBACK_CONTEXT = 128_000;
+// Group headings are site copy, not fields of a providers.json definition.
+const GROUP_LABELS = new Map<string, string>([
+  ['z.ai', 'Z.AI — Subscription (GLM Coding Plan)'],
+  ['z.ai-api', 'Z.AI — API (pay-per-use)'],
+  ['z.ai-cn', 'Z.AI China — Subscription (GLM Coding Plan)'],
+  ['z.ai-cn-api', 'Z.AI China — API (pay-per-use)'],
+  ['minimax', 'MiniMax — Subscription'],
+  ['minimax-api', 'MiniMax — API (pay-per-use)'],
+  ['minimax-cn', 'MiniMax China — Subscription'],
+  ['deepseek', 'DeepSeek'],
+  ['kimi', 'Kimi — Subscription (Kimi Code)'],
+  ['kimi-api', 'Kimi — API (pay-per-use)'],
+  ['kimi-cn', 'Kimi China — API (pay-per-use)'],
+  ['grok', 'xAI Grok'],
+  ['qwen', 'Qwen — Subscription (Coding Plan)'],
+  ['qwen-api', 'Qwen — API (pay-per-use)'],
+  ['qwen-token-plan', 'Qwen — Subscription (Token Plan)'],
+  ['qwen-cn', 'Qwen China — Subscription (Coding Plan)'],
+  ['qwen-cn-api', 'Qwen China — API (pay-per-use)'],
+  ['modelscope', 'ModelScope — Free (Qwen)'],
+  ['openai', 'OpenAI'],
+  ['anthropic', 'Anthropic'],
+  ['google', 'Google AI'],
+  ['openrouter', 'OpenRouter — Aggregator'],
+  ['ollama', 'Ollama (local)'],
+  ['custom', 'Custom'],
+]);
+
+function webPrice(price: ResolvedPrice | undefined) {
+  if (!price) return null;
+  const tier = price.longPrompt;
+  return {
+    inputPer1M: price.in,
+    outputPer1M: price.out,
+    ...(tier ? { longPrompt: { overTokens: tier.over, inputPer1M: tier.in, outputPer1M: tier.out } } : {}),
+  };
+}
 
 export function buildCatalogue() {
-  const priced = new Map(getPricingTable().map(p => [p.model, p]));
-
-  const explicitContext = (id: string): number | null => {
-    const n = getModelContextWindow(id);
-    return n === FALLBACK_CONTEXT ? null : n;
-  };
-
-  const providers = Object.entries(PROVIDERS).map(([id, p]) => {
-    const flatFee = isFlatFeeProvider(id);
+  const providers = BUILT_IN_SOURCE.ids().map(id => {
+    const p = BUILT_IN_SOURCE.get(id);
+    if (!p) throw new Error(`Cannot export bundled provider: ${id}`);
+    const entries = p.models.list.filter(entry => !isHiddenEntry(entry));
+    // The site shows this default as an example. Ollama discovers installed models at runtime, so its template list stays empty.
+    if (id === 'ollama' && p.models.list.length === 0 && p.defaultModel === 'llama3.2') {
+      entries.push({ id: p.defaultModel, name: 'Llama 3.2', description: 'Meta Llama 3.2' });
+    }
     return {
       id,
       name: p.name,
-      description: p.description,
-      groupLabel: p.groupLabel ?? null,
+      description: p.description ?? '',
+      groupLabel: GROUP_LABELS.get(id) ?? null,
       hint: p.hint ?? null,
-      /** Billed as a flat subscription (or free) — no per-token price is shown. */
-      flatFee,
-      /** Catalogue is fetched at runtime; the models below are only a fallback. */
-      dynamic: isDynamicModelsProvider(id),
-      defaultModel: p.defaultModel,
-      models: p.models.map(m => {
-        const rate = priced.get(m.id);
+      flatFee: p.flatFee,
+      dynamic: p.models.endpoint !== null,
+      defaultModel: p.defaultModel ?? entries[0]?.id ?? '',
+      models: entries.map(entry => {
+        const model = resolveModel(p, entry.id);
         return {
-          id: m.id,
-          name: m.name,
-          description: m.description,
-          context: explicitContext(m.id),
-          // A price is emitted only when the provider publishes a per-token rate
-          // AND the account is actually metered. Rule 5 of the catalogue policy:
-          // never invent one.
-          pricing: flatFee || !rate
-            ? null
-            : {
-                inputPer1M: rate.inputPer1M,
-                outputPer1M: rate.outputPer1M,
-                // Only on a model priced by prompt length (Claude Haiku 5.5):
-                // a request whose prompt is over `overTokens` pays these for
-                // every token of it. Left out everywhere else, so every other
-                // model's entry is exactly what it was before the tier existed
-                // and a reader that does not know the key never sees it.
-                ...(rate.longPrompt ? { longPrompt: { ...rate.longPrompt } } : {}),
-              },
-          /** Thinking-effort levels the model distinguishes, minus 'auto'. */
-          effortTiers: availableReasoningTiers(id, m.id).filter(t => t !== 'auto'),
+          id: entry.id,
+          name: entry.name ?? entry.id,
+          description: entry.description ?? '',
+          // The published JSON uses null rather than advertising the CLI fallback as a known limit.
+          context: model.contextWindow === DEFAULT_CONTEXT_WINDOW ? null : model.contextWindow,
+          pricing: p.flatFee ? null : webPrice(model.price),
+          effortTiers: availableTiers(model),
         };
       }),
     };
   });
-
   return {
-    // Regenerate with `npm run export:catalogue` in the Codeep CLI repo.
     generatedBy: `codeep@${VERSION}`,
     providerCount: providers.length,
     modelCount: providers.reduce((n, p) => n + p.models.length, 0),

@@ -76,7 +76,7 @@ function world(opts: { origin?: string; env?: Record<string, string> } = {}) {
     return state;
   };
   const index = (): string[] => values.configuredProviders as string[];
-  return { store, values, accounts, failNames, stuck, writes, env, flush, holdNext, heldOf, release, releaseAll, within, index };
+  return { store, backend, values, accounts, failNames, stuck, writes, env, flush, holdNext, heldOf, release, releaseAll, within, index };
 }
 
 describe('case 6: a backend write that fails', () => {
@@ -202,6 +202,170 @@ describe('the writes in flight are COUNTS, not flags (re-critic 2 N1)', () => {
   });
 });
 
+describe('3.5d: overlapping requests settle in request order without queuing their writes', () => {
+  it('second set finishes first; a third set lands during the repair; its key wins everywhere', async () => {
+    const w = world();
+    const s = slot(USE);
+    w.holdNext('write', s, 2);
+    const first = w.store.set(OLD, ID, USE);
+    const second = w.store.set(NEW, ID, USE);
+    await w.flush();
+    expect(w.heldOf('write', s)).toHaveLength(2);
+    await w.release(w.heldOf('write', s).slice(1));
+    expect(await w.within(second)).toEqual({ settled: true, value: undefined });
+    w.holdNext('write', s);
+    await w.release(w.heldOf('write', s));
+    expect(w.heldOf('write', s)).toHaveLength(1); // replay of NEW, after OLD landed late
+    await w.store.set('third', ID, USE);
+    await w.releaseAll();
+    await first;
+    expect(w.accounts.get(s)).toBe('third');
+    expect(w.store.get(ID, USE)).toBe('third');
+    expect(w.index()).toEqual([s]);
+    expect(w.store.slotRead(s)).toBe(true);
+  });
+
+  it('completion order alone cannot pick the durable value: the newer write lands first but acknowledges last', async () => {
+    const w = world();
+    const write = w.backend.setApiKey;
+    let resume!: () => void;
+    const ack = new Promise<void>((resolve) => { resume = resolve; });
+    w.backend.setApiKey = async (name, key) => { await write(name, key); if (key === NEW) await ack; };
+    w.holdNext('write', slot(OTHER));
+    const first = w.store.set(OLD, ID, OTHER);
+    const second = w.store.set(NEW, ID, OTHER);
+    try {
+      await w.flush();
+      expect(w.accounts.get(slot(OTHER))).toBe(NEW);
+      await w.releaseAll();
+      expect(await w.within(first)).toEqual({ settled: true, value: undefined });
+      expect(w.accounts.get(slot(OTHER))).toBe(OLD);
+    } finally { resume(); }
+    await second;
+    expect(w.accounts.get(slot(OTHER))).toBe(NEW);
+    expect(w.index()).toEqual([slot(OTHER)]);
+    expect(w.store.get(ID, OTHER)).toBe(NEW);
+    expect(w.store.slotRead(slot(OTHER))).toBe(true);
+  });
+
+  it('a held marker lookup discovers the target after a later login; logout does not delete that login', async () => {
+    const w = world();
+    const marker = `${ID}@adopted`;
+    w.accounts.set(marker, slot(OTHER));
+    w.accounts.set(slot(OTHER), OLD);
+    w.holdNext('read', marker);
+    const clearing = w.store.clear(ID);
+    await w.flush();
+    expect(w.heldOf('read', marker)).toHaveLength(1);
+    await w.store.set(NEW, ID, OTHER);
+    await w.releaseAll();
+    expect(await clearing).toBe(true);
+    expect([...w.accounts]).toEqual([[slot(OTHER), NEW]]);
+    expect(w.index()).toEqual([slot(OTHER)]);
+    expect(w.store.get(ID, OTHER)).toBe(NEW);
+    expect(w.store.slotRead(slot(OTHER))).toBe(true);
+  });
+
+  it('a held clear finishes last, restores the later set only at its slot, and still clears legacy records', async () => {
+    const w = world();
+    await w.store.set(OLD, ID, OTHER);
+    await w.store.set(OLD, ID, USE);
+    w.accounts.set(ID, K3X);
+    w.accounts.set(`${ID}@adopted`, slot(OTHER));
+    w.holdNext('delete', slot(OTHER));
+    const clearing = w.store.clear(ID);
+    await w.flush();
+    expect(w.heldOf('delete', slot(OTHER))).toHaveLength(1);
+    await w.store.set(NEW, ID, OTHER);
+    expect(await w.within(w.store.set(NEW, 'elsewhere', USE))).toEqual({ settled: true, value: undefined });
+    expect(await w.within(w.store.clear('elsewhere'))).toEqual({ settled: true, value: true });
+    await w.releaseAll();
+    expect(await clearing).toBe(true);
+    expect([...w.accounts]).toEqual([[slot(OTHER), NEW]]);
+    expect(w.index()).toEqual([slot(OTHER)]);
+    expect(w.store.get(ID, OTHER)).toBe(NEW);
+    expect(w.store.slotRead(slot(OTHER))).toBe(true);
+    expect(w.store.slotRead(slot(USE))).toBe(false);
+  });
+
+  it('a late write that cannot undo itself reports the partial logout and keeps the slot discoverable for retry', async () => {
+    const w = world();
+    const s = slot(OTHER); // not today's address
+    w.holdNext('write', s);
+    const setting = w.store.set(OLD, ID, OTHER);
+    await w.flush();
+    expect(await w.within(w.store.clear(ID))).toEqual({ settled: true, value: true });
+    w.stuck.add(s);
+    const failed = expect(setting).rejects.toThrow('Retry logout');
+    await w.releaseAll();
+    await failed;
+    expect(w.accounts.get(s)).toBe(OLD);
+    expect(w.index()).toEqual([s]);
+    expect(w.store.get(ID, OTHER)).toBe('');
+    expect(w.store.slotRead(s)).toBe(false);
+    w.stuck.clear();
+    expect(await w.store.clear(ID)).toBe(true);
+    expect(w.accounts.has(s)).toBe(false);
+    expect(w.index()).toEqual([]);
+  });
+
+  it('a failed restoration makes the old clear partial; a new login can retry', async () => {
+    const w = world();
+    const s = slot(ADOPT);
+    await w.store.set(OLD, ID, ADOPT);
+    w.holdNext('delete', s);
+    const clearing = w.store.clear(ID);
+    await w.flush();
+    await w.store.set(NEW, ID, ADOPT);
+    w.failNames.add(s);
+    await w.releaseAll();
+    expect(await clearing).toBe(false);
+    expect(w.accounts.has(s)).toBe(false);
+    expect(w.store.get(ID, ADOPT)).toBe(NEW);
+    expect(w.store.slotRead(s)).toBe(true);
+    w.failNames.clear();
+    await w.store.set(NEW, ID, ADOPT);
+    expect(w.accounts.get(s)).toBe(NEW);
+  });
+
+  it('a failed login after logout does not authorize an older set to resurrect a durable key', async () => {
+    const w = world();
+    const s = slot(OTHER);
+    w.holdNext('write', s);
+    const stale = w.store.set(OLD, ID, OTHER);
+    await w.flush();
+    expect(await w.store.clear(ID)).toBe(true);
+    w.failNames.add(s);
+    await expect(w.store.set(NEW, ID, OTHER)).rejects.toThrow('keychain refuses');
+    w.failNames.clear();
+    await w.releaseAll();
+    await stale;
+    expect(w.accounts.has(s)).toBe(false);
+    expect(w.index()).toEqual([]);
+    expect(w.store.get(ID, OTHER)).toBe(NEW); // failed set remains usable for the session only
+    expect(w.store.slotRead(s)).toBe(true);
+  });
+
+  it('failed strict verification is partial; the marker and the indexed slot remain retryable', async () => {
+    const w = world();
+    const s = slot(OTHER);
+    await w.store.set(OLD, ID, OTHER);
+    w.accounts.set(`${ID}@adopted`, s);
+    w.stuck.add(s);
+    w.backend.hasApiKeyStrict = async (name) => {
+      if (name === s) throw new Error('probe refused');
+      return w.backend.hasApiKey(name);
+    };
+    expect(await w.store.clear(ID)).toBe(false);
+    expect(w.index()).toEqual([s]);
+    expect(w.accounts.get(`${ID}@adopted`)).toBe(s);
+    delete w.backend.hasApiKeyStrict;
+    w.stuck.clear();
+    expect(await w.store.clear(ID)).toBe(true);
+    expect(w.accounts.size).toBe(0);
+  });
+});
+
 describe('the heal branch of adopt() has the same check right before its addSlot', () => {
   it('a /logout while the heal\'s check of the marked slot is held: the marked slot does not come back into the index', async () => {
     const w = world({ origin: USE });
@@ -220,8 +384,34 @@ describe('the heal branch of adopt() has the same check right before its addSlot
     await loading;
     expect(w.index()).toEqual([]);
     expect(w.store.get(ID, OTHER)).toBe('');
-    // NAMED (SPEC G1, the lost-index orphan, 3.5d): clear's slot set is not widened, so the marked slot's key stays in the keychain, invisible
-    expect(w.accounts.get(EARLIER)).toBe('sk-FAKE-earlier-0123456789');
+    // The lost-index slot was named by its marker. Logout followed it without waiting for the held heal.
+    expect(w.accounts.has(EARLIER)).toBe(false);
+    expect(w.accounts.has(`${ID}@adopted`)).toBe(false);
+    expect(w.store.slotRead(EARLIER)).toBe(false);
+  });
+});
+
+describe('logout with no index', () => {
+  it.each(['other-id@https://valid.test', 'telegram', 'acme@https://not-canonical.test/path'])('does not follow an unsafe marker: %s', async (value) => {
+    const w = world();
+    w.accounts.set(value, OLD);
+    w.accounts.set(`${ID}@adopted`, value);
+    expect(await w.store.clear(ID)).toBe(true);
+    expect([...w.accounts]).toEqual([[value, OLD]]);
+  });
+
+  it('does not discard the only pointer if the marker read fails; retry can find the slot', async () => {
+    const w = world();
+    const marker = `${ID}@adopted`;
+    w.accounts.set(marker, slot(OTHER));
+    w.accounts.set(slot(OTHER), OLD);
+    const read = w.backend.getApiKey;
+    w.backend.getApiKey = (name) => name === marker ? Promise.reject(new Error('locked')) : read(name);
+    expect(await w.store.clear(ID)).toBe(false);
+    expect(w.accounts.get(marker)).toBe(slot(OTHER));
+    w.backend.getApiKey = read;
+    expect(await w.store.clear(ID)).toBe(true);
+    expect(w.accounts.size).toBe(0);
   });
 });
 

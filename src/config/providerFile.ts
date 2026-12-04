@@ -272,6 +272,24 @@ function installedFileState(): ProviderFileState | null {
   return state.kind === 'built-in' ? null : state;
 }
 
+/** A live TUI check reads the bytes once, including after an atomic rename. Do not
+ * replace an unchanged source (a swap also reconciles the selection and reads the keychain).
+ * Losing a file mid-session is not a first launch: do not silently route to built-in addresses. */
+export function selectChangedProviderSource(file: string): Selection | null {
+  const before = installedFileState();
+  let read = loadProvidersFileWithDigest(file, { client: 'cli' });
+  if (read.status === 'missing') {
+    if (before === null || before.unwritten !== undefined) return null;
+    read = { status: 'unreadable', path: file, sha256: null, diagnostics: [{ level: 'error', path: '', code: 'invalid-json', message: 'the file no longer exists' }] };
+  }
+  if (before?.path === file) {
+    if (read.sha256 !== null && read.sha256 === before.sha256) return null;
+    // I/O failures have no bytes to hash. Still retry the read on every open.
+    if (read.status === 'unreadable' && before.kind === 'unreadable' && before.sha256 === null && read.diagnostics[0]?.message === before.diagnostics[0]?.message) return null;
+  }
+  return selectProviderSource(file, () => read);
+}
+
 /** The same, for `/provider` (step 3.5c1 O1): the disabled providers and the loader's warnings it shows belong to the file the registry reads NOW, never to a stale state. */
 export function installedProviderFileState(): ProviderFileState | null {
   return installedFileState();
@@ -279,9 +297,9 @@ export function installedProviderFileState(): ProviderFileState | null {
 
 /** The sentence of providers.json that cannot be read (`why` is the loader's error). */
 const unreadableSentence = (where: string, why: string): string =>
-  `Codeep could not read ${where}: ${safeText(why, 200)}. No providers were loaded, so there is no provider to send this to. Fix the file and start Codeep again.`;
+  `Codeep could not read ${where}: ${safeText(why, 200)}. No providers were loaded, so there is no provider to send this to. Fix the file, then reopen /provider in the TUI when no run is active, or restart Codeep.`;
 /** The sentence of providers.json that holds no provider the CLI can use. */
-const noneUsableSentence = (where: string): string => `${where} lists no provider that Codeep can use. Add one to the file and start Codeep again.`;
+const noneUsableSentence = (where: string): string => `${where} lists no provider that Codeep can use. Add one to the file, then reopen /provider in the TUI when no run is active, or restart Codeep.`;
 
 /**
  * Why the registry offers no provider at all (step 3.5c1 O1, O2, O7: `/provider` and `/model` say this instead of an empty picker): the two sentences of a request whose
@@ -325,7 +343,7 @@ export function unavailableProviderSentence(providerId: string): string | null {
   if (state === null || providerFor(providerId) !== null) return null;
   const where = safeText(state.path, 300);
   const id = safeText(String(providerId), 60);
-  const again = 'Fix the file and start Codeep again.';
+  const again = 'Fix the file, then reopen /provider in the TUI when no run is active, or restart Codeep.';
   if (state.kind === 'unreadable') {
     return unreadableSentence(where, state.diagnostics.find((d) => d.level === 'error')?.message ?? 'the file cannot be read');
   }
@@ -334,7 +352,7 @@ export function unavailableProviderSentence(providerId: string): string | null {
   const source = currentProviderSource() as EnumerableProviderSource;
   const any = typeof source.ids === 'function' && source.ids().length > 0;
   return any
-    ? `Provider ${id} is not in ${where}. Choose one that is with /login, or add it to the file and start Codeep again.`
+    ? `Provider ${id} is not in ${where}. Choose a listed provider with /login. To use this one, add it to the file, then reopen /provider in the TUI when no run is active, or restart Codeep.`
     : noneUsableSentence(where);
 }
 

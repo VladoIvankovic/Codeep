@@ -263,10 +263,10 @@ describe('handleInlineConfirmKey', () => {
     expect(c.close).not.toHaveBeenCalled();
   });
 
-  it('"y" or "n" in a paste is not an answer', () => {
-    const c = ctx('no', false, true);
-    handleInlineConfirmKey(key({ key: 'yes', isPaste: true }), c);
-    handleInlineConfirmKey(key({ key: 'y', isPaste: true }), c);
+  it.each(['left', 'right', 'tab', 'a', 'y', 'n', 'enter', 'escape'])('ignores pasted %s even on an armed quick-answer dialog', pasted => {
+    const c = ctx('yes', true, true);
+    handleInlineConfirmKey(key({ key: pasted, isPaste: true }), c);
+    expect(c.setSelection).not.toHaveBeenCalled();
     expect(c.close).not.toHaveBeenCalled();
   });
 

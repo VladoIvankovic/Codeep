@@ -13,13 +13,14 @@
  */
 import { config, getApiKeyForAddress, isEnvReadable, loadApiKey } from '../../config/index';
 import { originOf } from '../../config/keyOrigin';
-import { EMPTY_LIST_REASON, fetchModelListAnswer, modelListHeaders, modelListTarget } from '../../config/modelList';
+import { EMPTY_LIST_REASON, fetchModelListAnswer, modelListGeneration, modelListHeaders, modelListTarget } from '../../config/modelList';
 import type { ModelListResult, ModelListTarget } from '../../config/modelList';
 import { providerFor } from '../../config/providerRegistry';
 import { entryFor } from '../../config/providerRequest';
 import type { RedirectRefusal } from '../../config/sameOriginFetch';
 import { redirectRefusedError, redirectSubject } from '../../api/requestTarget';
 import { safeText } from '../../providers/index';
+import { providerSelection, stillSelected } from './providerCommandState';
 import type { ProtocolEntry, ProviderConfig } from '../../providers/index';
 
 /** The endpoint the health check asks a `kind: ollama` provider that names none (Ollama's own list; 3.14.0 always asked it). */
@@ -30,12 +31,14 @@ export interface ModelListRequestOptions {
   readonly ollamaTagsWithoutEndpoint?: boolean;
   /** Whether the key of (provider, origin of the URL) is loaded before the request; by default always (3.5c1 O5). */
   readonly loadKey?: (providerId: string, origin: string | null) => boolean;
+  /** Re-read the interactive provider file if a keychain wait separated deciding the target from signing. */
+  readonly beforeSend?: () => Promise<boolean>;
   /** Called once the request is decided, before the key is loaded (`/model` says "Fetching models from"). */
   readonly onAsk?: (target: ModelListTarget) => void;
 }
 
 /** Why nothing was asked: the provider is not in the source, it has no endpoint, or the stored protocol is not one it offers (no selected entry). */
-export type ModelListNotAsked = 'no-provider' | 'no-endpoint' | 'no-entry';
+export type ModelListNotAsked = 'no-provider' | 'no-endpoint' | 'no-entry' | 'changed';
 
 export type ModelListRequest =
   | { readonly asked: false; readonly why: ModelListNotAsked }
@@ -51,6 +54,9 @@ export type ModelListRequest =
 
 /** Asks the model list of `providerId` over its selected entry (see the header of this file). */
 export async function requestModelList(providerId: string, options: ModelListRequestOptions = {}): Promise<ModelListRequest> {
+  const started = providerSelection();
+  const generation = modelListGeneration();
+  const changed = () => !stillSelected(started) || generation !== modelListGeneration();
   const provider = providerFor(providerId);
   if (provider === null) return { asked: false, why: 'no-provider' };
   const endpoint = provider.models.endpoint ?? (options.ollamaTagsWithoutEndpoint === true && provider.kind === 'ollama' ? OLLAMA_TAGS_ENDPOINT : null);
@@ -61,12 +67,17 @@ export async function requestModelList(providerId: string, options: ModelListReq
   options.onAsk?.(target);
   const origin = originOf(target.url);
   // O5 of 3.5c1: the key of (provider, origin of the URL) is in the cache before the request (getApiKey reads only the cache)
-  if (target.sendCredentials && (options.loadKey?.(providerId, origin) ?? true)) await loadApiKey(providerId, origin).catch(() => ''); // a key that cannot be read is no key
+  if (target.sendCredentials && (options.loadKey?.(providerId, origin) ?? true)) {
+    await loadApiKey(providerId, origin).catch(() => ''); // a key that cannot be read is no key
+    if (options.beforeSend && !await options.beforeSend()) return { asked: false, why: 'changed' };
+  }
+  if (changed()) return { asked: false, why: 'changed' };
   // SCHEMA 16.3, the recipe pinned in providers/protocol.test.ts: the key of the TARGET origin, and a variable only for an approved triple of that origin
   const key = target.sendCredentials ? getApiKeyForAddress(providerId, target.url) || null : null;
   const approve = (variable: string): boolean => target.sendCredentials && isEnvReadable(providerId, origin, variable);
   const headers = modelListHeaders(provider, target, key, approve, process.env);
-  const { result, refused } = await fetchModelListAnswer(provider, target, headers);
+  const { result, refused } = await fetchModelListAnswer(provider, target, headers, { cacheIf: () => !changed() });
+  if (changed()) return { asked: false, why: 'changed' };
   return { asked: true, provider, selected, target, result, refused };
 }
 
@@ -89,24 +100,28 @@ export const OLLAMA_BACK_NOTICE = '\u2713 Ollama is back online.';
  * <url>", or the sentence of a redirect it refused), and one that answers again. No selected entry: no check, nothing said.
  */
 export function ollamaHealthCheck(notify: (text: string) => void, request: typeof requestModelList = requestModelList): (providerId: string) => Promise<void> {
-  let down = false;
-  const loaded = new Set<string>();
-  const loadOnce = (providerId: string, origin: string | null): boolean => {
-    const slot = JSON.stringify([providerId, origin]);
-    if (loaded.has(slot)) return false;
-    loaded.add(slot);
-    return true;
-  };
+  let last: { selection: ReturnType<typeof providerSelection>; down: boolean; loaded: boolean; busy: boolean } | undefined;
   return async (providerId: string): Promise<void> => {
-    const asked = await request(providerId, { ollamaTagsWithoutEndpoint: true, loadKey: loadOnce });
-    if (!asked.asked) return;
+    if (providerId !== config.get('provider')) return;
+    if (!last || !stillSelected(last.selection)) last = { selection: providerSelection(), down: false, loaded: false, busy: false };
+    const state = last;
+    if (state.busy) return;
+    state.busy = true;
+    let asked: ModelListRequest;
+    try {
+      asked = await request(providerId, { ollamaTagsWithoutEndpoint: true, loadKey: () => !state.loaded });
+    } finally {
+      state.busy = false;
+    }
+    if (last !== state || !stillSelected(state.selection) || !asked.asked) return;
+    state.loaded = true;
     if (ollamaAnswered(asked.result)) {
-      if (down) notify(OLLAMA_BACK_NOTICE);
-      down = false;
+      if (state.down) notify(OLLAMA_BACK_NOTICE);
+      state.down = false;
       return;
     }
-    if (down) return;
-    down = true;
+    if (state.down) return;
+    state.down = true;
     if (asked.refused !== null) {
       notify(`\u26a0 ${redirectRefusedError(redirectSubject(providerId, asked.selected), asked.refused).message}`);
       return;

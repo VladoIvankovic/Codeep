@@ -9,7 +9,7 @@
  *   /provider use <id> [protocol]  the provider, and the protocol by its name in the file (`openai-chat`, `anthropic`). The same provider keeps its model (as the old
  *                                  /protocol did: the models belong to the provider), another one gets its default model and, without a protocol, the one it
  *                                  starts on (SCHEMA 5 step 3, config/providerRegistry.ts `defaultStoredProtocol`).
- *   /provider add|remove|import|set-url|edit   a sentence that names the terminal command (the wizard inside Codeep is step 3.5d).
+ *   /provider add|remove|import|set-url|edit   open the local provider-management wizard.
  *
  * A change waits for the key of the new (provider, origin) to be loaded before it is announced (O5: `getApiKey` reads only the cache), and is refused while a run is
  * going (O6: the same rule as a swap of the providers). `setProvider`, `getCurrentProvider` and `getModelsForCurrentProvider` keep their behaviour (the corpora call
@@ -21,7 +21,9 @@ import { disabledInFile, emptyRegistrySentence, installedProviderFileState, unav
 import { defaultStoredProtocol, firstUsableProviderId, listProviders, offeredProtocolIds, protocolIdOf, providerInfo, storedNameOf, storedProtocolId } from '../../config/providerRegistry';
 import type { ProviderInfo, StoredProtocol } from '../../config/providerRegistry';
 import { authModeFor, keyRequired } from '../../config/providerRequest';
-import { activeRunCount } from '../../config/runTracker';
+import { providerSelection, queueProviderChange, refreshForChange, refreshWhileIdle, runIsGoing, stillSelected } from './providerCommandState';
+import type { ProviderSelection } from './providerCommandState';
+export { queueProviderChange, RUN_GOING, runIsGoing } from './providerCommandState';
 import { isProtocolId, safeText } from '../../providers/index';
 import type { AppCommandContext } from '../commands';
 import { say } from './say';
@@ -33,14 +35,7 @@ export const MAX_WARNINGS_SHOWN = 10;
 const MAX_DISABLED_NAMED = 5;
 
 export const PROVIDER_USAGE = 'Usage: /provider [list] | /provider use <id> [openai-chat|anthropic]';
-/**
- * O6: the sentence of a change asked for while a run is going. 72 cells (step 3.5c4b B2): it fits the status bar whole at 80 columns, behind the --yolo badge
- * too (layout.ts STATUS_ROOM), and /provider, /login and /logout show it in the amber `warning` role.
- */
-export const RUN_GOING = 'The provider cannot change during a run: try again when it has finished.';
-
-/** Whether a run is going: the agent the TUI started, or any tracked request (config/runTracker.ts, the rule of a swap of the providers). */
-export const runIsGoing = (ctx: AppCommandContext): boolean => ctx.isAgentRunning() || activeRunCount() > 0;
+const CHANGED = 'The providers or selection changed. Run /provider again.';
 
 /** The provider the picker marks as current, read WITHOUT writing (during a run): the stored one, or the one getCurrentProvider would fall back to. /logout reads it too. */
 export function currentWithoutWriting(): string {
@@ -127,9 +122,8 @@ export function showProviderMenu(ctx: AppCommandContext): void {
   if (warnings !== null) ctx.app.addMessage({ role: 'system', content: warnings });
   const disabled = disabledLine();
   if (disabled !== null) say(ctx, disabled);
-  ctx.app.showSelect('Select Provider', items, current, (item) => {
-    void chooseProvider(item.key, undefined, ctx);
-  });
+  const opened = providerSelection();
+  ctx.app.showSelect('Select Provider', items, current, (item) => chooseProvider(item.key, undefined, ctx, opened));
 }
 
 /** The sentence for a provider that needs a key it does not have at this origin (O2): the request path's own sentence when it says more, else a plain one. */
@@ -142,32 +136,14 @@ function missingKeySentence(id: string, name: string, origin: string): string {
  * Selects `id`, and `protocol` (a name of the file) when given. Every refusal is a sentence and writes nothing. Resolves once the key of the new origin is loaded and
  * the change is announced (O5).
  */
-/**
- * Provider changes run one after another (step 3.5c1 review C-1): a change reads the active provider and protocol, waits for the key of the new origin, then writes. The App
- * does not await commands and the picker starts a change without waiting, so a second change started while the first one's key loads would otherwise read the stale choice
- * and leave a provider/protocol pair nobody asked for. Each change starts when the previous one has ended (or failed).
- */
-let changes: Promise<void> = Promise.resolve();
-
-/**
- * Runs `change` once every provider change queued before it has ended (or failed), and queues the next one behind it. The ONE queue of /provider, /login and /logout
- * (step 3.5c3b L0): a /login or /logout that switches the provider never interleaves with a /provider change, in either order.
- */
-export function queueProviderChange<T>(change: () => Promise<T>): Promise<T> {
-  const next = changes.then(change);
-  changes = next.then(() => {}, () => {});
-  return next;
+export function chooseProvider(id: string, protocol: string | undefined, ctx: AppCommandContext, opened?: ProviderSelection): Promise<void> {
+  return queueProviderChange(() => chooseProviderNow(id, protocol, ctx, opened));
 }
 
-export function chooseProvider(id: string, protocol: string | undefined, ctx: AppCommandContext): Promise<void> {
-  return queueProviderChange(() => chooseProviderNow(id, protocol, ctx));
-}
-
-async function chooseProviderNow(id: string, protocol: string | undefined, ctx: AppCommandContext): Promise<void> {
-  if (runIsGoing(ctx)) {
-    ctx.app.notifyWarn(RUN_GOING, undefined, 'warning');
-    return;
-  }
+async function chooseProviderNow(id: string, protocol: string | undefined, ctx: AppCommandContext, opened?: ProviderSelection): Promise<void> {
+  if (!await refreshForChange(ctx)) return;
+  const before = opened ?? providerSelection(); // an explicit `use` resolves its arguments against the refreshed source
+  if (!stillSelected(before)) { say(ctx, CHANGED); return; }
   const info = providerInfo(id);
   if (info === null) {
     if (listProviders().length === 0) say(ctx, emptyRegistrySentence());
@@ -197,6 +173,7 @@ async function chooseProviderNow(id: string, protocol: string | undefined, ctx: 
     return;
   }
   if (active && storedOffered && config.get('protocol') === wanted) {
+    ctx.providerSelected?.(id);
     ctx.app.notify(`Already using ${name} (${protocolIdOf(wanted)}).`);
     return;
   }
@@ -205,15 +182,14 @@ async function chooseProviderNow(id: string, protocol: string | undefined, ctx: 
   const origin = originOf(resolveBaseUrl(id, wanted));
   // a key that cannot be read is no key (the sentence below says so); never an unhandled rejection: the picker does not await this function
   await loadApiKey(id, origin).catch(() => '');
-  if (runIsGoing(ctx)) {
-    ctx.app.notifyWarn(RUN_GOING, undefined, 'warning'); // a run started while the key was read
-    return;
-  }
+  if (!await refreshForChange(ctx)) return;
+  if (!stillSelected(before)) { say(ctx, CHANGED); return; }
   if (!active) {
     config.set('provider', id);
     config.set('model', info.defaultModel); // another provider gets its own default model; the same provider keeps its model (O2, Q1)
   }
   if (config.get('protocol') !== wanted) config.set('protocol', wanted);
+  ctx.providerSelected?.(id);
   ctx.app.notify(`Provider: ${name} (${protocolIdOf(wanted)})`);
   if (!active && info.defaultModel === '') ctx.app.notify(`${name} names no default model: choose one with /model.`);
   if (origin !== null && keyRequired(authModeFor(id, wanted)) && getApiKey(id, origin) === '') say(ctx, missingKeySentence(id, name, origin));
@@ -224,7 +200,11 @@ export async function providerCommand(args: string[], ctx: AppCommandContext): P
   const sub = args[0];
   if (sub === undefined || sub === 'list') {
     if (args.length > 1) { ctx.app.notify(PROVIDER_USAGE); return; }
-    showProviderMenu(ctx);
+    await queueProviderChange(async () => {
+      // Share the /login, /logout and selection queue. Check inside it: a run may
+      // have started since the user asked. During a run the list remains read-only.
+      if (runIsGoing(ctx) || await refreshWhileIdle(ctx)) showProviderMenu(ctx);
+    });
     return;
   }
   if (sub === 'use') {
@@ -232,14 +212,7 @@ export async function providerCommand(args: string[], ctx: AppCommandContext): P
     await chooseProvider(args[1], args[2], ctx);
     return;
   }
-  if (sub === 'add' || sub === 'remove' || sub === 'import' || sub === 'set-url') {
-    ctx.app.notify(`/provider ${sub} is a terminal command for now: run codeep provider ${sub} in a terminal (codeep provider help lists what it takes).`);
-    return;
-  }
-  if (sub === 'edit') {
-    const where = installedProviderFileState()?.path;
-    ctx.app.notify(`There is no /provider edit: edit ${where === undefined ? 'providers.json' : safeText(where, 300)} by hand, or change an address with codeep provider set-url <id> <address> in a terminal.`);
-    return;
-  }
+  const { handleProviderWizard } = await import('./providerWizard.js');
+  if (await handleProviderWizard(args, ctx)) return;
   ctx.app.notify(PROVIDER_USAGE);
 }

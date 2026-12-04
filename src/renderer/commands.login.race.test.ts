@@ -42,6 +42,7 @@ vi.mock('@napi-rs/keyring', () => {
 });
 
 import { handleCommand, type AppCommandContext } from './commands';
+import { loginCommand } from './commands/loginMenu';
 import { clearApiKey, config, getApiKey, loadStoredApiKey, setApiKey } from '../config/index';
 import { resetProviderSource, setProviderSource } from '../config/providerRegistry';
 import type { ProviderConfig } from '../providers/index';
@@ -131,16 +132,18 @@ describe('/logout of the provider in use, then /login of the provider it switche
     const loggedOut = logout!('other-x');
     await flush();
     expect(keyring.readsHeld).toBe(1);
-    // /login of keyed-x with a NEW key while that read is still in flight
-    await handleCommand('login', [], ctx);
-    expect(login).not.toBeNull();
-    const loggedIn = login!({ providerId: 'keyed-x', apiKey: 'sk-NEW-keyed-0123456789' });
+    // A live /login waits to open against the new choice, not the old one.
+    ctx.refreshProviderFile = async () => {};
+    const opening = loginCommand(ctx);
     await flush();
+    expect(login).toBeNull();
     // the held read answers (with the value it started with: the OLD key), then everything settles; bounded
     keyring.holdRead = '';
     for (let i = 0; i < 12 && keyring.held.length > 0; i++) { keyring.held.shift()!(); await flush(); }
     await loggedOut;
-    await loggedIn;
+    await opening;
+    expect(login).not.toBeNull();
+    await login!({ providerId: 'keyed-x', apiKey: 'sk-NEW-keyed-0123456789' });
     await flush();
     expect(notices).toEqual(['Logged out from Name of other-x', 'Switched to Name of keyed-x', 'Logged in successfully']);
     expect(config.get('provider')).toBe('keyed-x');

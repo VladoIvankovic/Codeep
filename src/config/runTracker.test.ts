@@ -3,7 +3,7 @@
  * falls to 0; the newest deferred swap wins; a run that throws leaves no count behind; the work that follows a swap is done before the next run starts.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SETTLE_LIMIT_MS, activeRunCount, applyWhenIdle, cancelDeferredChange, hasDeferredChange, resetRunTracker, trackRun, whenSettled } from './runTracker';
+import { SETTLE_LIMIT_MS, activeRunCount, applyWhenIdle, cancelDeferredChange, hasDeferredChange, resetRunTracker, setRunPreflight, trackRun, whenSettled } from './runTracker';
 
 beforeEach(() => { resetRunTracker(); });
 afterEach(() => { resetRunTracker(); });
@@ -79,6 +79,54 @@ describe('trackRun', () => {
     expect(applyWhenIdle({ swap: () => { swapped++; } })).toBe('deferred');
     await tick();
     expect(swapped).toBe(0);
+  });
+});
+
+describe('interactive preflight', () => {
+  it('runs while idle; concurrent callers await the same check and nested turns retain that source', async () => {
+    const read = gate();
+    let source = 'old';
+    const check = vi.fn(async () => {
+      expect(activeRunCount()).toBe(0);
+      expect(applyWhenIdle({ swap: () => { source = 'reviewed'; } })).toBe('applied');
+      await read.promise;
+    });
+    setRunPreflight(check);
+    const turn = vi.fn(() => source);
+    const outer = trackRun(() => trackRun(turn));
+    const concurrent = trackRun(turn);
+    expect(activeRunCount()).toBe(2);
+    expect(applyWhenIdle({ swap: () => { source = 'next'; } })).toBe('deferred');
+    expect(turn).not.toHaveBeenCalled();
+    read.open();
+    await expect(Promise.all([outer, concurrent])).resolves.toEqual(['reviewed', 'reviewed']);
+    expect(check).toHaveBeenCalledOnce();
+    expect(source).toBe('next');
+  });
+
+  it('a failed preflight admits none of its waiters and a later idle run can retry', async () => {
+    const read = gate();
+    const check = vi.fn<() => Promise<void>>().mockImplementationOnce(async () => { await read.promise; }).mockResolvedValue(undefined);
+    setRunPreflight(check);
+    const send = vi.fn();
+    const results = Promise.allSettled([trackRun(send), trackRun(send)]);
+    read.fail('selection changed');
+    expect(await results).toEqual(Array(2).fill({ status: 'rejected', reason: new Error('selection changed') }));
+    expect(send).not.toHaveBeenCalled();
+    expect(activeRunCount()).toBe(0);
+    await trackRun(send);
+    expect(send).toHaveBeenCalledOnce();
+    expect(check).toHaveBeenCalledTimes(2);
+  });
+
+  it('a synchronous admission refusal never reserves the registry', async () => {
+    setRunPreflight(() => { throw new Error('provider update in progress'); });
+    const send = vi.fn();
+    const run = trackRun(send);
+    expect(activeRunCount()).toBe(0);
+    expect(applyWhenIdle({ swap() {} })).toBe('applied');
+    await expect(run).rejects.toThrow('provider update in progress');
+    expect(send).not.toHaveBeenCalled();
   });
 });
 

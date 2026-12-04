@@ -11,7 +11,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const started = vi.hoisted(() => ({ calls: [] as Array<[string, string[]]>, hosts: [] as Array<string | undefined>, sameEnv: [] as boolean[] }));
+const started = vi.hoisted(() => ({ finish: null as null | ((error: Error | null) => void), hold: false, calls: [] as Array<[string, string[]]>, hosts: [] as Array<string | undefined>, sameEnv: [] as boolean[] }));
 vi.mock('child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('child_process')>();
   const execFile = vi.fn((file: string, args: string[], options: { env?: Record<string, string | undefined> } | undefined, callback?: (error: Error | null) => void) => {
@@ -19,7 +19,8 @@ vi.mock('child_process', async (importOriginal) => {
     started.hosts.push(options?.env?.OLLAMA_HOST);
     // the rest of the environment is this process's (PATH, HOME, ...): only OLLAMA_HOST is set
     started.sameEnv.push(options?.env !== undefined && options.env.PATH === process.env.PATH && options.env.HOME === process.env.HOME);
-    callback?.(null);
+    started.finish = callback ?? null;
+    if (!started.hold) callback?.(null);
   });
   return { ...actual, execFile, default: { ...actual, execFile } };
 });
@@ -59,7 +60,7 @@ function ctxWith(): { ctx: AppCommandContext; notices: string[]; selects: Array<
 
 const ollamaText = (id: string, baseUrl: string): string => JSON.stringify({ schemaVersion: 1, providers: [{ id, name: id, kind: 'ollama', protocols: [{ protocol: 'openai-chat', baseUrl }] }] });
 
-beforeEach(() => { started.calls.length = 0; started.hosts.length = 0; started.sameEnv.length = 0; config.set('protocol', 'openai'); });
+beforeEach(() => { started.hold = false; started.finish = null; started.calls.length = 0; started.hosts.length = 0; started.sameEnv.length = 0; config.set('protocol', 'openai'); });
 afterEach(() => {
   resetProviderSource();
   config.set('provider', saved.provider);
@@ -152,6 +153,42 @@ describe('/model pull, browse and rm: a provider the user defines is judged by I
     expect(started.calls).toEqual([['ollama', ['pull', 'm']], ['ollama', ['rm', 'm']]]);
     // the port of the provider's address, not the program's default 11434 (3.5a E-2 closed)
     expect(started.hosts).toEqual(['http://127.0.0.1:11999', 'http://127.0.0.1:11999']);
+  });
+
+  it.each([
+    ['a run is going', 'qwen ready \u2014 use /model to select it'],
+    ['another model is selected', 'qwen ready \u2014 use /model to select it'],
+    ['another provider is selected', 'qwen ready'],
+  ])('a pull that ends while %s still says its result, success and failure', async (what, ready) => {
+    for (const error of [null, new Error('disk full')]) {
+      config.set('provider', 'ollama');
+      config.set('model', 'before');
+      migratedFile('http://localhost:11434');
+      const run = ctxWith();
+      let going = false;
+      run.ctx.isAgentRunning = () => going;
+      started.hold = true;
+      await handleCommand('model', ['pull', 'qwen'], run.ctx);
+      if (what === 'a run is going') going = true;
+      else if (what === 'another model is selected') config.set('model', 'after');
+      else config.set('provider', 'anthropic');
+      started.finish!(error);
+      expect(run.notices.slice(1)).toEqual([error ? 'Pull of qwen failed: disk full' : `\u2713 ${ready}`]);
+    }
+  });
+
+  it('/model browse rechecks the provider file before acting on a pick; a replaced local daemon gets no pull', async () => {
+    const source = (port: number) => sourceFromTexts({ 'my-local': ollamaText('my-local', `http://localhost:${port}/v1`) });
+    setProviderSource(source(11999));
+    config.set('provider', 'my-local');
+    const run = ctxWith();
+    let moved = false;
+    run.ctx.refreshProviderFile = async () => { if (moved) setProviderSource(source(12000)); };
+    await handleCommand('model', ['browse'], run.ctx);
+    moved = true;
+    await run.selects[0].onPick(run.selects[0].items[0]);
+    expect(started.calls).toEqual([]);
+    expect(run.notices.at(-1)).toContain('Run /model again.');
   });
 
   it('/model browse: picking a model pulls it on this machine only when the address is local', async () => {

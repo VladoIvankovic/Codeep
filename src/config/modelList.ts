@@ -17,7 +17,7 @@
  *     names and descriptions go through `oneLine` and `safeText`; an id equal to a listed entry that is `hidden` or has `replacedBy` is not offered (SCHEMA 8.2);
  *     duplicates are dropped; at most 5000 ids and 8 MB are read. Every id left out is counted.
  *   - Timeouts: 5 s, OpenRouter 10 s (SCHEMA 8.3). A cache of 5 minutes for `kind: openrouter` only, only for a list that was fetched, keyed by (provider, URL,
- *     whether credentials went along); `resetModelListCache` empties it (a key stored or removed, tests).
+ *     signing protocol, whether credentials went along); `resetModelListCache` empties it when keys or the installed source change.
  *
  * Pure in the sense of the package proof: no configuration store, no key store, no keychain, no `process.env` (the environment is an argument), and the network
  * only through the helper of every provider request (config/sameOriginFetch.ts, since step 3.5c2) with the `fetch` the caller passes (the global one by default).
@@ -232,15 +232,19 @@ async function readCapped(response: Response, max: number): Promise<string | nul
 }
 
 const cache = new Map<string, { readonly at: number; readonly list: CleanedList }>();
+let generation = 0;
+/** Also invalidates a picker or request for the same id/URL when its credentials changed. */
+export const modelListGeneration = (): number => generation;
 
-/** Empties the cache of fetched OpenRouter lists (a key was stored or removed: /login, /logout; tests). */
+/** Retire the whole cache on a source or key change, including writes from fetches still in flight. */
 export function resetModelListCache(): void {
+  generation++;
   cache.clear();
 }
 
 /**
  * Fetches, reads and cleans the model list of `target` with these `headers` (modelListHeaders). GET, no body. A fetched list of a `kind: openrouter` provider is kept
- * for 5 minutes under (provider, URL, whether credentials went along); a failure is never kept.
+ * for 5 minutes under (provider, URL, signing protocol, whether credentials went along); a failure is never kept.
  */
 export async function fetchModelList(
   provider: ProviderConfig,
@@ -249,7 +253,7 @@ export async function fetchModelList(
   fetchImpl?: ModelListFetch,
   now: () => number = Date.now,
 ): Promise<ModelListResult> {
-  return (await fetchModelListAnswer(provider, target, headers, fetchImpl, now)).result;
+  return (await fetchModelListAnswer(provider, target, headers, { fetchImpl, now })).result;
 }
 
 /** What `fetchModelList` answered, and the redirect it did not follow (null when none): the Ollama health check says a refused redirect in its own sentence (step 3.5c2 O6). */
@@ -263,11 +267,11 @@ export async function fetchModelListAnswer(
   provider: ProviderConfig,
   target: ModelListTarget,
   headers: ModelListHeaders,
-  fetchImpl?: ModelListFetch,
-  now: () => number = Date.now,
+  { fetchImpl, now = Date.now, cacheIf }: { fetchImpl?: ModelListFetch; now?: () => number; cacheIf?: () => boolean } = {},
 ): Promise<ModelListAnswer> {
   const answer = (result: ModelListResult, refused: RedirectRefusal | null = null): ModelListAnswer => ({ result, refused });
-  const cacheKey = JSON.stringify([provider.id, target.url, headers.credentialsSent]);
+  const started = generation;
+  const cacheKey = JSON.stringify([provider.id, target.url, target.signer.protocol, headers.credentialsSent]);
   if (provider.kind === 'openrouter') {
     const hit = cache.get(cacheKey);
     if (hit !== undefined && now() - hit.at < MODEL_LIST_CACHE_MS) return answer({ ok: true, list: hit.list, fromCache: true });
@@ -316,6 +320,6 @@ export async function fetchModelListAnswer(
   if (entries === null) return answer({ ok: false, reason: 'the answer is not a model list' });
   const list = cleanModelList(provider.kind, entries, provider.models.list);
   if (list.models.length === 0) return answer({ ok: false, reason: entries.length === 0 ? EMPTY_LIST_REASON : 'no usable model id in the list' });
-  if (provider.kind === 'openrouter') cache.set(cacheKey, { at: now(), list });
+  if (provider.kind === 'openrouter' && started === generation && (cacheIf?.() ?? true)) cache.set(cacheKey, { at: now(), list });
   return answer({ ok: true, list, fromCache: false });
 }

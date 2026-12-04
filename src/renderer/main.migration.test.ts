@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import type { runLoginFlow } from './loginFlow';
 
 const ui = vi.hoisted(() => ({
   options: null as null | Record<string, unknown>,
@@ -42,15 +43,14 @@ vi.mock('../utils/logger', async (importOriginal) => ({
 // What the key loaders saw: the registry at the moment they were called, and the arguments
 const world = vi.hoisted(() => ({
   key: 'test-key',
-  logins: [] as Array<{ providers: Array<Record<string, unknown>> }>,
+
   loads: [] as Array<{ call: string; ids: readonly string[]; args: unknown[]; at: number }>,
   clock: 0,
   registry: null as null | { providerIds(): readonly string[] },
 }));
 vi.mock('../config/providerRegistry', async (importOriginal) => importOriginal<typeof import('../config/providerRegistry')>());
-vi.mock('./loginFlow', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./loginFlow')>()),
-  runLoginFlow: vi.fn(async (options: { providers: Array<Record<string, unknown>> }) => { world.logins.push(options); return 'sk-test-0123456789'; }),
+vi.mock('./loginFlow', () => ({
+  runLoginFlow: vi.fn<typeof runLoginFlow>().mockResolvedValue('configured'),
 }));
 vi.mock('../config/index', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../config/index')>()),
@@ -159,7 +159,7 @@ beforeEach(() => {
   ui.options = null;
   ui.calls = [];
   world.key = 'test-key';
-  world.logins.length = 0;
+
   world.loads.length = 0;
   world.clock = 0;
   stdout = [];

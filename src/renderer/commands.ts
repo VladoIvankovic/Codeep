@@ -43,6 +43,7 @@ import { AppExecutionContext, runSkill, runCommandChain } from './agentExecution
 import { loadProjectIntelligence, saveProjectIntelligence, INTELLIGENCE_NOT_SAVED } from '../utils/projectIntelligence';
 import { ollamaSubcommand, showModelMenu } from './commands/modelMenu';
 import { providerCommand } from './commands/providerMenu';
+import { queueProviderChange, refreshForChange } from './commands/providerCommandState';
 import { loginCommand, logoutCommand } from './commands/loginMenu';
 import { parseKeepRecent, joinSessionName, parseTaskAddArgs, formatTaskList, formatMemoryList, formatStatsReport, parsePromptArgs, formatMcpReloadReport, formatMcpResourcesList, formatMcpResourceRead, formatMcpPromptsList, formatMcpPromptResult, formatMcpServerList, formatCloudSessionLabel, formatMeSyncReport, formatUndoAllReport, formatMeLearnResult, formatMeInitResult, formatSkillsShow, formatSkillsBrowseEmpty, formatSkillsPublishResult } from './commands/helpers';
 import { resolveCommand } from './commands/registry';
@@ -74,6 +75,10 @@ function tellCloudRefusal(ctx: AppCommandContext, refused: CloudRefusal): void {
 // ─── Extended context for command handlers ────────────────────────────────────
 
 export interface AppCommandContext extends AppExecutionContext {
+  /** Records the provider chosen in this TUI, never a value merely observed in shared config. */
+  providerSelected?: (id: string) => void;
+  /** Re-read the interactive session's provider definitions at a command boundary. */
+  refreshProviderFile?: () => Promise<import('../config/providerReload').ReloadResult | void>;
   sessionId: string;
   /** Switch the conversation. Also records it as config's currentSessionId,
    *  which autosave and the next launch read. */
@@ -146,8 +151,12 @@ export async function handleCommand(
       if (args[0]) {
         const profileMatch = loadProfile(args[0]);
         if (profileMatch) {
-          applyProfileForThisRun(profileMatch);
-          ctx.app.notify(`${profileMatch.name}: ${profileMatch.provider} / ${profileMatch.model}`);
+          await queueProviderChange(async () => {
+            if (!await refreshForChange(ctx)) return;
+            applyProfileForThisRun(profileMatch);
+            if (config.get('provider') === profileMatch.provider) ctx.providerSelected?.(profileMatch.provider);
+            ctx.app.notify(`${profileMatch.name}: ${profileMatch.provider} / ${profileMatch.model}`);
+          });
           break;
         }
       }
@@ -1027,12 +1036,12 @@ Format: use headers per category, only include categories where you found issues
 
     case 'login': {
       // step 3.5c3b: the items, the panel's callback and every sentence are in commands/loginMenu.ts
-      loginCommand(ctx);
+      await loginCommand(ctx);
       break;
     }
 
     case 'logout': {
-      logoutCommand(ctx);
+      await logoutCommand(ctx);
       break;
     }
 
@@ -1232,6 +1241,7 @@ Format: use headers per category, only include categories where you found issues
         ctx.app.notify(`The checkpoint's provider \`${cp.provider}\` cannot be selected; staying on ${getCurrentProvider().name}.`);
         providerKept = true;
       }
+      if (!providerKept && cp.provider) ctx.providerSelected?.(cp.provider);
       const shownProvider = providerKept ? getCurrentProvider().id : cp.provider;
       const cpModel = providerKept ? (config.get('model') as string) : cp.model && (replacementFor(config.get('provider'), cp.model) ?? cp.model);
       if (!providerKept && cpModel && cpModel !== (config.get('model') as string)) config.set('model', cpModel);

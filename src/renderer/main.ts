@@ -9,11 +9,15 @@
 import { App, Message } from './App';
 import { StatusInfo } from './components/Status';
 import { runLoginFlow } from './loginFlow';
+import { firstRunProviders } from './firstRunProviders';
+import { setRunPreflight } from '../config/runTracker';
+import { hasPendingProviderChange } from './commands/providerCommandState';
+import { resetModelListCache } from '../config/modelList';
 import { chat, setProjectContext } from '../api/index';
 import { getZaiVisionConfig, getMinimaxMcpConfig, callZaiVisionApi, callMinimaxApi } from '../utils/mcpIntegration';
 import {
   config,
-  keyOriginOf,
+
   loadApiKey,
   loadAllApiKeys,
   getCurrentProvider,
@@ -39,7 +43,7 @@ import {
   ProjectContext,
 } from '../utils/project';
 import { getCurrentVersion, checkForUpdates, getUpdateInstructions } from '../utils/update';
-import { listProviders, providerInfo, resolveFor } from '../config/providerRegistry';
+import { providerInfo, resolveFor } from '../config/providerRegistry';
 import { OLLAMA_HEALTH_INTERVAL_MS, shouldCheckOllamaHealth, shouldOfferOllama } from './ollamaWatch';
 import { onLearnedNotice } from '../api/selfCorrection';
 import { displayTier } from '../providers/index';
@@ -93,6 +97,8 @@ let projectContext: ProjectContext | null = null;
 let hasWriteAccess = false;
 /** Rewrites the welcome block from the current state; set once the App is up. */
 let refreshWelcome: () => void = () => {};
+let refreshProviderFile: AppCommandContext['refreshProviderFile'];
+let selectedInTui: string;
 let sessionId = getCurrentSessionId();
 let app: App;
 /** Human-readable session name derived from the first user message */
@@ -244,6 +250,8 @@ function setPendingInteractive(pending: PendingInteractiveContext | null): void 
 function makeCtx(): AppCommandContext {
   return {
     app,
+    refreshProviderFile,
+    providerSelected: id => { selectedInTui = id; },
     projectPath,
     projectContext,
     hasWriteAccess,
@@ -510,9 +518,20 @@ async function handleCommand(command: string, args: string[]): Promise<void> {
 
 // ─── Login flow (full-screen, pre-app) ───────────────────────────────────────
 
-async function showLoginFlow(): Promise<string | null> {
-  const providers = listProviders().map(p => ({ id: p.id, name: p.name, description: p.description, subscribeUrl: p.keyUrl, noApiKey: p.noApiKey }));
-  return runLoginFlow({ providers, setProvider, setApiKey: (key, providerId) => setApiKey(key, providerId, keyOriginOf(providerId)), hint: syncKeysLoginHint() });
+const setupProviders = () => firstRunProviders(config.get('provider'), config.get('protocol'));
+
+async function showLoginFlow() {
+  return runLoginFlow({
+    providers: setupProviders(),
+    rereadProviders: async () => {
+      const { status } = await reloadProviders(undefined, { onlyIfChanged: true, reconcile: false });
+      if (status !== 'applied' && status !== 'unchanged') throw new Error('Provider selection is not ready');
+      return setupProviders();
+    },
+    setProvider: id => config.get('provider') === id || setProvider(id),
+    setApiKey,
+    hint: syncKeysLoginHint(),
+  });
 }
 
 // ─── Session picker ───────────────────────────────────────────────────────────
@@ -798,25 +817,25 @@ Commands (in chat):
   // which until now left it syncing, unlisted, and impossible to revoke.
   ensureDeviceRegistered();
   const activeProvider = config.get('provider');
-  let apiKey: string | null = await loadApiKey(activeProvider, keyOriginOf(activeProvider));
+  const choices = setupProviders();
+  const target = choices.find(p => p.id === activeProvider)?.target;
+  const hasKey = !!(target && await loadApiKey(activeProvider, target.origin));
   // A variable of the provider that is set but not approved for the address it sends to (SCHEMA 16.3): said once, with the command that approves it (step 3.4 L8, L16)
   const envNotice = envApprovalNotice(activeProvider);
 
-  if (!apiKey && providerInfo(config.get('provider'))?.noApiKey !== true) {
-    if (listProviders().length === 0) {
-      // Nothing to log in to: providers.json cannot be read (or lists no provider), so the registry is empty, and a login screen with no provider to pick is a dead end. Carry on to
-      // the TUI, which shows the notice (the path and why) in its welcome block; the file is never changed by Codeep, so the user fixes it and starts again (the wizard is step 3.5d).
-    } else {
-      if (configNotice !== null) console.log(`\n${configNotice}`);
-      if (envNotice !== null) console.log(`\n${envNotice}`);
-      if (providerNotice !== null) { console.log(`\n${providerNotice}`); providerNoticeShown = true; }
-      const newKey = await showLoginFlow();
-      if (!newKey) { console.log('\nSetup cancelled.'); process.exit(0); }
-      apiKey = newKey;
+  if (!choices.some(p => p.target)) {
+    providerNotice ??= 'No usable provider. Use /provider add or fix providers.json and reopen /provider.';
+  } else if (!target || (target.keyMode === 'required' && !hasKey)) {
+    if (configNotice !== null) console.log(`\n${configNotice}`);
+    if (envNotice !== null) console.log(`\n${envNotice}`);
+    if (providerNotice !== null) { console.log(`\n${providerNotice}`); providerNoticeShown = true; }
+    const result = await showLoginFlow();
+    if (result === 'cancelled') { console.log('\nSetup cancelled.'); process.exit(0); }
+    if (result === 'unavailable') {
+      providerNotice = 'No usable provider. Fix providers.json and reopen /provider.';
+      providerNoticeShown = false;
     }
   }
-  // A provider that needs no key (Ollama, a custom endpoint) is not asked for one above; nothing below reads `apiKey`, and no request
-  // carries a stand-in for it any more (SCHEMA 21 #12, 3.3e).
 
   const isProject = isProjectDirectory(projectPath);
   const hasRead = hasReadPermission(projectPath);
@@ -888,9 +907,10 @@ Commands (in chat):
   const notices: string[][] = [];
   // About providers.json (step 3.5b1 O1): unreadable, read only, providers that are not used, errors; since step 3.6a also the migration that created it (or could not), and an
   // OPENAI_BASE_URL that the file does not follow. One notice, not repeated when the login screen above has shown it already.
+  let providerLines: string[] | null = null;
   if (providerNotice !== null && !providerNoticeShown) {
     const [first, ...more] = providerNotice.split('\n');
-    notices.push([`  ⚠  ${first}`, ...more.map((line) => `     ${line}`)]);
+    providerLines = [`  ⚠  ${first}`, ...more.map((line) => `     ${line}`)];
   }
   if (projectPath) {
     try {
@@ -957,7 +977,7 @@ Commands (in chat):
       // A sync token, as `/account` and `codeep account sync` decide it: a
       // GitHub id without one (an older link) cannot sync anything.
       accountLinked: !!getSyncToken(),
-      notices,
+      notices: providerLines === null ? notices : [providerLines, ...notices],
     });
   };
   app.addMessage({ role: 'welcome', content: currentWelcome() });
@@ -966,6 +986,28 @@ Commands (in chat):
   // (configWatch.ts). The watch starts here, with the TUI: review, hook
   // and account have all returned by now.
   refreshWelcome = () => app.updateWelcome(currentWelcome());
+  const refresh = async () => {
+    // Do not copy the startup environment notice (it can contain a full address)
+    // into a persisted chat message. The picker only reports the file and selection.
+    const result = await reloadProviders(undefined, { onlyIfChanged: true, envNotice: false });
+    if (result.status !== 'applied') return result;
+    resetModelListCache();
+    providerLines = null; // startup diagnostics belong to the old file
+    refreshWelcome(); // a display-name change writes no setting to trigger watchConfig
+    // An unreadable file gets its reason and recovery steps instead of a picker.
+    if (result.notice !== null && result.state.kind !== 'unreadable') app.addMessage({ role: 'system', content: result.notice });
+    return result;
+  };
+  refreshProviderFile = refresh;
+  selectedInTui = config.get('provider');
+  setRunPreflight(() => {
+    // Refuse synchronously, before trackRun reserves the registry. Awaiting the panel queue here could make a reload defer itself.
+    if (hasPendingProviderChange()) throw new Error('Provider update in progress. Submit again when it finishes.');
+    return refresh().then(result => {
+      // Another CLI may already have reconciled the shared selection: in that case our reload has no switch of its own to report.
+      if (result.switched || config.get('provider') !== selectedInTui) throw new Error('Provider changed. Choose it in /provider and submit again; this request was not sent.');
+    });
+  });
   welcomeWatch = watchConfig(config, () => refreshWelcome());
   process.on('exit', () => welcomeWatch?.stop());
 
@@ -1068,7 +1110,7 @@ Commands (in chat):
   }
 
   if (configNotice !== null) app.notify(configNotice, 8000);
-  if (envNotice !== null && apiKey) app.notify(envNotice, 8000);
+  if (envNotice !== null && hasKey) app.notify(envNotice, 8000);
 
   // Check for updates in background — show notify if new version available
   checkForUpdates().then(info => {
@@ -1225,6 +1267,7 @@ async function gracefulShutdown() {
   // would draw over the restored terminal.
   omarchyTheme?.stop();
   welcomeWatch?.stop();
+  setRunPreflight(null);
 
   // Now restore terminal after agent has fully stopped
   if (app) app.stop();

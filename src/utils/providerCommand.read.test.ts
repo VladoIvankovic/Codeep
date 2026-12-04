@@ -428,6 +428,7 @@ describe('usage, help and the yes table', () => {
     expect(await run(['--help'])).toMatchObject({ code: 0, out: [PROVIDER_USAGE] });
     expect(PROVIDER_USAGE).toContain('needs --yes');
     expect(PROVIDER_USAGE).toContain('never moves a stored key');
+    expect(PROVIDER_USAGE).toContain('The TUI rereads it before a run starts from idle; open /provider to review changes.');
     expect(PROVIDER_USAGE).toContain('not locked out of each other');
     const unknown = await run(['frobnicate']);
     expect(unknown.code).toBe(2);

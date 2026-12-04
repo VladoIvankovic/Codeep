@@ -33,6 +33,7 @@ beforeEach(() => {
     if (next === undefined) throw new TypeError('fetch failed');
     return next();
   });
+  config.set('provider', 'box-tags');
   config.set('protocol', 'openai');
 });
 afterEach(async () => {
@@ -119,6 +120,22 @@ describe('the health check', () => {
     expect(asked.map((a) => a.url)).toEqual([`${BOX}/api/tags`, `${BOX}/api/tags`]);
   });
 
+  it('does not report a late failure or carry offline state across a provider change', async () => {
+    const notices: string[] = [];
+    const tick = ollamaHealthCheck((t) => notices.push(t));
+    let finish!: (r: Response) => void;
+    const held = new Promise<Response>((resolve) => { finish = resolve; });
+    const fetch = vi.fn().mockReturnValueOnce(held).mockResolvedValueOnce(list(['fresh'])());
+    vi.stubGlobal('fetch', fetch);
+    const old = tick('box-tags');
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    config.set('provider', 'box-own');
+    await tick('box-own');
+    finish(new Response(null, { status: 500 }));
+    await old;
+    expect(notices).toEqual([]);
+  });
+
   it('loads the key ONCE per (provider, origin), then reads the cache; no selected entry: no check and nothing said', async () => {
     const loads = vi.spyOn(configIndex, 'loadApiKey');
     const notices: string[] = [];
@@ -126,10 +143,11 @@ describe('the health check', () => {
     replies = [list(['m1']), list(['m1']), list(['m1'])];
     await tick('box-tags');
     await tick('box-tags');
+    config.set('provider', 'box-own');
     await tick('box-own');
     expect(loads.mock.calls).toEqual([['box-tags', BOX], ['box-own', BOX]]);
     config.set('protocol', 'anthropic');
-    await tick('box-tags');
+    await tick('box-own');
     expect(asked).toHaveLength(3);
     expect(notices).toEqual([]);
   });

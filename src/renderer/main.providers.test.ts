@@ -7,7 +7,7 @@
  * login screen with no provider to pick.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { sourceFromTexts } from '../providers/wiring/cloneSource';
@@ -43,7 +43,7 @@ vi.mock('../utils/logger', async (importOriginal) => ({
 // What the key loaders saw: the registry at the moment they were called, and the arguments
 const world = vi.hoisted(() => ({
   key: 'test-key',
-  logins: [] as Array<{ providers: Array<Record<string, unknown>> }>,
+  logins: [] as import('./loginFlow').LoginFlowOptions[],
   loads: [] as Array<{ call: string; ids: readonly string[]; args: unknown[]; at: number }>,
   clock: 0,
   registry: null as null | { providerIds(): readonly string[] },
@@ -51,7 +51,7 @@ const world = vi.hoisted(() => ({
 vi.mock('../config/providerRegistry', async (importOriginal) => importOriginal<typeof import('../config/providerRegistry')>());
 vi.mock('./loginFlow', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./loginFlow')>()),
-  runLoginFlow: vi.fn(async (options: { providers: Array<Record<string, unknown>> }) => { world.logins.push(options); return 'sk-test-0123456789'; }),
+  runLoginFlow: vi.fn<typeof import('./loginFlow').runLoginFlow>(async options => { world.logins.push(options); return 'configured'; }),
 }));
 vi.mock('../config/index', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../config/index')>()),
@@ -221,6 +221,156 @@ describe('the TUI: the source is chosen before any key is loaded', () => {
     expect(count(welcome(), `Codeep 4 created ${providersFile()} with the 24 built-in providers`)).toBe(1);
     expect(stderr.join('')).not.toContain('Codeep 4 created');
     expect(stdout.join('')).not.toContain('Codeep 4 created');
+  });
+
+  const openPicker = (args: string[] = []): Promise<void> => (ui.options!.onCommand as (cmd: string, args: string[]) => Promise<void>)('provider', args);
+  const pickerKeys = (): string[] => (called('showSelect').at(-1)!.args[1] as Array<{ key: string }>).map(item => item.key);
+
+  it('an idle /provider picks up an atomic save, even with the same size and timestamp; identical bytes leave the registry alone', async () => {
+    writeProviders(provider('acme', { name: 'Old label' }));
+    const time = new Date('2026-01-01T12:00:00Z');
+    utimesSync(providersFile(), time, time);
+    const { registry } = await launch();
+    const before = registry.currentProviderSource();
+    const next = providersFile() + '.tmp';
+    writeFileSync(next, readFileSync(providersFile(), 'utf8').replace('Old label', 'New label'));
+    utimesSync(next, time, time);
+    renameSync(next, providersFile());
+    await openPicker(['list']);
+    expect(pickerKeys()).toEqual(['acme']);
+    expect(called('showSelect').at(-1)!.args[1]).toMatchObject([{ label: 'New label' }]);
+    expect(welcome()).toContain('New label');
+    const changed = registry.currentProviderSource();
+    expect(changed).not.toBe(before);
+    await openPicker();
+    expect(registry.currentProviderSource()).toBe(changed);
+  });
+
+  it('during a tracked run the picker lists the installed source; reopening after the run applies the change and announces the switch', async () => {
+    writeProviders(provider('acme'));
+    const { config } = await launch();
+    const { trackRun } = await import('../config/runTracker');
+    await trackRun(async () => {
+      writeProviders(provider('beta'));
+      await openPicker();
+      expect(pickerKeys()).toEqual(['acme']);
+      expect(config.config.get('provider')).toBe('acme');
+    });
+    await openPicker();
+    expect(pickerKeys()).toEqual(['beta']);
+    expect(config.config.get('provider')).toBe('beta');
+    expect(called('addMessage').map(call => call.args[0])).toContainEqual({ role: 'system', content: expect.stringContaining('Codeep switched from acme (acme-model) to beta (beta-model)') });
+  });
+
+  it('an invalid or removed file leaves no providers, not a built-in fallback; restoring the file recovers without restart or migration', async () => {
+    writeFileSync(providersFile(), '{');
+    const { registry, config } = await launch();
+    expect(welcome()).toContain('invalid JSON');
+    writeProviders(provider('acme'));
+    await openPicker();
+    expect(pickerKeys()).toEqual(['acme']);
+    expect(welcome()).not.toContain('invalid JSON');
+    writeFileSync(providersFile(), '{');
+    await openPicker();
+    expect(registry.providerIds()).toEqual([]);
+    expect(config.config.get('provider')).toBe('acme');
+    rmSync(providersFile());
+    await openPicker();
+    expect(registry.providerIds()).toEqual([]);
+    expect(called('addMessage').at(-1)!.args[0]).toMatchObject({ content: expect.stringContaining('the file no longer exists') });
+    expect(() => readFileSync(providersFile())).toThrow();
+    writeProviders(provider('acme'));
+    await openPicker();
+    expect(pickerKeys()).toEqual(['acme']);
+  });
+
+  describe('live reload at the chat transport', () => {
+    const chatProvider = (id: string, host = id) => provider(id, { protocols: [{ ...entry(host), auth: 'bearer-optional' }] });
+    const submit = (text: string) => (ui.options!.onSubmit as (message: string) => Promise<void>)(text);
+    function captureFetch(): Request[] {
+      const sent: Request[] = [];
+      vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+        sent.push(new Request(...args));
+        return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+      });
+      return sent;
+    }
+
+    it('sends to the edited address without opening a picker or forwarding the old origin’s key', async () => {
+      writeProviders(chatProvider('acme'));
+      const { config } = await launch();
+      const sent = captureFetch();
+      const oldKey = 'test-key-only-for-acme';
+      try {
+        await config.setApiKey(oldKey, 'acme', 'https://acme.example');
+        await submit('before the edit');
+        expect(sent.map(r => r.url)).toEqual(['https://acme.example/v1/chat/completions']);
+        expect(sent[0].headers.get('authorization')).toBe(`Bearer ${oldKey}`);
+
+        writeProviders(chatProvider('acme', 'moved'));
+        await submit('after the edit');
+        expect(sent.map(r => r.url)).toEqual(['https://acme.example/v1/chat/completions', 'https://moved.example/v1/chat/completions']);
+        expect(sent[1].headers.has('authorization')).toBe(false);
+        expect([...sent[1].headers.values()].join('\n')).not.toContain(oldKey);
+        const body = await sent[1].text();
+        expect(body).not.toContain(oldKey);
+        expect(JSON.parse(body)).toMatchObject({ model: 'acme-model', messages: expect.arrayContaining([{ role: 'user', content: 'after the edit' }]) });
+      } finally {
+        await config.clearApiKey('acme');
+      }
+    });
+
+    it('does not send during an in-flight provider choice, or make that choice fail as busy', async () => {
+      writeProviders(chatProvider('acme'), chatProvider('beta'));
+      const { config } = await launch();
+      const sent = captureFetch();
+      let finishRead!: (key: string) => void;
+      const load = vi.mocked(config.loadApiKey).mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+      const switching = openPicker(['use', 'beta']);
+      try {
+        await vi.waitFor(() => expect(load).toHaveBeenCalledWith('beta', 'https://beta.example'));
+        await submit('not while switching');
+        expect(sent).toHaveLength(0);
+        expect(called('notify').at(-1)?.args[0]).toMatch(/update in progress/i);
+      } finally {
+        finishRead?.('');
+        await switching;
+      }
+      await submit('after the local choice');
+      expect(sent.map(r => r.url)).toEqual(['https://beta.example/v1/chat/completions']);
+    });
+
+    it.each([
+      { change: 'the active provider is removed', external: false },
+      { change: 'another client removes it and already selects the replacement in shared config', external: true },
+    ])('sends nothing when $change; retry sends to the reviewed provider', async ({ external }) => {
+      writeProviders(chatProvider('acme'), chatProvider('beta'));
+      const { config } = await launch();
+      expect(config.config.get('provider')).toBe('acme');
+      const sent = captureFetch();
+      writeProviders(chatProvider('beta'));
+      if (external) {
+        // Bypass this TUI's commands. The saved choice is already valid, so reload has no switch of its own to report.
+        const file = config.config.path;
+        const shared = JSON.parse(readFileSync(file, 'utf8'));
+        writeFileSync(file, JSON.stringify({ ...shared, provider: 'beta', model: 'beta-model', protocol: 'openai' }));
+      }
+      const since = ui.calls.length;
+      await submit('first submit');
+      expect(sent.map(r => r.url)).toEqual([]);
+      expect(JSON.stringify(ui.calls.slice(since))).toMatch(/\/provider\b/);
+      await submit('retry without reviewing');
+      expect(sent).toHaveLength(0);
+
+      await openPicker();
+      expect(pickerKeys()).toEqual(['beta']);
+      const [, items, current, choose] = called('showSelect').at(-1)!.args;
+      expect(current).toBe('beta');
+      await (choose as (item: { key: string }) => Promise<void>)((items as Array<{ key: string }>)[0]);
+      await submit('reviewed retry');
+      expect(sent.map(r => r.url)).toEqual(['https://beta.example/v1/chat/completions']);
+      expect(await sent[0].json()).toMatchObject({ model: 'beta-model', messages: expect.arrayContaining([{ role: 'user', content: 'reviewed retry' }]) });
+    });
   });
 
   it('a source a test put into the registry is kept, also when a providers.json exists', async () => {

@@ -1,317 +1,230 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
-import { runLoginFlow } from './loginFlow';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runLoginFlow, type LoginFlowOptions } from './loginFlow';
+import { firstRunProviders, type LoginFlowProvider, type LoginTarget } from './firstRunProviders';
+import { sourceOfElements } from '../config/providerFile';
+import { resetProviderSource, setProviderSource } from '../config/providerRegistry';
+import { KeyNotStoredError } from '../config/configStore';
 import { Screen } from './Screen';
 import { Input } from './Input';
 import { resetPalette, setPalette } from './palette';
-import { KeyNotStoredError } from '../config/configStore';
 
-/**
- * The first-run setup screens and what redraws them. On the Omarchy box the
- * "Welcome to Codeep — Pick an AI provider" screen kept the old theme's
- * colours after a theme switch, and went blank after the terminal was
- * resized, until a key was pressed.
- */
+const key = 'test-key-1234567890';
+const enter = '\r', esc = '\x1b', down = '\x1b[B';
+const item = (id: string, keyMode: LoginTarget['keyMode'] = 'required', origin = `https://${id}.example`): Extract<LoginFlowProvider, { target: LoginTarget }> => ({
+  id, name: id.toUpperCase(), description: `${id} provider`, target: { protocol: 'openai', origin, keyMode },
+});
+const unavailable = { id: 'off', name: 'Off', description: '', target: null, refusal: 'No usable address.' } as const;
+const defaults = [item('alpha'), item('beta')];
 
-const TEAL = '38;2;0;128;128';
-
-type TestProvider = { id: string; name: string; description: string; noApiKey?: boolean };
-const DEFAULT_PROVIDERS: TestProvider[] = [
-  { id: 'alpha', name: 'Alpha', description: 'The first provider' },
-  { id: 'beta', name: 'Beta', description: 'The second provider' },
-];
-
-function startFlow(
-  save: (key: string) => Promise<void> = async () => {},
-  hint?: string,
-  select: (id: string) => boolean = () => true,
-  providers: TestProvider[] = DEFAULT_PROVIDERS,
-) {
+function start(providers: readonly LoginFlowProvider[] = defaults, hint?: string) {
   const writes: string[] = [];
-  vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => { writes.push(String(chunk)); return true; });
+  vi.spyOn(process.stdout, 'write').mockImplementation(chunk => { writes.push(String(chunk)); return true; });
   const screen = new Screen();
   const input = new Input();
   vi.spyOn(input, 'start').mockImplementation(() => {});
   vi.spyOn(input, 'stop').mockImplementation(() => {});
-  const setApiKey = vi.fn(save);
-  const setProvider = vi.fn(select);
-  const result = runLoginFlow({
-    providers,
-    setProvider,
-    setApiKey,
-    hint,
-    screen,
-    input,
-  });
-  const frame = () => writes.join('');
-  const fresh = () => { writes.length = 0; };
-  return { result, input, frame, fresh, setApiKey, setProvider };
+  const setApiKey = vi.fn<LoginFlowOptions['setApiKey']>().mockResolvedValue(undefined);
+  const setProvider = vi.fn<LoginFlowOptions['setProvider']>().mockReturnValue(true);
+  const rereadProviders = vi.fn<LoginFlowOptions['rereadProviders']>().mockResolvedValue(providers);
+  const result = runLoginFlow({ providers, hint, screen, input, setProvider, setApiKey, rereadProviders });
+  return { result, screen, input, send: (bytes: string) => input.feed(bytes), setApiKey, setProvider, rereadProviders,
+    frame: () => writes.splice(0).join('') };
 }
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
+  return { promise, resolve, reject };
+}
+const flush = () => new Promise<void>(done => setImmediate(done));
 
 afterEach(() => {
   resetPalette();
+  resetProviderSource();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-describe('Ctrl+C and Ctrl+D in setup', () => {
-  // The terminal is in raw mode during setup, so without this Esc on the
-  // provider list was the only way out, and nothing left the key screen.
-  for (const [name, byte] of [['Ctrl+C', '\x03'], ['Ctrl+D', '\x04']] as const) {
-    it(`${name} ends setup from the provider list`, async () => {
-      const { result, input } = startFlow();
-      input.feed(byte);
-      await expect(result).resolves.toBeNull();
-    });
-
-    it(`${name} ends setup from the API-key screen`, async () => {
-      const { result, input, frame } = startFlow();
-      input.feed('\r');
-      expect(frame()).toContain('API');
-      input.feed(byte);
-      await expect(result).resolves.toBeNull();
-    });
-  }
+describe('firstRunProviders reads the installed registry, without choosing another entry', () => {
+  const dual = { id: 'dual', name: 'Dual', protocols: [
+    { protocol: 'openai-chat', baseUrl: 'https://first.example/v1', auth: 'bearer' },
+    { protocol: 'anthropic', baseUrl: 'http://second.example:8080/v1', auth: 'bearer-optional' },
+  ] };
+  it('uses the active protocol, otherwise the starting protocol; omits disabled entries and refuses unstorable ones', () => {
+    setProviderSource(sourceOfElements([dual,
+      { id: 'broken', name: 'Broken', protocols: [{ protocol: 'typo', baseUrl: 'https://broken.example' }] },
+      { id: 'responses', name: 'Responses', protocols: [{ protocol: 'openai-responses', baseUrl: 'https://responses.example' }] },
+      { id: 'local', name: 'Local', protocols: [{ protocol: 'openai-chat', baseUrl: 'http://localhost:8000/v1', auth: 'none' }] },
+    ]));
+    const providers = firstRunProviders('dual', 'anthropic');
+    expect(providers.map(p => p.id)).toEqual(['dual', 'responses', 'local']);
+    expect(providers[0].target).toEqual({ protocol: 'anthropic', origin: 'http://second.example:8080', keyMode: 'optional' });
+    expect(providers[1]).toMatchObject({ target: null, refusal: expect.stringMatching(/Responses/) });
+    expect(providers[2].target).toEqual({ protocol: 'openai', origin: 'http://localhost:8000', keyMode: 'none' });
+    expect(firstRunProviders('other', 'anthropic')[0].target).toEqual({ protocol: 'openai', origin: 'https://first.example', keyMode: 'required' });
+    expect(firstRunProviders('dual', 'invalid')[0].target).toBeNull();
+  });
+  it('does not borrow the origin of the default entry when the selected protocol has no address', () => {
+    setProviderSource(sourceOfElements([{ ...dual, protocols: [dual.protocols[0], { protocol: 'anthropic', baseUrl: '', auth: 'none' }] }]));
+    expect(firstRunProviders('dual', 'anthropic')).toMatchObject([{ id: 'dual', target: null }]);
+  });
 });
 
-describe('the provider picker', () => {
-  it('redraws itself after a resize, which clears the terminal', async () => {
-    const { result, input, frame, fresh } = startFlow();
-    expect(frame()).toContain('Welcome to Codeep');
-    fresh();
-
-    process.stdout.emit('resize');
-    expect(frame()).toContain('\x1b[2J');
-    expect(frame()).toContain('Welcome to Codeep');
-    expect(frame()).toContain('Alpha');
-
-    input.feed('\x1b');
-    await expect(result).resolves.toBeNull();
-  });
-
-  it('repaints in the new colours when the palette changes', async () => {
-    const { result, input, frame, fresh } = startFlow();
-    expect(frame()).not.toContain(TEAL);
-    fresh();
-
-    setPalette({ primary: [0, 128, 128] });
-    expect(frame()).toContain(TEAL);
-    expect(frame()).toContain('Welcome to Codeep');
-
-    input.feed('\x1b');
-    await expect(result).resolves.toBeNull();
-  });
-
-  it('shows the hint it is given, through a redraw, and none otherwise', async () => {
-    // main.ts gives one on a machine linked to codeep.dev (utils/accountSync.ts).
+describe('setup navigation and lifecycle', () => {
+  for (const cancel of [esc, '\x03', '\x04']) {
+    it(`cancels from the picker without writes (${JSON.stringify(cancel)})`, async () => {
+      const f = start(); f.send(cancel);
+      await expect(f.result).resolves.toBe('cancelled');
+      expect(f.setProvider).not.toHaveBeenCalled(); expect(f.setApiKey).not.toHaveBeenCalled();
+      expect(f.rereadProviders).not.toHaveBeenCalled();
+    });
+  }
+  for (const cancel of ['\x03', '\x04']) {
+    it(`cancels during key entry without switching (${JSON.stringify(cancel)})`, async () => {
+      const f = start(); f.send(down); f.send(enter); f.send(key); f.send(cancel);
+      await expect(f.result).resolves.toBe('cancelled');
+      expect(f.setProvider).not.toHaveBeenCalled(); expect(f.setApiKey).not.toHaveBeenCalled();
+    });
+  }
+  it('redraws the current step and linked-machine hint on resize/theme change, and detaches at exit', async () => {
     const hint = 'Keys on codeep.dev: codeep account sync --keys';
-    const linked = startFlow(undefined, hint);
-    expect(linked.frame()).toContain(hint);
-    linked.fresh();
-    process.stdout.emit('resize');
-    expect(linked.frame()).toContain(hint);
-    linked.input.feed('\x1b');
-    await expect(linked.result).resolves.toBeNull();
-    vi.restoreAllMocks();
-
-    const plain = startFlow();
-    expect(plain.frame()).toContain('Welcome to Codeep');
-    expect(plain.frame()).not.toContain('codeep account sync');
-    plain.input.feed('\x1b');
-    await expect(plain.result).resolves.toBeNull();
+    const f = start(defaults, hint); expect(f.frame()).toContain(hint);
+    process.stdout.emit('resize'); expect(f.frame()).toContain('Welcome to Codeep');
+    setPalette({ primary: [0, 128, 128] }); expect(f.frame()).toContain('38;2;0;128;128');
+    f.send(enter); f.frame(); process.stdout.emit('resize'); expect(f.frame()).toContain('ALPHA API Key');
+    resetPalette(); expect(f.frame()).toContain('https://alpha.example');
+    f.send(esc); expect(f.frame()).toContain(hint); f.send(esc); await f.result; f.frame();
+    process.stdout.emit('resize'); setPalette({ primary: [0, 128, 128] }); f.send(enter);
+    expect(f.frame()).toBe(''); expect(f.setProvider).not.toHaveBeenCalled();
   });
-
-  it('stops listening once setup is over', async () => {
-    const { result, input, frame, fresh } = startFlow();
-    input.feed('\x1b');
-    await expect(result).resolves.toBeNull();
-    fresh();
-
-    setPalette({ primary: [0, 128, 128] });
-    process.stdout.emit('resize');
-    expect(frame()).not.toContain('Welcome to Codeep');
+  it.each([{ providers: [] }, { providers: [unavailable] }])('does not start terminal input for an entirely unavailable registry (%#)', async ({ providers }) => {
+    const f = start(providers); await expect(f.result).resolves.toBe('unavailable');
+    expect(f.input.start).not.toHaveBeenCalled(); expect(f.frame()).toBe(''); f.screen.cleanup();
+  });
+  it('marks a refused item and stays on the picker when it is chosen', async () => {
+    const f = start([unavailable, ...defaults]); f.send(enter);
+    expect(f.frame()).toContain('No usable address.'); f.send(key + enter);
+    expect(f.setProvider).not.toHaveBeenCalled(); expect(f.setApiKey).not.toHaveBeenCalled();
+    f.send(down); f.send(enter); expect(f.frame()).toContain('ALPHA API Key'); f.send('\x03'); await f.result;
   });
 });
 
-describe('the API key screen', () => {
-  it('redraws itself after a resize and on a palette change', async () => {
-    const { result, input, frame, fresh, setApiKey } = startFlow();
-    input.feed('\r');
-    expect(frame()).toContain('Alpha API Key');
-    fresh();
-
-    process.stdout.emit('resize');
-    expect(frame()).toContain('Alpha API Key');
-    fresh();
-
-    setPalette({ primary: [0, 128, 128] });
-    expect(frame()).toContain(TEAL);
-    expect(frame()).toContain('Alpha API Key');
-
-    // A key pasted together with its Enter is saved at once.
-    input.feed('test-key-1234567890\r');
-    await expect(result).resolves.toBe('test-key-1234567890');
-    expect(setApiKey.mock.calls).toEqual([['test-key-1234567890', 'alpha']]); // the provider the user picked, named explicitly, once
+describe('local-only configuration', () => {
+  it('requires a nonempty key, handles short-key retries/back, and binds only to the confirmed id/origin', async () => {
+    const network = vi.fn(); vi.stubGlobal('fetch', network);
+    const f = start(); f.send(enter); f.send(enter); f.send('short' + enter);
+    expect(f.frame()).toContain('API key too short'); expect(f.rereadProviders).not.toHaveBeenCalled();
+    f.send(esc); f.send(down); f.send(enter); expect(f.frame()).toContain('https://beta.example');
+    expect(f.setProvider).not.toHaveBeenCalled(); f.send(key + enter); f.send(enter);
+    await expect(f.result).resolves.toBe('configured');
+    expect(f.setApiKey.mock.calls).toEqual([[key, 'beta', 'https://beta.example']]);
+    expect(f.setProvider.mock.calls).toEqual([['beta']]); expect(f.frame()).not.toContain(key);
+    expect(network).not.toHaveBeenCalled();
+  });
+  it('explains a save failure without switching; retry uses the same confirmation rules', async () => {
+    const f = start();
+    f.setApiKey.mockRejectedValueOnce(new KeyNotStoredError('The key was not saved: PRIVATE FILE REQUIRED.'))
+      .mockRejectedValueOnce(new Error(key));
+    f.send(enter); f.send(key + enter); await flush(); expect(f.frame()).toContain('PRIVATE FILE REQUIRED');
+    f.send(key + enter); await flush(); const frame = f.frame(); expect(frame).toContain('Could not save the API key');
+    expect(frame).not.toContain(key); expect(f.setProvider).not.toHaveBeenCalled();
+    f.send(key + enter); await expect(f.result).resolves.toBe('configured');
+  });
+  it.each(['', key])('an optional key can be omitted or bound (%#)', async value => {
+    const f = start([item('opt', 'optional', 'http://remote.example:8000')]);
+    f.send(enter); const frame = f.frame(); expect(frame).toContain('Optional key');
+    expect(frame).toContain('http://remote.example:8000'); expect(frame).toContain('unencrypted');
+    f.send(value + enter); await expect(f.result).resolves.toBe('configured');
+    expect(f.setProvider.mock.calls).toEqual([['opt']]);
+    expect(f.setApiKey.mock.calls).toEqual(value === '' ? [] : [[key, 'opt', 'http://remote.example:8000']]);
+  });
+  it('keyless confirmation shows the origin and never accepts/stores a pasted key', async () => {
+    const f = start([item('local', 'none', 'http://localhost:8000')]);
+    f.send(enter); const frame = f.frame(); expect(frame).toContain('No API key'); expect(frame).toContain('http://localhost:8000');
+    expect(frame).not.toContain('unencrypted'); expect(frame).not.toContain('Ctrl+V');
+    f.send(esc); expect(f.setProvider).not.toHaveBeenCalled(); f.send(enter); f.send(key); f.send(enter);
+    await expect(f.result).resolves.toBe('configured'); expect(f.setApiKey).not.toHaveBeenCalled();
+    expect(f.setProvider.mock.calls).toEqual([['local']]);
   });
 });
 
-// After "API key too short" the screen was rebuilt with an Enter that did
-// nothing and an Esc that ended setup, so the only way on was to quit and
-// start Codeep again.
-describe('after a key is refused', () => {
-  /** Settles a promise check without waiting for it: 'pending' if it has not. */
-  async function state(p: Promise<unknown>): Promise<string> {
-    return Promise.race([p.then(v => `resolved:${String(v)}`), new Promise<string>(r => setTimeout(() => r('pending'), 20))]);
+describe('reread before bind and selection', () => {
+  for (const [reason, fresh] of [
+    ['moved origin', [item('alpha', 'required', 'https://other.example')]], ['removed provider', [item('other')]],
+    ['refused provider', [{ ...unavailable, id: 'alpha' }, item('other')]], ['changed auth', [item('alpha', 'none')]],
+    ['changed protocol', [{ ...item('alpha'), target: { protocol: 'anthropic', origin: 'https://alpha.example', keyMode: 'required' } }]],
+  ] as const) {
+    it(`discards the typed key on ${reason}`, async () => {
+      const f = start(); f.rereadProviders.mockResolvedValue(fresh); f.send(enter); f.send(key + enter); await flush();
+      expect(f.frame()).toContain('Nothing saved'); expect(f.setApiKey).not.toHaveBeenCalled(); expect(f.setProvider).not.toHaveBeenCalled();
+      if (reason === 'moved origin') {
+        f.send(enter); expect(f.frame()).toContain('https://other.example'); f.send(enter);
+        expect(f.setApiKey).not.toHaveBeenCalled(); f.send('fresh-key-123' + enter);
+        await expect(f.result).resolves.toBe('configured'); expect(f.setApiKey.mock.calls).toEqual([['fresh-key-123', 'alpha', 'https://other.example']]);
+      } else { f.send(esc); await f.result; }
+    });
   }
-
-  it('takes a valid key on Enter after "API key too short"', async () => {
-    const { result, input, frame, setApiKey } = startFlow();
-    input.feed('\r');
-    input.feed('short\r');
-    expect(frame()).toContain('API key too short');
-    expect(setApiKey).not.toHaveBeenCalled();
-
-    input.feed('test-key-1234567890\r');
-    await expect(result).resolves.toBe('test-key-1234567890');
-    expect(setApiKey.mock.calls).toEqual([['test-key-1234567890', 'alpha']]); // the provider the user picked, named explicitly, once
+  it.each(['optional', 'none'] as const)('rereads even without a key (%s)', async mode => {
+    const f = start([item('one', mode)]); f.rereadProviders.mockResolvedValue([item('one', 'required')]);
+    f.send(enter); f.send(enter); await flush(); expect(f.frame()).toContain('Nothing saved');
+    expect(f.setProvider).not.toHaveBeenCalled(); expect(f.setApiKey).not.toHaveBeenCalled(); f.send(esc); await f.result;
   });
-
-  it('shows the reason of a KeyNotStoredError on the key screen (the screen an unwritable machine without a keychain ends on), and the old sentence for any other failure (review K-2)', async () => {
-    const flush = () => new Promise<void>((done) => setTimeout(done, 15));
-    let attempt = 0;
-    const { result, input, frame, fresh } = startFlow(async () => {
-      attempt++;
-      if (attempt === 1) throw new KeyNotStoredError('The key was not saved: REASON-OF-ITS-OWN.');
-      if (attempt === 2) throw new Error('disk full');
+  it('returns to startup recovery when the file becomes entirely unusable during entry', async () => {
+    const f = start(); f.rereadProviders.mockResolvedValue([]); f.send(enter); f.send(key + enter);
+    await expect(f.result).resolves.toBe('unavailable');
+    expect(f.setProvider).not.toHaveBeenCalled(); expect(f.setApiKey).not.toHaveBeenCalled();
+  });
+  it('fails closed on a read error; does not print the thrown message', async () => {
+    const f = start(); f.rereadProviders.mockRejectedValue(new Error(key)); f.send(enter); f.send(key + enter); await flush();
+    const frame = f.frame(); expect(frame).not.toContain(key); expect(frame).toContain('Could not confirm provider');
+    expect(f.setProvider).not.toHaveBeenCalled(); expect(f.setApiKey).not.toHaveBeenCalled(); f.send(esc); await f.result;
+  });
+  it('Esc during reread abandons that submit, even when the same provider is reopened', async () => {
+    const read = deferred<readonly LoginFlowProvider[]>(); const f = start(); f.rereadProviders.mockReturnValueOnce(read.promise);
+    f.send(enter); f.send(key + enter); f.send(enter); f.send(esc); f.send(enter);
+    read.resolve(defaults); await flush(); expect(f.rereadProviders).toHaveBeenCalledTimes(1);
+    expect(f.setApiKey).not.toHaveBeenCalled(); expect(f.setProvider).not.toHaveBeenCalled(); f.send('\x03'); await f.result;
+  });
+  for (const [name, cancel] of [['Esc', esc], ['Ctrl+C', '\x03'], ['Ctrl+D', '\x04']]) {
+    it.each(['succeeds', 'fails'])(`${name} defers startup exit until the pending key write %s`, async outcome => {
+      const save = deferred<void>(), f = start(); f.setApiKey.mockReturnValue(save.promise);
+      // This continuation is the startup boundary: main can exit the process as soon as it runs.
+      const exit = vi.fn(); const startup = f.result.then(exit);
+      f.send(enter); f.send(key + enter); await flush(); expect(f.setApiKey).toHaveBeenCalledTimes(1);
+      f.send(cancel); f.send(cancel); f.send(enter); await flush();
+      expect(exit).not.toHaveBeenCalled(); expect(f.input.stop).not.toHaveBeenCalled();
+      expect(f.frame()).toContain('Waiting for the local key write');
+      if (outcome === 'succeeds') save.resolve(); else save.reject(new Error(key));
+      await startup;
+      expect(exit.mock.calls).toEqual([['cancelled']]); expect(f.input.stop).toHaveBeenCalledTimes(1);
+      const receipt = f.frame();
+      expect(receipt).toContain(outcome === 'succeeds' ? 'Key saved locally for https://alpha.example.' : 'Local key save failed.');
+      expect(receipt).toContain('Provider not switched.'); expect(receipt).not.toContain(key);
+      expect(f.setProvider).not.toHaveBeenCalled(); expect(f.rereadProviders).toHaveBeenCalledTimes(1);
     });
-    input.feed('\r');
-    input.feed('test-key-1234567890\r');
-    await flush();
-    expect(frame()).toContain('REASON-OF-ITS-OWN');
-    expect(frame()).not.toContain('Could not save the API key');
-    fresh();
-    input.feed('test-key-1234567890\r');
-    await flush();
-    expect(frame()).toContain('Could not save the API key'); // (the box wraps the rest of the sentence onto a second line)
-    expect(frame()).toContain('Please try again.');
-    input.feed('test-key-1234567890\r');
-    await expect(result).resolves.toBe('test-key-1234567890');
+  }
+  it('can exit immediately before storage starts, even while the initial reread is pending', async () => {
+    const read = deferred<readonly LoginFlowProvider[]>(), f = start(); f.rereadProviders.mockReturnValue(read.promise);
+    f.send(enter); f.send(key + enter); f.send('\x03'); await expect(f.result).resolves.toBe('cancelled');
+    read.resolve(defaults); await flush(); expect(f.setApiKey).not.toHaveBeenCalled(); expect(f.setProvider).not.toHaveBeenCalled();
   });
-
-  it('saves the key under the provider the user PICKED, not the first of the list', async () => {
-    const { result, input, setApiKey, setProvider } = startFlow();
-    input.feed('\u001b[B'); // down: Beta
-    input.feed('\r');
-    input.feed('test-key-1234567890\r');
-    await expect(result).resolves.toBe('test-key-1234567890');
-    expect(setProvider.mock.calls).toEqual([['beta']]);
-    expect(setApiKey.mock.calls).toEqual([['test-key-1234567890', 'beta']]);
+  it('reports a completed save on cancellation during the final reread, without waiting for or switching after that read', async () => {
+    const read = deferred<readonly LoginFlowProvider[]>(), f = start();
+    f.rereadProviders.mockResolvedValueOnce(defaults).mockReturnValueOnce(read.promise);
+    f.send(enter); f.send(key + enter); await flush(); expect(f.rereadProviders).toHaveBeenCalledTimes(2);
+    f.send(esc); await expect(f.result).resolves.toBe('cancelled'); expect(f.frame()).toContain('Key saved locally for https://alpha.example.');
+    read.resolve(defaults); await flush(); expect(f.frame()).toBe(''); expect(f.setProvider).not.toHaveBeenCalled();
   });
-
-  it('can refuse a short key more than once and still take the next one', async () => {
-    const { result, input, setApiKey } = startFlow();
-    input.feed('\r');
-    input.feed('short\r');
-    input.feed('still-short\x7f\x7f\x7f\x7f\x7f\x7f\r');
-    input.feed('test-key-1234567890\r');
-    await expect(result).resolves.toBe('test-key-1234567890');
-    expect(setApiKey).toHaveBeenCalledTimes(1);
+  it('does not switch if the file changed during local storage', async () => {
+    const f = start(); f.rereadProviders.mockResolvedValueOnce(defaults).mockResolvedValueOnce([item('alpha', 'required', 'https://changed.example')]);
+    f.send(enter); f.send(key + enter); await flush(); expect(f.setApiKey.mock.calls).toEqual([[key, 'alpha', 'https://alpha.example']]);
+    expect(f.setProvider).not.toHaveBeenCalled(); expect(f.frame()).toContain('Provider changed; not switched');
+    f.send(esc); await f.result;
   });
-
-  it('goes back to the provider list on Esc, as on the first attempt, and setup goes on', async () => {
-    const { result, input, frame, fresh } = startFlow();
-    input.feed('\r');
-    input.feed('short\r');
-    fresh();
-
-    input.feed('\x1b');
-    expect(await state(result)).toBe('pending');
-    expect(frame()).toContain('Welcome to Codeep');
-    expect(frame()).not.toContain('API key too short');
-
-    // Pick the second provider this time and finish setup.
-    input.feed('\x1b[B');
-    input.feed('\r');
-    expect(frame()).toContain('Beta API Key');
-    expect(frame()).not.toContain('API key too short');
-    input.feed('beta-key-1234567890\r');
-    await expect(result).resolves.toBe('beta-key-1234567890');
-  });
-
-  it('shows why a key could not be saved, and Enter tries again', async () => {
-    let fail = true;
-    const { result, input, frame } = startFlow(async () => {
-      if (fail) { fail = false; throw new Error('no keyring'); }
-    });
-    input.feed('\r');
-    input.feed('test-key-1234567890\r');
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(frame()).toContain('Could not save the API key');
-    expect(await state(result)).toBe('pending');
-
-    input.feed('test-key-1234567890\r');
-    await expect(result).resolves.toBe('test-key-1234567890');
-  });
-});
-
-// Step 3.3e (F2, E12): setProvider says whether the provider could be selected
-describe('a provider the CLI cannot select', () => {
-  it('leaves the screen on the provider choice: nothing is selected, no key is asked for, no key is saved', async () => {
-    let selectable = false;
-    const { result, input, frame, fresh, setApiKey, setProvider } = startFlow(undefined, undefined, () => selectable);
-    fresh();
-    input.feed('\r');
-    expect(setProvider).toHaveBeenCalledTimes(1);
-    expect(setProvider).toHaveBeenLastCalledWith('alpha');
-    expect(frame()).not.toContain('API'); // still no API key screen
-    input.feed('test-key-1234567890\r'); // typed on the picker: not a key
-    expect(setApiKey).not.toHaveBeenCalled();
-    // the same screen goes on once the provider can be selected: down to Beta, Enter
-    selectable = true;
-    input.feed('\x1b[B');
-    input.feed('\r');
-    expect(setProvider).toHaveBeenLastCalledWith('beta');
-    expect(frame()).toContain('API');
-    input.feed('test-key-1234567890\r');
-    await expect(result).resolves.toBe('test-key-1234567890');
-    expect(setApiKey).toHaveBeenCalledTimes(1);
-  });
-
-  it('a provider that can be selected goes on to the key screen as before', async () => {
-    const { result, input, frame, setProvider } = startFlow();
-    input.feed('\r');
-    expect(setProvider).toHaveBeenCalledWith('alpha');
-    expect(frame()).toContain('API');
-    input.feed('\x03');
-    await expect(result).resolves.toBeNull();
-  });
-});
-
-// Step 3.3e (review D-1): a provider that needs no key (Ollama, a custom endpoint) skips the key screen and the flow still ends with a
-// NON-null result: the caller treats null as "setup cancelled". Until now only a static scan pinned it; this runs the picker.
-describe('a provider that needs no key', () => {
-  it('skips the key screen, saves no key, and ends setup with a value (null would mean the user cancelled)', async () => {
-    const { result, input, frame, setApiKey, setProvider } = startFlow(undefined, undefined, undefined, [
-      { id: 'local', name: 'Local', description: 'Runs on this machine', noApiKey: true },
-      ...DEFAULT_PROVIDERS,
-    ]);
-    input.feed('\r');
-    expect(setProvider).toHaveBeenCalledWith('local');
-    expect(frame()).not.toContain('API key');
-    const value = await result;
-    expect(value).not.toBeNull();
-    expect(typeof value).toBe('string');
-    expect(setApiKey).not.toHaveBeenCalled();
-  });
-
-  it('a provider that needs a key still asks for it (the control of the test above)', async () => {
-    const { result, input, setApiKey } = startFlow(undefined, undefined, undefined, [
-      { id: 'local', name: 'Local', description: 'Runs on this machine', noApiKey: true },
-      ...DEFAULT_PROVIDERS,
-    ]);
-    input.feed('\x1b[B'); // down to Alpha
-    input.feed('\r');
-    input.feed('test-key-1234567890\r');
-    await expect(result).resolves.toBe('test-key-1234567890');
-    expect(setApiKey).toHaveBeenCalledTimes(1);
+  it('refused commit is not a successful configuration', async () => {
+    const f = start([item('local', 'none')]); f.setProvider.mockReturnValue(false); f.send(enter); f.send(enter); await flush();
+    expect(f.frame()).toContain('Provider not selected'); expect(f.setApiKey).not.toHaveBeenCalled(); f.send(esc);
+    await expect(f.result).resolves.toBe('cancelled');
   });
 });

@@ -12,6 +12,8 @@ type Kind = 'read' | 'write' | 'delete';
 const kr = vi.hoisted(() => ({
   store: new Map<string, string>(),
   hold: false,
+  stuck: new Set<string>(),
+  refuseOnce: new Set<string>(),
   rules: [] as Array<{ kind: 'read' | 'write' | 'delete'; account: string; left: number }>,
   held: [] as Array<{ kind: 'read' | 'write' | 'delete'; account: string; release: () => void }>,
   writes: [] as Array<{ account: string; value: string }>,
@@ -33,10 +35,11 @@ vi.mock('@napi-rs/keyring', () => {
     }
     async setPassword(value: string) {
       await maybeHold('write', this.account); // a write in flight lands when it is released
+      if (kr.refuseOnce.delete(this.account)) throw new Error('keychain refused write');
       kr.store.set(key(this.service, this.account), value);
       kr.writes.push({ account: this.account, value });
     }
-    async deletePassword() { await maybeHold('delete', this.account); return kr.store.delete(key(this.service, this.account)); }
+    async deletePassword() { await maybeHold('delete', this.account); return !kr.stuck.has(this.account) && kr.store.delete(key(this.service, this.account)); }
     async deleteCredential() { return kr.store.delete(key(this.service, this.account)); }
   }
   class Entry {
@@ -132,6 +135,8 @@ beforeEach(() => {
   kr.rules.length = 0;
   kr.held.length = 0;
   kr.writes.length = 0;
+  kr.stuck.clear();
+  kr.refuseOnce.clear();
   kr.store.clear();
   for (const k of ['configuredProviders', 'configuredProviderIds', 'providerApiKeys']) cfg.set(k, []);
   cfg.set('apiKeys', {});
@@ -420,7 +425,7 @@ describe('case 5 through config/index.ts: the adoption origin is the template\'s
 });
 
 describe('case 7: set, then a later clear of the same id, overlapping directly on the key store (outside the TUI queue; re-critic 2 N2)', () => {
-  it('set ends after the clear: its end does not put the logged-out key back into the cache', async () => {
+  it('clear finishes while set is held; the late set leaves the slot logged out everywhere', async () => {
     const store = await world({ adoption: ADOPT, origin: USE });
     holdNext('write', acct(slot(USE)));
     const setting = store.set(NEW, ID, USE);
@@ -431,10 +436,9 @@ describe('case 7: set, then a later clear of the same id, overlapping directly o
     await release(heldWhere('write', acct(slot(USE))));
     await setting;
     expect(store.get(ID, USE)).toBe('');
-    // NAMED, not a property of G1 (writer report, "noticed, not changed"): the held write landed after the clear, so the keychain and the index hold set's key, as
-    // in 3.14.0. G1 does not order set against clear; the TUI queue does (loginMenu.ts), and there they never overlap.
-    expect(inKeychain(slot(USE))).toBe(NEW);
-    expect(index()).toEqual([slot(USE)]);
+    expect(store.slotRead(slot(USE))).toBe(false);
+    expect(inKeychain(slot(USE))).toBeUndefined();
+    expect(index()).toEqual([]);
   });
 
   it('a clear that started BEFORE set empties the cache while set is in flight; set ends before that clear: its end puts the key back (review A-3)', async () => {
@@ -459,9 +463,99 @@ describe('case 7: set, then a later clear of the same id, overlapping directly o
     await release(heldWhere('delete', acct(`${ID}@adopted`)));
     const done = await within(clearing);
     expect(done.settled).toBe(true);
+    expect(done.value).toBe(true);
+    expect(store.slotRead(slot(USE))).toBe(true);
     expect(inKeychain(slot(USE))).toBe(NEW);
     expect(index()).toEqual([slot(USE)]);
     expect(store.get(ID, USE)).toBe(NEW);
+  });
+});
+
+describe('3.5d: the bound plaintext sweep is not a later login', () => {
+  for (const request of ['set', 'clear'] as const) {
+    it(`an in-flight sweep cannot undo a subsequent ${request}`, async () => {
+      const store = await world({ adoption: ADOPT, origin: USE });
+      const s = slot(ADOPT);
+      cfg.set('apiKeys', { [s]: OLD }); // non-current, unindexed, and not cached
+      holdNext('write', acct(s));
+      const sweeping = store.loadAll();
+      await flush();
+      expect(heldWhere('write', acct(s))).toHaveLength(1);
+      if (request === 'set') expect(await within(store.set(NEW, ID, ADOPT))).toEqual({ settled: true, value: undefined });
+      else expect(await within(store.clear(ID))).toEqual({ settled: true, value: true });
+      await release(heldWhere('write', acct(s)));
+      await sweeping;
+      expect(cfg.get('apiKeys')).toEqual({});
+      expect(inKeychain(s)).toBe(request === 'set' ? NEW : undefined);
+      expect(index()).toEqual(request === 'set' ? [s] : []);
+      expect(store.get(ID, ADOPT)).toBe(request === 'set' ? NEW : '');
+      expect(store.slotRead(s)).toBe(request === 'set');
+    });
+  }
+
+  it('a failed compensating delete rejects loadAll and indexes the remaining swept key for retry', async () => {
+    const store = await world({ adoption: ADOPT, origin: USE });
+    const s = slot(ADOPT);
+    cfg.set('apiKeys', { [s]: OLD });
+    holdNext('write', acct(s));
+    const sweeping = store.loadAll();
+    await flush();
+    expect(heldWhere('write', acct(s))).toHaveLength(1);
+    expect(await store.clear(ID)).toBe(true);
+    kr.stuck.add(acct(s));
+    const failed = expect(sweeping).rejects.toThrow('Retry logout');
+    await release(heldWhere('write', acct(s)));
+    await failed;
+    expect(inKeychain(s)).toBe(OLD);
+    expect(index()).toEqual([s]);
+    expect(store.get(ID, ADOPT)).toBe('');
+    expect(store.slotRead(s)).toBe(false);
+    kr.stuck.clear();
+    expect(await store.clear(ID)).toBe(true);
+    expect(inKeychain(s)).toBeUndefined();
+  });
+
+  it('a switch to plaintext cannot verify or forget a late native write; retry with a working keychain', async () => {
+    const store = await world({ adoption: ADOPT, origin: USE });
+    const s = slot(ADOPT);
+    holdNext('write', acct(s));
+    const first = store.set(OLD, ID, ADOPT);
+    await flush();
+    expect(heldWhere('write', acct(s))).toHaveLength(1);
+    kr.refuseOnce.add(acct(s));
+    await store.set(NEW, ID, ADOPT); // SmartStorage's explicit login fell back to the private map
+    expect(cfg.get('apiKeys')).toEqual({ [s]: NEW });
+    const failed = expect(first).rejects.toThrow('keychain');
+    await release(heldWhere('write', acct(s)));
+    await failed;
+    expect(inKeychain(s)).toBe(OLD); // now invisible to this instance of SmartStorage
+    expect(cfg.get('apiKeys')).toEqual({ [s]: NEW }); // the accessible half was repaired
+    expect(store.get(ID, ADOPT)).toBe(NEW);
+    expect(store.slotRead(s)).toBe(true);
+    expect(index()).toEqual([s]);
+    expect(await store.clear(ID)).toBe(false);
+    expect(cfg.get('apiKeys')).toEqual({});
+    expect(index()).toEqual([s]);
+    const recovered = await world({ adoption: ADOPT, origin: USE });
+    expect(await recovered.clear(ID)).toBe(true);
+    expect(inKeychain(s)).toBeUndefined();
+    expect(cfg.get('apiKeys')).toEqual({});
+    expect(index()).toEqual([]);
+  });
+
+  it('does not dispatch a stale snapshot for a later slot while an earlier sweep write was held', async () => {
+    const store = await world({ adoption: ADOPT, origin: USE });
+    cfg.set('apiKeys', { [slot(ADOPT)]: OLD, [slot(USE)]: OLD });
+    holdNext('write', acct(slot(ADOPT)));
+    const sweeping = store.loadAll();
+    await flush();
+    expect(heldWhere('write', acct(slot(ADOPT)))).toHaveLength(1);
+    await store.set(NEW, ID, USE);
+    await release(heldWhere('write', acct(slot(ADOPT))));
+    await sweeping;
+    expect(inKeychain(slot(USE))).toBe(NEW);
+    expect(kr.writes.filter((w) => w.account === acct(slot(USE))).map((w) => w.value)).toEqual([NEW]);
+    expect(index()).toEqual([slot(USE)]); // a sweep is not an adoption
   });
 });
 

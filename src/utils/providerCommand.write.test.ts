@@ -102,7 +102,7 @@ describe('add from flags (O6)', () => {
     expect(r.out).toEqual([
       `Created ${file()} with the 24 built-in providers and your change.`,
       `Added acme to ${file()}.`,
-      'A running Codeep keeps its providers until it is restarted.',
+      'Codeep does not watch providers.json. The TUI rereads it before a run starts from idle; open /provider to review changes.',
       'Approved: acme https://api.acme.example ACME_API_KEY',
       'Store its key with /login.',
     ]);
@@ -315,7 +315,7 @@ describe('remove (O9)', () => {
     expect(r.code).toBe(0);
     expect(ids()).toEqual(['beta']);
     expect(r.err).toContain('  Its stored keys and approvals stay: remove a key with /logout, an approval with codeep keys revoke.');
-    expect(r.out).toEqual([`Removed acme (#0) from ${file()}.`, 'A running Codeep keeps its providers until it is restarted.']);
+    expect(r.out).toEqual([`Removed acme (#0) from ${file()}.`, 'Codeep does not watch providers.json. The TUI rereads it before a run starts from idle; open /provider to review changes.']);
     expect(storedKeyOrigins('acme')).toEqual(['https://acme.example']);
     expect(listApprovedEnvKeys()).toHaveLength(1);
     expect(r.all).not.toContain(KEY);
@@ -456,6 +456,22 @@ describe('set-url (O8, O12)', () => {
     const taken = await run(['set-url', 'acme', 'https://proxy.example/v1', '--yes', '--move-key']);
     expect(taken.err).toContain('  A key is already stored for https://proxy.example; the key for https://acme.example stays where it is.');
     expect(getApiKey('acme', 'https://proxy.example')).toBe('sk-FAKE-other-0000000000');
+  });
+
+  it('retained unknown entries require explicit targeting and prevent moving a possibly shared key', async () => {
+    const sibling = { protocol: 'future-wire', baseUrl: 'https://acme.example/shared', future: 'keep' };
+    const before = await withFile(provider('acme', { protocols: [entry('openai-chat', 'https://acme.example/v1'), sibling] }));
+    await setApiKey(KEY, 'acme', 'https://acme.example');
+    const implicit = await run(['set-url', 'acme', 'https://other.example', '--yes', '--move-key']);
+    expect(implicit.code).toBe(2);
+    expect(implicit.err.join(' ')).toContain('--protocol');
+    expect(text()).toBe(before);
+    const explicit = await run(['set-url', 'acme', 'https://other.example', '--protocol', 'openai-chat'], { tty: true, answers: ['y', 'y'] });
+    expect(explicit.code).toBe(0);
+    expect(explicit.asked).toHaveLength(1);
+    expect(explicit.err.join(' ')).toContain('cannot be verified');
+    expect(JSON.parse(text()).providers[0].protocols[1]).toEqual(sibling);
+    expect(storedKeyOrigins('acme')).toEqual(['https://acme.example']);
   });
 
   it('the write fails (the file changed while deciding): the key is NOT moved', async () => {
