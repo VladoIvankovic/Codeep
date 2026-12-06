@@ -23,6 +23,13 @@
  * `agent.ts`, `api/index.ts`, `agentChat.ts` and `taskPlanner.ts` can all import this file without a cycle.
  */
 
+import type { StoredProtocol } from './providerRegistry';
+
+export interface RunRoute {
+  readonly providerId: string;
+  readonly protocol: StoredProtocol;
+}
+
 export interface ProviderChange {
   /** Replaces the source. Synchronous: no request can run between "no run is going" and the swap. */
   readonly swap: () => void;
@@ -103,7 +110,12 @@ export function whenSettled(): Promise<void> {
 // while idle. Concurrent callers share its outcome; nested turns keep the same registry.
 let preflight: (() => Promise<void>) | null = null;
 let starting: Promise<void> | null = null;
-export function setRunPreflight(check: (() => Promise<void>) | null): void { preflight = check; }
+// File reload is idle-only. Route admission is per call (also overlapping and nested), after any asynchronous waits.
+let admitRoute: ((overrideProvider?: string) => RunRoute) | undefined;
+export function setRunPreflight(check: (() => Promise<void>) | null, admit?: typeof admitRoute): void {
+  preflight = check;
+  admitRoute = admit;
+}
 
 function release(): void {
   active--;
@@ -120,7 +132,7 @@ function release(): void {
  * Runs `fn` as a tracked run: the source of the providers is not replaced until it (and every other tracked run) has ended. The count goes up synchronously, before `fn`'s first line.
  * It waits for the follow-up work of the last swap first (the key cache), counted as part of the run, so that no swap can slip in between.
  */
-export async function trackRun<T>(fn: () => Promise<T> | T): Promise<T> {
+export async function trackRun<T>(fn: (route?: RunRoute) => Promise<T> | T, overrideProvider?: string): Promise<T> {
   // A synchronous admission refusal must not increment the count: an already queued provider change owns the idle slot.
   // Keep even a rejected promise until the last waiter releases, so a late caller cannot slip past its failure.
   if (active === 0 && preflight) starting = preflight();
@@ -128,7 +140,8 @@ export async function trackRun<T>(fn: () => Promise<T> | T): Promise<T> {
   try {
     if (starting !== null) await starting;
     if (settling !== null) await settling;
-    return await fn();
+    // Pass the checked selection to the transport. A second config read could already see another terminal's write.
+    return await fn(admitRoute?.(overrideProvider));
   } finally {
     release();
   }
@@ -137,6 +150,7 @@ export async function trackRun<T>(fn: () => Promise<T> | T): Promise<T> {
 /** For tests: forget the count, the deferred change and the pending work. Not for production code. */
 export function resetRunTracker(): void {
   preflight = null;
+  admitRoute = undefined;
   starting = null;
   active = 0;
   deferred = null;

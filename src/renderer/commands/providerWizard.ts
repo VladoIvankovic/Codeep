@@ -1,3 +1,4 @@
+import { moveApiKeySlot } from '../../config/index';
 import { defaultProvidersPath } from '../../config/providerFile';
 import { BUILT_IN_SOURCE, DISPLAY_ORDER } from '../../config/providerRegistry';
 import { safeText } from '../../providers/index';
@@ -5,7 +6,7 @@ import { PROVIDER_USAGE, readProviderWriteTargets, runProviderCommand, type Prov
 import type { ConfirmOptions } from '../App';
 import type { AppCommandContext } from '../commands';
 import { wrapWords } from '../components/LoginPanel';
-import { providerSelection, queueProviderChange, RUN_GOING, runIsGoing, stillSelected } from './providerCommandState';
+import { KEY_WRITE_PENDING, KeyWriteUnavailable, hasPendingProviderKeyWrite, providerSelection, queueProviderChange, RUN_GOING, runIsGoing, stillSelected, writeProviderKey } from './providerCommandState';
 
 const GUIDE = {
   add: 'Restore a bundled template with /provider add, or copy one with /provider add <new-id>. For a custom provider: /provider add <id> --name <name> --url <address>. Give keys only to /login.',
@@ -84,7 +85,10 @@ async function write(ctx: AppCommandContext, signal: AbortSignal, sub: Sub, rest
     panel: {
       expectedRevision,
       onFileWritten: () => { written = true; },
-      commit: change => queueProviderChange(async () => {
+      moveKey: (id, from, to) => writeProviderKey(id, () => moveApiKeySlot(id, from, to)),
+      commit: (change, touchedIds) => queueProviderChange(async () => {
+        // A late key move may still write to its destination or delete its source. Don't repurpose that id under it.
+        if (touchedIds.some(hasPendingProviderKeyWrite)) { output(`Nothing was written. ${KEY_WRITE_PENDING}`); return 1; }
         try { return await change(); }
         finally {
           // A failed key move is still a committed file. Finish the refresh before a queued login can read the new origin.
@@ -102,9 +106,11 @@ async function write(ctx: AppCommandContext, signal: AbortSignal, sub: Sub, rest
   };
   try {
     await runProviderCommand([sub === 'edit' ? 'set-url' : sub, ...rest], io);
-  } catch {
-    // Unexpected exceptions may contain input or keychain details. Never forward one to the transcript.
-    output(written ? 'File saved, but a follow-up step failed.' : 'The provider command failed. Check the file before retrying.');
+  } catch (error) {
+    // Distinguish an unconfirmed native move from a failed file write. Never forward raw keychain errors.
+    if (error instanceof KeyWriteUnavailable) {
+      output(`${error.timedOut ? 'File saved. The key move timed out and may still complete.' : 'File saved. No new key move started.'} ${KEY_WRITE_PENDING}`);
+    } else output(written ? 'File saved, but a follow-up step failed.' : 'The provider command failed. Check the file before retrying.');
   }
 
   if (signal.aborted) return;

@@ -12,7 +12,7 @@ import { outputLimitFor, protocolIdOf, resolveFor } from '../config/providerRegi
 import { requestSampling } from '../api/sampling';
 import { plannerRequestBody } from './taskPlannerBody';
 import { anthropicText } from '../api/anthropicContent';
-import { trackRun } from '../config/runTracker';
+import { trackRun, type RunRoute } from '../config/runTracker';
 
 export interface SubTask {
   id: number;
@@ -48,13 +48,14 @@ export function planTasks(
   projectContext: { name: string; type: string; structure: string },
   runtime: TaskPlannerRuntime = {},
 ): Promise<TaskPlan> {
-  return trackRun(() => planTasksRequest(userPrompt, projectContext, runtime));
+  return trackRun(route => planTasksRequest(userPrompt, projectContext, runtime, route), runtime.target?.providerId ?? runtime.providerId);
 }
 
 async function planTasksRequest(
   userPrompt: string,
   projectContext: { name: string; type: string; structure: string },
   runtime: TaskPlannerRuntime,
+  route?: RunRoute,
 ): Promise<TaskPlan> {
   const systemPrompt = `You are a task planning expert. Break down user requests into clear, sequential subtasks.
 
@@ -87,8 +88,8 @@ Break this down into subtasks. Each task = one file or one logical unit. Respond
 
   try {
     // One snapshot for the request: the run's, or one taken here and now.
-    const protocol = runtime.target?.protocol ?? runtime.protocol ?? config.get('protocol') as 'openai' | 'anthropic';
-    const provider = runtime.target?.providerId ?? runtime.providerId ?? config.get('provider');
+    const protocol = runtime.target?.protocol ?? runtime.protocol ?? route?.protocol ?? config.get('protocol');
+    const provider = runtime.target?.providerId ?? runtime.providerId ?? route?.providerId ?? config.get('provider');
     const model = runtime.model ?? config.get('model');
     let target = runtime.target;
     if (!target) {

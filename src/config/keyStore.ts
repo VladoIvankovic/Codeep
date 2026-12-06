@@ -66,6 +66,8 @@ export interface KeyBackend {
   setApiKey(name: string, apiKey: string): Promise<void>;
   deleteApiKey(name: string): Promise<void>;
   hasApiKey(name: string): Promise<boolean>;
+  /** Native-first read for deletion/verification, independent of the ordinary read/write destination. */
+  getApiKeyStrict?(name: string): Promise<string | null>;
   /** `hasApiKey` that THROWS when the keychain read fails (utils/keychain.ts SmartStorage); optional: without it `hasApiKey` is used. */
   hasApiKeyStrict?(name: string): Promise<boolean>;
   isKeychainAvailable?(): Promise<boolean>;
@@ -219,8 +221,8 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
   // a clear can discover a slot after a later set of it has already returned.
   type Intent = { order: number; key: string | null; pending: boolean; sweep?: true };
   type SlotMutations = { latest: Intent; applied?: Intent; running: number; raced: boolean; sawKeychain?: boolean };
-  // SmartStorage can switch to plaintext mid-write and thereafter cannot see the native item.
-  // A map-only retry in this session cannot verify that item either. Retain names, never keys.
+  // After a switch to plaintext, ordinary write/readback cannot verify which native value won
+  // an overlapping write. Keep affected slots discoverable for retry; retain names, never keys.
   const uncheckedNative = new Set<string>();
   const mutations = new Map<string, Map<string, SlotMutations>>();
   /** The ids whose adopt() passed its check and is writing (from the check until the adoption resolves). */
@@ -671,6 +673,11 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
       }
 
       if (!state.applied || state.applied.order < intent.order) state.applied = intent;
+    } catch (error) {
+      // Deleting the plaintext twin may have removed the only pointer to a non-current native
+      // slot. A partial logout must leave it discoverable, unless a newer request owns it.
+      if (intent.key === null && (!state.applied || state.applied.order <= intent.order)) addSlot(slot);
+      throw error;
     } finally {
       intent.pending = false;
       if (!intent.sweep && intent.key !== null && state.latest === intent) {
@@ -735,10 +742,13 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
       try {
         // The backend cannot enumerate accounts. Follow only a canonical slot of THIS id,
         // never an opaque name supplied by a damaged marker. Keep an unreadable marker for retry.
-        if (!backend.hasApiKeyStrict || await backend.hasApiKeyStrict(marker)) {
+        const follow = (value: unknown) => { if (nonEmpty(value) && parseSlot(value)?.id === id) touch([value]); };
+        follow(oldMap()[marker]); // the two stores can point at different origins of this id
+        if (backend.getApiKeyStrict) follow(await backend.getApiKeyStrict(marker));
+        else if (!backend.hasApiKeyStrict || await backend.hasApiKeyStrict(marker)) {
           const value = await backend.getApiKey(marker);
-          if (nonEmpty(value) && parseSlot(value)?.id === id) touch([value]);
-          else if (!value && backend.hasApiKeyStrict) allGone = false;
+          follow(value);
+          if (!value && backend.hasApiKeyStrict) allGone = false;
         }
       } catch { allGone = false; }
       for (const slot of touched) {
@@ -757,6 +767,12 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
       // start (a logged-out key brought back); with the marker kept, that start finds the provider adopted, binds nothing and the key stays logged out.
       if (allGone) {
         try { allGone = await deleteAndCheck(backend, marker); } catch { allGone = false; }
+      }
+      if (!allGone && slotsOf(id).length === 0) {
+        // The last bound slot can be gone while a legacy item or adoption marker still refuses deletion.
+        // Keep the provider discoverable in /logout for a retry, without putting a key back in the cache.
+        const retrySlot = touched.values().next().value;
+        if (retrySlot !== undefined) addSlot(retrySlot);
       }
       return allGone;
     } finally {
@@ -778,9 +794,7 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
    *   4. only now: `to` goes into the index and the cache; the record of `from` is deleted (the keychain item and the plaintext copy of that one name: the backend's delete does both)
    *      and its absence verified; then `from` leaves the index and the cache. A delete that does not take (or cannot be verified) leaves `from` as it is (`source-kept`): never a key lost.
    * The adoption marker (`<id>@adopted`) that names `from` is pointed at `to` (best effort), so that a lost index heals to where the key is now.
-   * Note (SmartStorage, utils/keychain.ts): a keychain that refuses the write silently stores the copy in the private plaintext configuration instead, and from then on its delete
-   * and its check see the plaintext map only; a move whose source is a keychain record therefore refuses (step 3) rather than report "moved" and leave that record behind. A move whose
-   * source is already in the plaintext map (no keychain at all) moves inside the map.
+   * A move inside a plaintext-only store is permitted, but a failed native write is not permission to move a native secret into the plaintext file.
    */
   async function moveSlot(id: string, from: string, to: string): Promise<MoveSlotResult> {
     const source = slotOf(id, from);
@@ -816,9 +830,7 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
       return { status: 'not-written' }; // cannot tell whether `to` holds a key: touch nothing
     }
     if (taken) return { status: 'destination-taken' };
-    // SmartStorage does not throw when the keychain refuses this write: it turns the keychain off for the process and keeps the copy in the plaintext map, and from then on its
-    // delete and its check look at the map only, so a keychain record of `from` could neither be removed nor be seen ("moved", with the old record left behind and unindexed).
-    // Such a copy is taken out again and the key stays where it was (as adopt() does; review C-2).
+    // SmartStorage falls back on a refused write. Undo a downgraded copy and leave the native source in place.
     const keychainBefore = backend.isKeychainAvailable ? await backend.isKeychainAvailable().catch(() => false) : false;
     const fromKeychain = !(hasOwn(oldMap(), source) && oldMap()[source] === key);
     let back: string | null = null;
@@ -832,8 +844,16 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
       }
       const keychainAfter = backend.isKeychainAvailable ? await backend.isKeychainAvailable().catch(() => false) : false;
       if (back !== key || (keychainBefore && !keychainAfter) || (fromKeychain && hasOwn(oldMap(), target))) {
-        // `to` was empty a moment ago: what is there now is this attempt's, and it goes again
-        try { await backend.deleteApiKey(target); } catch { /* the key is still at `from` either way */ }
+        try {
+          if (backend.isKeychainAvailable && !keychainAfter) {
+            // Undo only the fallback copy. A native item installed since the empty-slot check is not ours.
+            const map = { ...oldMap() };
+            if (hasOwn(map, target) && map[target] === key) {
+              delete map[target];
+              config.set('apiKeys', map);
+            }
+          } else await backend.deleteApiKey(target);
+        } catch { /* the key is still at `from` either way */ }
         return { status: 'not-written' };
       }
     } finally {

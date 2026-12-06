@@ -11,7 +11,7 @@
  *   - fetchModelList, whose redirects go through the helper of every provider request (config/sameOriginFetch.ts): the refused redirect comes back beside the
  *     result.
  */
-import { config, getApiKeyForAddress, isEnvReadable, loadApiKey } from '../../config/index';
+import { config, getApiKeyForAddress, isEnvReadable } from '../../config/index';
 import { originOf } from '../../config/keyOrigin';
 import { EMPTY_LIST_REASON, fetchModelListAnswer, modelListGeneration, modelListHeaders, modelListTarget } from '../../config/modelList';
 import type { ModelListResult, ModelListTarget } from '../../config/modelList';
@@ -20,7 +20,7 @@ import { entryFor } from '../../config/providerRequest';
 import type { RedirectRefusal } from '../../config/sameOriginFetch';
 import { redirectRefusedError, redirectSubject } from '../../api/requestTarget';
 import { safeText } from '../../providers/index';
-import { providerSelection, stillSelected } from './providerCommandState';
+import { hasPendingProviderChange, providerSelection, readProviderKey, stillSelected } from './providerCommandState';
 import type { ProtocolEntry, ProviderConfig } from '../../providers/index';
 
 /** The endpoint the health check asks a `kind: ollama` provider that names none (Ollama's own list; 3.14.0 always asked it). */
@@ -38,7 +38,7 @@ export interface ModelListRequestOptions {
 }
 
 /** Why nothing was asked: the provider is not in the source, it has no endpoint, or the stored protocol is not one it offers (no selected entry). */
-export type ModelListNotAsked = 'no-provider' | 'no-endpoint' | 'no-entry' | 'changed';
+export type ModelListNotAsked = 'no-provider' | 'no-endpoint' | 'no-entry' | 'changed' | 'key-timeout' | 'update-pending';
 
 export type ModelListRequest =
   | { readonly asked: false; readonly why: ModelListNotAsked }
@@ -63,15 +63,17 @@ export async function requestModelList(providerId: string, options: ModelListReq
   if (endpoint === null) return { asked: false, why: 'no-endpoint' };
   const selected = entryFor(providerId, config.get('protocol'));
   if (selected === null) return { asked: false, why: 'no-entry' };
+  if (hasPendingProviderChange(providerId)) return { asked: false, why: 'update-pending' };
   const target = modelListTarget(provider, selected, endpoint);
   options.onAsk?.(target);
   const origin = originOf(target.url);
   // O5 of 3.5c1: the key of (provider, origin of the URL) is in the cache before the request (getApiKey reads only the cache)
   if (target.sendCredentials && (options.loadKey?.(providerId, origin) ?? true)) {
-    await loadApiKey(providerId, origin).catch(() => ''); // a key that cannot be read is no key
+    if (await readProviderKey(providerId, origin) === null) return { asked: false, why: 'key-timeout' };
     if (options.beforeSend && !await options.beforeSend()) return { asked: false, why: 'changed' };
   }
   if (changed()) return { asked: false, why: 'changed' };
+  if (hasPendingProviderChange(providerId)) return { asked: false, why: 'update-pending' };
   // SCHEMA 16.3, the recipe pinned in providers/protocol.test.ts: the key of the TARGET origin, and a variable only for an approved triple of that origin
   const key = target.sendCredentials ? getApiKeyForAddress(providerId, target.url) || null : null;
   const approve = (variable: string): boolean => target.sendCredentials && isEnvReadable(providerId, origin, variable);

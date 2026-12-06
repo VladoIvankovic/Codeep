@@ -5,7 +5,7 @@ import { identityModelFor, identityNameFor } from '../config/identityName';
 import { originOf } from '../config/keyOrigin';
 import { withRetry, isNetworkError } from '../utils/retry';
 import { checkApiRateLimit } from '../utils/ratelimit';
-import { trackRun } from '../config/runTracker';
+import { trackRun, type RunRoute } from '../config/runTracker';
 import { unavailableProviderSentence } from '../config/providerFile';
 import { ProjectContext } from '../utils/project';
 import { defaultStoredProtocol, outputLimitFor, protocolIdOf, providerFor, providerInfo, providerKind, resolveFor } from '../config/providerRegistry';
@@ -210,7 +210,7 @@ export async function chat(
   abortSignal?: AbortSignal
 ): Promise<string> {
   // `async` on purpose: rateLimitWiring.test.ts reads the source text between the declaration of this function and the one of the OpenAI request, which now holds chatRequest too
-  return trackRun(() => chatRequest(message, history, onChunk, onRetry, projectContext, abortSignal));
+  return trackRun(route => chatRequest(message, history, onChunk, onRetry, projectContext, abortSignal, route));
 }
 
 async function chatRequest(
@@ -219,7 +219,8 @@ async function chatRequest(
   onChunk?: (chunk: string) => void,
   onRetry?: (attempt: number) => void,
   projectContext?: ProjectContext | null,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  route?: RunRoute,
 ): Promise<string> {
   // Update project context if provided
   if (projectContext !== undefined) {
@@ -230,9 +231,9 @@ async function chatRequest(
   // here, once, and carried in `target` (api/requestTarget.ts): a /provider
   // switch while an attempt is failing must not move the next one to another
   // address with this one's key.
-  const protocol = config.get('protocol');
+  const protocol = route?.protocol ?? config.get('protocol');
   const model = config.get('model');
-  const providerId = config.get('provider');
+  const providerId = route?.providerId ?? config.get('provider');
 
   // Global API throttle — the single choke point every surface funnels
   // through (TUI chat, agent loop, sub-agents, session

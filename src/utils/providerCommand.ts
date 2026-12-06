@@ -69,8 +69,10 @@ export interface ProviderIO {
   /** Interactive host; never stdin. Only an already-reviewed mutation may enter commit(). */
   panel?: {
     expectedRevision?: string | null;
-    commit(change: () => Promise<number>): Promise<number>;
+    commit(change: () => Promise<number>, touchedIds: readonly string[]): Promise<number>;
     onFileWritten(): void;
+    /** The interactive host bounds its wait and fences the provider if an authorized native move is still running. */
+    moveKey?: typeof moveApiKeySlot;
   };
   /** The optional alternative declines only this part; an interruption cancels the whole write. */
   ask(question: string, alternative?: 'skip' | 'keep-key'): Promise<string | null>;
@@ -661,7 +663,7 @@ function storeFailure(result: Extract<StoreResult, { ok: false }>): string {
 }
 
 /** Recheck the host immediately before the synchronous write: a run or a newer wizard can start even between promise continuations. */
-function writeReviewed(io: ProviderIO, view: FileView, op: Operation, afterWrite: (result: Extract<StoreResult, { ok: true }>) => number | Promise<number>): Promise<number> {
+function writeReviewed(io: ProviderIO, view: FileView, op: Operation, touchedIds: readonly string[], afterWrite: (result: Extract<StoreResult, { ok: true }>) => number | Promise<number>): Promise<number> {
   const change = async () => {
     if (io.panel && io.interrupted?.()) { io.error(DECLINED); return 1; }
     const result = updateProvidersFile(view.path, op, { seed: seedOf(view), expect: expectOf(view) });
@@ -669,7 +671,7 @@ function writeReviewed(io: ProviderIO, view: FileView, op: Operation, afterWrite
     io.panel?.onFileWritten();
     return afterWrite(result);
   };
-  return io.panel ? io.panel.commit(change) : change();
+  return io.panel ? io.panel.commit(change, touchedIds) : change();
 }
 
 /**
@@ -810,7 +812,7 @@ async function add(io: ProviderIO, path: string, args: readonly string[]): Promi
   const answer = await consent(io, yes, `Add ${providerId}? [y/N] `);
   if (answer === 'cannot-ask') { io.error(NEEDS_YES); return 1; }
   if (answer === 'no') { io.error(DECLINED); return 1; }
-  return writeReviewed(io, view, op, result => {
+  return writeReviewed(io, view, op, dry.touchedIds, result => {
     written(io, view, result, `Added ${providerId} to ${shownPath(result.path)}.`);
     // approvals only now: a write that failed leaves no stray triple
     let code = 0;
@@ -883,7 +885,7 @@ async function remove(io: ProviderIO, path: string, args: readonly string[]): Pr
   const answer = await consent(io, parsed.flags.has('--yes'), `Remove ${providerId}? [y/N] `);
   if (answer === 'cannot-ask') { io.error(NEEDS_YES); return 1; }
   if (answer === 'no') { io.error(DECLINED); return 1; }
-  return writeReviewed(io, view, op, async result => {
+  return writeReviewed(io, view, op, dry.touchedIds, async result => {
     written(io, view, result, `Removed ${providerId} (#${at}) from ${shownPath(result.path)}.`);
     if (isActive) await afterActiveChange(io, path);
     return 0;
@@ -977,13 +979,13 @@ async function setUrl(io: ProviderIO, path: string, args: readonly string[]): Pr
       if (io.interrupted?.() === true) { io.error(DECLINED); return 1; } // Ctrl-C at the key question stops the command: the file is not written either (review B-1)
     }
   }
-  return writeReviewed(io, view, op, async result => {
+  return writeReviewed(io, view, op, dry.touchedIds, async result => {
     written(io, view, result, `Changed the address of ${providerId} (${entry.protocol}) to ${previewAddress(io, url)} in ${shownPath(result.path)}.`);
     let code = 0;
     // the key moves only after the file has the new address: a failed write never leaves a key at an address the file does not have
     if (offer && from !== null) {
       if (move) {
-        const moved = await moveApiKeySlot(providerId, from, to);
+        const moved = await (io.panel?.moveKey ?? moveApiKeySlot)(providerId, from, to);
         (moved.status === 'moved' ? io.log : io.error)(MOVE_RESULT[moved.status](providerId, from, to));
         if (moved.status !== 'moved') code = 1;
       } else {
@@ -1133,7 +1135,7 @@ async function importFile(io: ProviderIO, path: string, args: readonly string[])
   const op: Operation = { kind: 'batch', operations };
   const dry = applyOperation(view.root, op);
   if (!dry.ok) { io.error(`Nothing was written: ${dry.message}.`); return 1; }
-  return writeReviewed(io, view, op, result => {
+  return writeReviewed(io, view, op, dry.touchedIds, result => {
     written(io, view, result, `Imported ${accepted.map((v) => v.label).join(', ')} into ${shownPath(result.path)}.`);
     for (const v of accepted) {
       const cfg = v.loaded.config as ProviderConfig;

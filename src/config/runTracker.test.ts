@@ -104,6 +104,28 @@ describe('interactive preflight', () => {
     expect(source).toBe('next');
   });
 
+  it('admits each destination separately after the shared registry and key-cache waits', async () => {
+    const keys = gate();
+    const preflight = vi.fn(async () => { applyWhenIdle({ swap() {}, after: async () => { await keys.promise; } }); });
+    const route = { providerId: 'approved', protocol: 'openai' } as const;
+    const admit = vi.fn((override?: string) => {
+      if (override === 'blocked') throw new Error('key change pending');
+      return route;
+    });
+    setRunPreflight(preflight, admit);
+    const send = vi.fn();
+    const ready = trackRun(send);
+    const blocked = trackRun(send, 'blocked');
+    const outcomes = Promise.allSettled([ready, blocked]);
+    await tick();
+    expect(admit).not.toHaveBeenCalled();
+    keys.open();
+    expect(await outcomes).toMatchObject([{ status: 'fulfilled' }, { status: 'rejected', reason: new Error('key change pending') }]);
+    expect(preflight).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledExactlyOnceWith(route);
+    expect(activeRunCount()).toBe(0);
+  });
+
   it('a failed preflight admits none of its waiters and a later idle run can retry', async () => {
     const read = gate();
     const check = vi.fn<() => Promise<void>>().mockImplementationOnce(async () => { await read.promise; }).mockResolvedValue(undefined);

@@ -12,6 +12,7 @@ import { isAnthropicRefusalNotice } from '../api/anthropicContent';
 import { runAgent, AgentResult, PermissionOutcome } from '../utils/agent';
 import { TelegramApproval, outcomeForAnswer, describePermissionOutcome } from '../utils/telegramApproval';
 import { loadTelegramCredentials } from '../utils/telegramCredentials';
+import { boundedKeyWait, KEY_WAIT_INTERRUPTED } from '../utils/boundedKeyWait';
 import { composeRunMessages, noticeAnswer, sendTelegramNotice, shortLabel, shouldNotify, validNoticeDelaySeconds } from '../utils/telegramNotify';
 import { takeRunFromPhone } from '../utils/telegramInbox';
 import { isFlatFee } from '../config/providerRegistry';
@@ -364,7 +365,16 @@ export async function executeAgentTask(
     // run someone has walked away from. Null means the feature is off or
     // half-configured, and the terminal is then the only place the question
     // appears — exactly as before.
-    const telegramCredentials = await loadTelegramCredentials();
+    // Consume this run's origin before the wait: /stop must not leave the next run marked as phone-started.
+    const startedFromPhone = takeRunFromPhone();
+    const credentials = await boundedKeyWait(loadTelegramCredentials(), abortController.signal);
+    if (abortController.signal.aborted) {
+      outcome = 'aborted';
+      app.addMessage({ role: 'assistant', content: 'Agent stopped by user.' });
+      return outcome;
+    }
+    const telegramCredentials = credentials === KEY_WAIT_INTERRUPTED ? null : credentials;
+    if (credentials === KEY_WAIT_INTERRUPTED) app.notifyWarn('Telegram keychain read timed out. Use the terminal for approvals during this run.');
     const runStartedAt = Date.now();
 
     // 'never' still gets a callback. A write to a file that decides what runs
@@ -735,11 +745,6 @@ export async function executeAgentTask(
     // even if the user switched model mid-session. Only this run's delta
     // (since tokenReportStart) is reported; the cumulative store is preserved.
     const costBreakdown = getCostBreakdown(tokenReportStart);
-    // Consumed exactly once per run, before anything branches on it: the notice
-    // path is conditional (no credentials, or a run too short to notify), and
-    // reading it inside that branch left the stat blind on every run that did
-    // not send a notification.
-    const startedFromPhone = takeRunFromPhone();
 
     // Told once the run is over, and only when it ran long enough that you
     // could plausibly have stopped watching. Awaited so the process does not
@@ -774,9 +779,6 @@ export async function executeAgentTask(
       }
     }
     const sharedFields = {
-      // `fromPhone` is read above, where the notice consumes it. Captured here
-      // too because the stats event is the only place it can answer anything
-      // later — see docs/ios-decision.md.
       fromPhone: startedFromPhone,
       sessionId,
       sessionName: displayName,

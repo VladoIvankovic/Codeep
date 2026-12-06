@@ -15,13 +15,13 @@
  * going (O6: the same rule as a swap of the providers). `setProvider`, `getCurrentProvider` and `getModelsForCurrentProvider` keep their behaviour (the corpora call
  * them directly); the rules of this command are here. No provider id is written in this file.
  */
-import { config, getApiKey, getCurrentProvider, keyMissingMessage, keyOriginOf, loadApiKey, resolveBaseUrl, storedKeyOrigins } from '../../config/index';
+import { config, getApiKey, getCurrentProvider, keyMissingMessage, keyOriginOf, resolveBaseUrl, storedKeyOrigins } from '../../config/index';
 import { originOf } from '../../config/keyOrigin';
 import { disabledInFile, emptyRegistrySentence, installedProviderFileState, unavailableProviderSentence } from '../../config/providerFile';
 import { defaultStoredProtocol, firstUsableProviderId, listProviders, offeredProtocolIds, protocolIdOf, providerInfo, storedNameOf, storedProtocolId } from '../../config/providerRegistry';
 import type { ProviderInfo, StoredProtocol } from '../../config/providerRegistry';
 import { authModeFor, keyRequired } from '../../config/providerRequest';
-import { providerSelection, queueProviderChange, refreshForChange, refreshWhileIdle, runIsGoing, stillSelected } from './providerCommandState';
+import { providerSelection, queueProviderChange, readProviderKey, refreshForChange, refreshWhileIdle, runIsGoing, stillSelected } from './providerCommandState';
 import type { ProviderSelection } from './providerCommandState';
 export { queueProviderChange, RUN_GOING, runIsGoing } from './providerCommandState';
 import { isProtocolId, safeText } from '../../providers/index';
@@ -172,24 +172,23 @@ async function chooseProviderNow(id: string, protocol: string | undefined, ctx: 
     ctx.app.notify(`${name} cannot be selected: ${info.unusable ?? 'it offers no protocol this version of Codeep can store'}.`);
     return;
   }
+  // A re-selection also refreshes this origin: another client may have changed the stored key since the request cache was filled.
+  const origin = originOf(resolveBaseUrl(id, wanted));
+  // a key that cannot be read is no key (the sentence below says so); never an unhandled rejection: the picker does not await this function
+  if (await readProviderKey(id, origin, ctx) === null) return;
+  if (!await refreshForChange(ctx)) return;
+  if (!stillSelected(before)) { say(ctx, CHANGED); return; }
   if (active && storedOffered && config.get('protocol') === wanted) {
-    ctx.providerSelected?.(id);
+    ctx.providerSelected?.(id, wanted);
     ctx.app.notify(`Already using ${name} (${protocolIdOf(wanted)}).`);
     return;
   }
-  // O5: the key of the new (provider, origin) is loaded BEFORE the choice is written: a request that reads the choice afterwards finds the key in the cache
-  // (getApiKey reads only the cache). The origin is the one keyOriginOf gives once the choice is written.
-  const origin = originOf(resolveBaseUrl(id, wanted));
-  // a key that cannot be read is no key (the sentence below says so); never an unhandled rejection: the picker does not await this function
-  await loadApiKey(id, origin).catch(() => '');
-  if (!await refreshForChange(ctx)) return;
-  if (!stillSelected(before)) { say(ctx, CHANGED); return; }
   if (!active) {
     config.set('provider', id);
     config.set('model', info.defaultModel); // another provider gets its own default model; the same provider keeps its model (O2, Q1)
   }
   if (config.get('protocol') !== wanted) config.set('protocol', wanted);
-  ctx.providerSelected?.(id);
+  ctx.providerSelected?.(id, wanted);
   ctx.app.notify(`Provider: ${name} (${protocolIdOf(wanted)})`);
   if (!active && info.defaultModel === '') ctx.app.notify(`${name} names no default model: choose one with /model.`);
   if (origin !== null && keyRequired(authModeFor(id, wanted)) && getApiKey(id, origin) === '') say(ctx, missingKeySentence(id, name, origin));

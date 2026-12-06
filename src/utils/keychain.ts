@@ -26,18 +26,10 @@ type KeyringEntry = {
 };
 type KeyringModule = { AsyncEntry: new (service: string, account: string) => KeyringEntry };
 
-let _keyring: KeyringModule | null = null;
-let _keyringTried = false;
-async function loadKeyring(): Promise<KeyringModule | null> {
-  if (!_keyringTried) {
-    _keyringTried = true;
-    try {
-      _keyring = (await import('@napi-rs/keyring')) as KeyringModule;
-    } catch {
-      _keyring = null; /* native binary unavailable (headless / minimal install) */
-    }
-  }
-  return _keyring;
+let keyringLoad: Promise<KeyringModule | null> | undefined;
+function loadKeyring(): Promise<KeyringModule | null> {
+  // A concurrent first reader must not mistake an import still in flight for a missing binary.
+  return keyringLoad ??= import('@napi-rs/keyring').then((kr) => kr as KeyringModule, () => null);
 }
 
 const SERVICE_NAME = 'codeep';
@@ -58,6 +50,8 @@ export interface SecureStorage {
   setApiKey(name: string, apiKey: string): Promise<void>;
   deleteApiKey(name: string): Promise<void>;
   hasApiKey(name: string): Promise<boolean>;
+  /** Native-first value for verification, even after ordinary writes have switched to plaintext. A native read failure throws. */
+  getApiKeyStrict?(name: string): Promise<string | null>;
   /** Like `hasApiKey`, but a keychain read that FAILS throws instead of reading as "no key" (an access refused, an unanswered prompt). For a caller that must not
    *  take "cannot tell" for "free" (config/keyStore.ts moveSlot, step 3.5b2 review C-1). Optional — only SmartStorage implements it. */
   hasApiKeyStrict?(name: string): Promise<boolean>;
@@ -171,7 +165,7 @@ class FallbackStorage implements SecureStorage {
     return typeof key === 'string' && key ? key : null;
   }
 
-  async setApiKey(name: string, apiKey: string): Promise<void> {
+  async setApiKey(name: string, apiKey: string, previouslyNative = false): Promise<void> {
     // A key goes into the PLAIN configuration only when that file is private (SCHEMA 16.2, step 3.4 decision L11) and the configuration is a
     // real one: in the throw-away configuration of a session that could not save settings (config/configStore.ts, `ephemeral`) nothing
     // secret is written to a file.
@@ -179,6 +173,9 @@ class FallbackStorage implements SecureStorage {
       throw new KeyNotStoredError('The key was not saved: this session cannot save settings, and the system keychain is not available. Set it in the environment instead.');
     }
     assertConfigFilePrivate(this.config);
+    // Remember a downgrade before writing a plaintext twin. A later process whose probe fails
+    // must not take an empty plaintext map for proof that the native key was removed.
+    if (previouslyNative && this.config.get('keychainWriteFellBack') !== true) this.config.set('keychainWriteFellBack', true);
     // A copy, with the entry defined as an own data property rather than
     // assigned: `keys['__proto__'] = apiKey` calls the prototype setter, which
     // drops a string silently (the key is lost) and, given an object, would
@@ -223,7 +220,7 @@ class SmartStorage implements SecureStorage {
   private fallback: FallbackStorage;
   private config: any;
   private useKeychain: boolean = true;
-  private keychainTested: boolean = false;
+  private keychainProbe?: Promise<boolean>;
   private warnedLegacyKeytar: boolean = false;
 
   constructor(config: any) {
@@ -232,9 +229,13 @@ class SmartStorage implements SecureStorage {
     this.config = config;
   }
 
-  private async ensureKeychainTested(): Promise<void> {
-    if (this.keychainTested) return;
+  // Refusing a later set doesn't make native items disappear or mean reads/deletes will fail.
+  // Share only the initial probe, never serialize credential operations behind another write.
+  private initiallyAvailable(): Promise<boolean> {
+    return this.keychainProbe ??= this.testKeychain();
+  }
 
+  private async testKeychain(): Promise<boolean> {
     try {
       const testKey = '__codeep_test__';
       const kr = await loadKeyring();
@@ -242,25 +243,24 @@ class SmartStorage implements SecureStorage {
       const entry = new kr.AsyncEntry(SERVICE_NAME, testKey);
       await entry.setPassword('test');
       await entry.deletePassword();
-      this.useKeychain = true;
+      return true;
     } catch {
       this.useKeychain = false;
       logger.warn(
         'System keychain is unavailable. API keys will be stored as plaintext in the config file. ' +
         'Consider installing libsecret (Linux) or ensuring Keychain Access is available (macOS).'
       );
+      return false;
     }
-
-    this.keychainTested = true;
   }
 
   async isKeychainAvailable(): Promise<boolean> {
-    await this.ensureKeychainTested();
+    await this.initiallyAvailable();
     return this.useKeychain;
   }
 
   async getApiKey(name: string): Promise<string | null> {
-    await this.ensureKeychainTested();
+    await this.initiallyAvailable();
 
     if (this.useKeychain) {
       const key = await this.keychain.getApiKey(name);
@@ -286,35 +286,51 @@ class SmartStorage implements SecureStorage {
   }
 
   async setApiKey(name: string, apiKey: string): Promise<void> {
-    await this.ensureKeychainTested();
-    
+    const initiallyNative = await this.initiallyAvailable();
+
     if (this.useKeychain) {
       try {
         await this.keychain.setApiKey(name, apiKey);
-        // Remove from fallback if it was there
-        await this.fallback.deleteApiKey(name);
-        return;
       } catch (error) {
         this.useKeychain = false;
         logger.warn(
           `Keychain write failed for '${name}'. API key will be stored as plaintext in config. Error: ${error}`
         );
+        return this.fallback.setApiKey(name, apiKey, initiallyNative);
       }
+      // A failure removing a plaintext twin is a config error, not a refused native write.
+      await this.fallback.deleteApiKey(name);
+      return this.forgetFallBackWhenClean();
     }
-    await this.fallback.setApiKey(name, apiKey);
+    await this.fallback.setApiKey(name, apiKey, initiallyNative);
+  }
+
+  private async mustCheckNative(): Promise<boolean> {
+    return await this.initiallyAvailable() || this.config.get('keychainWriteFellBack') === true;
+  }
+
+  /**
+   * keychainWriteFellBack says a plaintext entry may stand in for a native item that a session without the keychain cannot see. It can go once no
+   * plaintext entry is left, in a session whose keychain works and has not refused a write: every downgraded entry has then been written to the
+   * keychain or removed there. Kept for ever, it would make every later logout in a session without the keychain report a failure.
+   */
+  private async forgetFallBackWhenClean(): Promise<void> {
+    if (this.config.get('keychainWriteFellBack') !== true || !this.useKeychain || !await this.initiallyAvailable()) return;
+    const map: unknown = this.config.get('apiKeys');
+    if (map !== null && typeof map === 'object' && Object.keys(map).length > 0) return;
+    this.config.set('keychainWriteFellBack', false);
   }
 
   async deleteApiKey(name: string): Promise<void> {
-    await this.ensureKeychainTested();
-    
-    if (this.useKeychain) {
+    if (await this.mustCheckNative()) {
       await this.keychain.deleteApiKey(name);
     }
     await this.fallback.deleteApiKey(name);
+    await this.forgetFallBackWhenClean();
   }
 
   async hasApiKey(name: string): Promise<boolean> {
-    await this.ensureKeychainTested();
+    await this.initiallyAvailable();
     
     if (this.useKeychain) {
       const hasKeychain = await this.keychain.hasApiKey(name);
@@ -326,7 +342,7 @@ class SmartStorage implements SecureStorage {
   /** See SecureStorage.readWithoutProbe. Never throws. */
   async readWithoutProbe(name: string): Promise<{ value: string | null; answered: boolean }> {
     let answered = false;
-    if (!this.keychainTested || this.useKeychain) {
+    if (this.useKeychain) {
       try {
         const key = await this.keychain.readStrict(name); // throws on a failure (no log); null for no item
         answered = true;
@@ -340,14 +356,16 @@ class SmartStorage implements SecureStorage {
     }
   }
 
-  /** `hasApiKey` where a FAILED keychain read throws (it is not "no key"): see SecureStorage.hasApiKeyStrict. */
-  async hasApiKeyStrict(name: string): Promise<boolean> {
-    await this.ensureKeychainTested();
-    if (this.useKeychain) {
+  async getApiKeyStrict(name: string): Promise<string | null> {
+    if (await this.mustCheckNative()) {
       const key = await this.keychain.readStrict(name);
-      if (typeof key === 'string' && key.length > 0) return true;
+      if (key) return key;
     }
-    return this.fallback.hasApiKey(name);
+    return this.fallback.getApiKey(name);
+  }
+
+  async hasApiKeyStrict(name: string): Promise<boolean> {
+    return (await this.getApiKeyStrict(name)) !== null;
   }
 }
 

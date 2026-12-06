@@ -110,12 +110,14 @@ vi.mock('./history', async (importOriginal) => {
 import { runAgent, resolveDelegateModel, NO_ANSWER_NUDGE, NO_ANSWER_NUDGE_AGAIN, NO_SUMMARY_ANSWER, type PermissionOutcome } from './agent';
 import { forgetSessionPermissions, sessionPermissionMemory } from './permissionScope';
 import { config, getApiKey } from '../config/index';
+import * as keys from '../config/index';
+import { PROVIDER_KEY_WAIT_MS } from './boundedKeyWait';
 import { createSecureStorage } from './keychain';
 import { callSessionTool, callSessionVirtualTool } from './mcpRegistry';
 import { readAuditRuns } from './auditLog';
 import type { VerifyResult } from './verify';
 import { injectProviders, resetProviderSource } from './__fixtures__/kindProviders';
-import { activeRunCount, applyWhenIdle, resetRunTracker } from '../config/runTracker';
+import { activeRunCount, applyWhenIdle, resetRunTracker, setRunPreflight } from '../config/runTracker';
 import { ApiError } from '../api/apiError';
 
 const say = (content: string): ChatResponse => ({ content, toolCalls: [], usedNativeTools: true });
@@ -414,6 +416,37 @@ describe('sub-agent model override', () => {
     expect(subRuntime).toMatchObject({ providerId: 'deepseek', model: 'deepseek-chat', protocol: 'openai' });
     expect(seenInSub).toEqual([before]);
     expect(snapshot()).toEqual(before);
+  });
+
+  it.each(['timeout', 'abort'])('does not start a child after a delegate key %s, even if the read later succeeds', async end => {
+    agentFile('deepseek/deepseek-chat');
+    const stop = new AbortController();
+    const admit = vi.fn(() => ({ providerId: 'z.ai', protocol: 'anthropic' as const }));
+    setRunPreflight(null, admit);
+    const cached = vi.spyOn(keys, 'getApiKey').mockReturnValue('');
+    let reading!: () => void, finish!: (key: string) => void;
+    const started = new Promise<void>(resolve => { reading = resolve; });
+    const load = vi.spyOn(keys, 'loadApiKey').mockImplementation(() => new Promise(resolve => { finish = resolve; reading(); }));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      setScript(() => chatCalls().length === 1 ? use(['delegate', { agent: 'other', task: 'inspect' }]) : say('All done.'));
+      const run = runAgent('x', ctx(), { abortSignal: stop.signal, autoVerify: false, maxIterations: 5 });
+      await started;
+      expect(load).toHaveBeenCalledWith('deepseek', 'https://api.deepseek.com');
+      expect(activeRunCount()).toBe(1);
+      if (end === 'abort') stop.abort();
+      else await vi.advanceTimersByTimeAsync(PROVIDER_KEY_WAIT_MS);
+      const result = await run;
+      if (end === 'abort') expect(result.aborted).toBe(true);
+      else expect(lastMessage(chatCalls().at(-1)!)).toMatch(/delegate failed:[\s\S]*keychain read timed out/i);
+      expect(activeRunCount()).toBe(0);
+      finish('late-test-key');
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(admit).toHaveBeenCalledTimes(1); // only the parent, including when a child would have seen an aborted signal
+      expect(chatCalls().some(call => call.sub)).toBe(false);
+    } finally {
+      vi.useRealTimers(); cached.mockRestore(); load.mockRestore(); setRunPreflight(null);
+    }
   });
 
   it('keeps the user\'s protocol when the sub-agent stays on the same provider', async () => {

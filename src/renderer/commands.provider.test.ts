@@ -8,6 +8,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { handleCommand, type AppCommandContext } from './commands';
+import { chat as sendChat } from '../api/index';
+import { createSecureStorage } from '../utils/keychain';
+import { createCheckpoint } from '../utils/checkpoints';
 import * as configIndex from '../config/index';
 import { approveEnvKey, clearApiKey, config, getApiKey, keyOriginOf, setApiKey, storedKeyOrigins } from '../config/index';
 import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource, UNUSABLE_RESPONSES_ONLY } from '../config/providerRegistry';
@@ -58,7 +61,7 @@ function makeCtx(running = false) {
     setMessages: () => {},
   };
   const ctx = {
-    app, projectPath: '/nowhere', projectContext: { root: '/nowhere', name: 'proj' }, hasWriteAccess: true,
+    app, providerSelected: vi.fn(), projectPath: '/nowhere', projectContext: { root: '/nowhere', name: 'proj' }, hasWriteAccess: true,
     isAgentRunning: () => running, setAgentRunning: () => {}, abortController: null, setAbortController: () => {},
     handleCommand: async () => {}, sessionId: 's', setSessionId: () => {}, setProjectContext: () => {}, setHasWriteAccess: () => {},
   } as unknown as AppCommandContext;
@@ -162,6 +165,7 @@ describe('live command boundaries (3.5c2)', () => {
       await real(...args);
     });
     await save({ providerId: 'duo-x', apiKey: key });
+    expect(run.ctx.providerSelected).toHaveBeenCalledExactlyOnceWith('duo-x', 'openai');
     expect(store).toHaveBeenCalledExactlyOnceWith(key, 'duo-x', new URL(CHAT).origin);
     expect(storedKeyOrigins('duo-x')).toEqual([new URL(CHAT).origin]);
     expect(keyOriginOf('duo-x')).toBe(CLAUDE);
@@ -176,6 +180,7 @@ describe('live command boundaries (3.5c2)', () => {
     config.set('protocol', 'anthropic');
     await save({ providerId: 'one-x', apiKey: key });
     expect(chat(run)).toContain(LOGIN_TEXT.selectionChanged);
+    expect(run.ctx.providerSelected).not.toHaveBeenCalled();
     expect(config.get('protocol')).toBe('anthropic');
     expect(storedKeyOrigins('one-x')).toEqual([]);
   });
@@ -214,6 +219,17 @@ describe('live command boundaries (3.5c2)', () => {
     expect(load).toHaveBeenCalledWith('duo-x', new URL(CHAT).origin);
     expect(run.notices).toContain('The providers or selection changed. Run /provider again.');
     expect(config.get('provider')).toBe('one-x');
+  });
+
+  it('/provider use does not acknowledge the active selection if its origin changes during the key read', async () => {
+    const run = await live();
+    vi.spyOn(configIndex, 'loadApiKey').mockImplementationOnce(async () => {
+      run.edit(element('one-x', { protocols: [{ protocol: 'openai-chat', baseUrl: CLAUDE }] }));
+      return '';
+    });
+    await handleCommand('provider', ['use', 'one-x', 'openai-chat'], run.ctx);
+    expect(run.notices).toEqual(['The providers or selection changed. Run /provider again.']);
+    expect(run.ctx.providerSelected).not.toHaveBeenCalled();
   });
 
   it.each(['provider', 'model'] as const)('/%s does not write a pick from before a file edit', async command => {
@@ -271,6 +287,49 @@ describe('live command boundaries (3.5c2)', () => {
     await handleCommand('model', [], run.ctx);
     expect(run.shown[0].items.map(i => i.key)).toEqual(['fresh']);
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('provider confirmations when restoring a saved choice', () => {
+  it('/model confirms the exact profile pair, not a replacement protocol for the same provider', async () => {
+    setProviderSource(sourceOf([DUO]));
+    config.set('provider', 'duo-x');
+    config.set('protocol', 'anthropic');
+    const profile = 'saved-duo';
+    expect(configIndex.saveProfile(profile)).toBe(true);
+    try {
+      config.set('protocol', 'openai');
+      const exact = makeCtx();
+      await handleCommand('model', [profile], exact.ctx);
+      expect(config.get('protocol')).toBe('anthropic');
+      expect(exact.ctx.providerSelected).toHaveBeenCalledExactlyOnceWith('duo-x', 'anthropic');
+
+      setProviderSource(sourceOf([bare('duo-x')])); // now offers only openai-chat
+      const repaired = makeCtx();
+      await handleCommand('model', [profile], repaired.ctx);
+      expect(config.get('provider')).toBe('duo-x');
+      expect(config.get('protocol')).toBe('openai');
+      expect(repaired.ctx.providerSelected).not.toHaveBeenCalled();
+    } finally { configIndex.deleteProfile(profile); }
+  });
+
+  it('/rewind confirms the default on a provider switch, not a later protocol change for the same id', async () => {
+    setProviderSource(sourceOf([ONE, DUO]));
+    config.set('provider', 'one-x');
+    const { ctx } = makeCtx();
+    ctx.projectPath = dir;
+    const cp = createCheckpoint({ workspaceRoot: dir, sessionId: ctx.sessionId, provider: 'duo-x', model: 'checkpoint-model', messages: [], filesTouched: [] });
+    await handleCommand('rewind', [cp.id], ctx);
+    expect(config.get('provider')).toBe('duo-x');
+    expect(config.get('protocol')).toBe('openai');
+    expect(ctx.providerSelected).toHaveBeenCalledExactlyOnceWith('duo-x', 'openai');
+
+    config.set('protocol', 'anthropic'); // another client, not the checkpoint
+    config.set('model', 'other-model');
+    await handleCommand('rewind', [cp.id], ctx);
+    expect(config.get('model')).toBe(cp.model);
+    expect(config.get('protocol')).toBe('anthropic');
+    expect(ctx.providerSelected).toHaveBeenCalledExactlyOnceWith('duo-x', 'openai');
   });
 });
 
@@ -611,6 +670,35 @@ describe('O5: the key of the new origin is loaded before the choice is written, 
     expect(config.get('provider')).toBe('duo-x');
     expect(config.get('protocol')).toBe('anthropic');
     expect(run.notices[0]).toBe('Provider: Name of duo-x (anthropic)');
+  });
+
+  it.each(['picker', 'use'] as const)('%s: reselecting the active protocol refreshes its key before acknowledgment without rewriting the selection', async entry => {
+    config.set('provider', 'duo-x');
+    config.set('protocol', 'anthropic');
+    await setApiKey('sk-old-0123456789', 'duo-x', CLAUDE);
+    const key = 'sk-rotated-0123456789';
+    // Another client rotates the stored key without updating this process's cache.
+    await createSecureStorage(config).setApiKey(`duo-x@${CLAUDE}`, key);
+    expect(getApiKey('duo-x', CLAUDE)).toBe('sk-old-0123456789');
+
+    const run = makeCtx();
+    const selected = vi.fn(() => getApiKey('duo-x', CLAUDE));
+    run.ctx.providerSelected = selected;
+    const writes = vi.spyOn(config, 'set');
+    if (entry === 'picker') {
+      await handleCommand('provider', [], run.ctx);
+      await run.shown[0].pick({ key: 'duo-x', label: 'Name of duo-x' });
+    } else {
+      await handleCommand('provider', ['use', 'duo-x', 'anthropic'], run.ctx);
+    }
+    expect(selected).toHaveBeenCalledExactlyOnceWith('duo-x', 'anthropic');
+    expect(selected).toHaveReturnedWith(key);
+    expect(run.notices).toEqual(['Already using Name of duo-x (anthropic).']);
+    for (const setting of SAVED) expect(writes).not.toHaveBeenCalledWith(setting, expect.anything());
+
+    const seen = requests(() => json({ content: [{ type: 'text', text: 'ok' }] }));
+    await sendChat('hello');
+    expect(seen).toMatchObject([{ url: `${CLAUDE}/v1/messages`, headers: { 'x-api-key': key } }]);
   });
 
   it('the picker: the choice is written only after the key is loaded (the App does not await the callback)', async () => {

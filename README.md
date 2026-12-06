@@ -1018,6 +1018,7 @@ Tasks are loaded into the agent context so the AI sees them automatically on the
 | Command | Description |
 |---------|-------------|
 | `/provider` or `/provider list` | Switch AI provider. When no run is active, opening the picker rereads `providers.json` and reports file problems. |
+| `/provider use <id> [protocol]` | Select a provider and protocol. Selecting the current pair again, here or in the picker, reloads the key for that endpoint’s origin before showing “Already using”. |
 | `/provider add`, `/provider import <local path>`, `/provider remove` | Review changes to the local provider definitions. Add a bundled template or custom entry, import selected entries, or remove one. |
 | `/provider set-url <id> <address>` or `/provider edit <id> <address>` | Review an address change. Moving a stored key to the new origin requires separate confirmation. |
 | `/model` | Switch AI model |
@@ -1025,7 +1026,9 @@ Tasks are loaded into the agent context so the AI sees them automatically on the
 | `/lang` | Set response language (12 languages supported) |
 | `/settings` | Adjust temperature, max tokens, thinking effort, timeouts, rate limits, agent and Telegram behaviour; the rows of the provider in use (OpenRouter routing, Ollama) |
 
-Codeep does not watch `providers.json`. The TUI checks it before a new chat or agent run starts from idle, not between turns of an active run. An edited address can therefore take effect on the next send. If a reload or another CLI changes the active provider, the TUI does not send to the replacement. Select it in `/provider` (or choose another) and submit again. A request made during a provider update is also refused rather than sent with a partially changed configuration. If a previously loaded file disappears, no providers are loaded; Codeep does not send using bundled defaults.
+Codeep does not watch `providers.json`. The TUI rereads it before a chat or agent run starts from idle, not between turns of an active run. An edited address can take effect on the next send. If a previously loaded file disappears, Codeep does not fall back to bundled providers.
+
+Before **each tracked request**, including overlapping requests and nested agent turns, the TUI checks that the provider **and** protocol in shared settings still match the local selection. If either changed, the request is not sent; the TUI asks you to choose in `/provider` and submit again. An explicit agent override can use a different target once that check passes. A new run is also refused while a provider update is queued.
 
 The [provider wizard](docs/PROVIDER-WIZARD.md) edits an **existing** file. An empty provider list is fine; if the file is missing, restore it or restart Codeep for first-run setup. If a saved file is replaced with an unreadable one before reload, the receipt confirms the write, not that the providers are available. Reopen `/provider` when idle for the reason and recovery steps. Neither adding a bundled template nor importing a local file downloads a provider.
 
@@ -1156,7 +1159,11 @@ Pushing, pulling, branching, stashing and amending are requests to the agent ("p
 | Command | Description |
 |---------|-------------|
 | `/login` | Login with API key |
-| `/logout` | Logout (choose which provider) |
+| `/logout` | Select one provider or all and press Enter to remove their locally stored keys; Esc cancels. Keys supplied by environment variables are unchanged. |
+
+In the running TUI, the wait for a provider key read, save, deletion or confirmed move is limited to **10 seconds**. A read timeout stops the action; it does not mean there is no key. Check the keychain prompt and retry. A timed-out write may still finish. Until it does, requests and conflicting changes for that provider are blocked; the pending write does not lock other providers.
+
+`/logout` confirms removal only after checking that the known stored keys are gone. If a previously working keychain refused a write and Codeep fell back to plaintext, it checks both stores, even after a restart. An empty plaintext store alone is not proof of logout. If a key remains or its removal cannot be verified, `/logout` reports the affected provider rather than claiming full success. Retry `/logout` after resolving the keychain issue.
 
 ## Keyboard Shortcuts
 

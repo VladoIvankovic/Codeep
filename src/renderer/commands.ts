@@ -36,7 +36,7 @@ import { getCurrentVersion } from '../utils/update';
 import { REASONING_TIERS, type ReasoningTier } from '../config/reasoningTiers';
 import type { OpenAIWire } from '../config/openaiWire';
 import { agentTurnReasoningNoteFor } from '../config/providerWire';
-import { protocolIdOf, providerInfo, providerKind, replacementFor, resolveFor } from '../config/providerRegistry';
+import { defaultStoredProtocol, protocolIdOf, providerInfo, providerKind, replacementFor, resolveFor, type StoredProtocol } from '../config/providerRegistry';
 import { availableTiers, displayTier, reasoningFields, selectableTiers } from '../providers/index';
 import { setProjectContext } from '../api/index';
 import { AppExecutionContext, runSkill, runCommandChain } from './agentExecution';
@@ -75,8 +75,8 @@ function tellCloudRefusal(ctx: AppCommandContext, refused: CloudRefusal): void {
 // ─── Extended context for command handlers ────────────────────────────────────
 
 export interface AppCommandContext extends AppExecutionContext {
-  /** Records the provider chosen in this TUI, never a value merely observed in shared config. */
-  providerSelected?: (id: string) => void;
+  /** Records the provider and protocol chosen in this TUI, never a pair merely observed in shared config. */
+  providerSelected?: (id: string, protocol: StoredProtocol) => void;
   /** Re-read the interactive session's provider definitions at a command boundary. */
   refreshProviderFile?: () => Promise<import('../config/providerReload').ReloadResult | void>;
   sessionId: string;
@@ -88,6 +88,10 @@ export interface AppCommandContext extends AppExecutionContext {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
+
+function confirmAppliedProvider(ctx: AppCommandContext, id: string, protocol: StoredProtocol): void {
+  if (config.get('provider') === id && config.get('protocol') === protocol) ctx.providerSelected?.(id, protocol);
+}
 
 /**
  * The thinking param /thinking says is sent for `tier`, in the shape each
@@ -154,7 +158,7 @@ export async function handleCommand(
           await queueProviderChange(async () => {
             if (!await refreshForChange(ctx)) return;
             applyProfileForThisRun(profileMatch);
-            if (config.get('provider') === profileMatch.provider) ctx.providerSelected?.(profileMatch.provider);
+            confirmAppliedProvider(ctx, profileMatch.provider, profileMatch.protocol);
             ctx.app.notify(`${profileMatch.name}: ${profileMatch.provider} / ${profileMatch.model}`);
           });
           break;
@@ -1237,11 +1241,16 @@ Format: use headers per category, only include categories where you found issues
       // and says so. Its model belongs to THAT provider, so it is not written onto the one that stays (step 3.3e, E13): the message names the
       // provider and the model that are active.
       let providerKept = false;
-      if (cp.provider && cp.provider !== getCurrentProvider().id && !setProvider(cp.provider)) {
-        ctx.app.notify(`The checkpoint's provider \`${cp.provider}\` cannot be selected; staying on ${getCurrentProvider().name}.`);
-        providerKept = true;
+      if (cp.provider && cp.provider !== getCurrentProvider().id) {
+        // A checkpoint has no protocol. Only an explicit switch chooses one: the provider's default.
+        const protocol = defaultStoredProtocol(cp.provider);
+        if (!setProvider(cp.provider)) {
+          ctx.app.notify(`The checkpoint's provider \`${cp.provider}\` cannot be selected; staying on ${getCurrentProvider().name}.`);
+          providerKept = true;
+        } else if (protocol !== undefined) {
+          confirmAppliedProvider(ctx, cp.provider, protocol);
+        }
       }
-      if (!providerKept && cp.provider) ctx.providerSelected?.(cp.provider);
       const shownProvider = providerKept ? getCurrentProvider().id : cp.provider;
       const cpModel = providerKept ? (config.get('model') as string) : cp.model && (replacementFor(config.get('provider'), cp.model) ?? cp.model);
       if (!providerKept && cpModel && cpModel !== (config.get('model') as string)) config.set('model', cpModel);

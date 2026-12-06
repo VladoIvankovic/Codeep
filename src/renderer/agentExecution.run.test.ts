@@ -91,6 +91,7 @@ import { executeAgentTask, runAgentTask, runSkill, type AppExecutionContext, typ
 import { runAgent } from '../utils/agent';
 import { chat } from '../api/index';
 import { loadTelegramCredentials } from '../utils/telegramCredentials';
+import { PROVIDER_KEY_WAIT_MS } from '../utils/boundedKeyWait';
 import { takeRunFromPhone } from '../utils/telegramInbox';
 import { syncSession } from '../utils/codeepCloud';
 import { autoSaveSession, config } from '../config/index';
@@ -376,6 +377,60 @@ describe('the outcome of a run', () => {
     (ctx.app as unknown as { showConfirm: unknown }).showConfirm = (o: { onCancel: () => void }) => o.onCancel();
     await runAgentTask('task', false, ctx, () => null, () => {}, { onFinished });
     expect(onFinished).toHaveBeenCalledWith('not-started');
+    expect(runAgent).not.toHaveBeenCalled();
+  });
+});
+
+describe('Telegram key wait at agent startup', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  it('keeps approvals local for the run after timeout, even when the token arrives before a tool asks', async () => {
+    config.set('agentConfirmation', 'dangerous');
+    let finish!: (value: NonNullable<Awaited<ReturnType<typeof loadTelegramCredentials>>>) => void;
+    vi.mocked(loadTelegramCredentials).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    vi.mocked(takeRunFromPhone).mockReturnValueOnce(true); // would normally send a finish notice
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    phone.ask.mockClear();
+    const ctx = makeCtx();
+    const confirm = vi.fn((q: ConfirmOptions) => q.onCancel?.());
+    ctx.app.showConfirm = confirm;
+    let answer: unknown;
+    vi.mocked(runAgent).mockImplementationOnce(async (_task, _ctx, opts) => {
+      finish({ botToken: 'late-test-token', chatID: '42' });
+      await Promise.resolve();
+      answer = await opts?.onRequestPermission?.({ tool: 'delete_file', parameters: { path: 'example.txt' } });
+      return { success: true, iterations: 1, actions: [], finalResponse: 'done' };
+    });
+    const run = executeAgentTask('task', false, ctx);
+    await vi.advanceTimersByTimeAsync(PROVIDER_KEY_WAIT_MS - 1);
+    expect(runAgent).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await run).toBe('success');
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(answer).toBe('reject_always');
+    expect(phone.ask).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(ctx.isAgentRunning()).toBe(false);
+  });
+
+  it('/stop releases the UI and controller before the credential read settles, without starting the agent', async () => {
+    let reject!: (err: Error) => void;
+    vi.mocked(loadTelegramCredentials).mockReturnValueOnce(new Promise((_resolve, no) => { reject = no; }));
+    const ctx = makeCtx();
+    ctx.setAbortController = ctrl => { ctx.abortController = ctrl; };
+    const display = vi.fn();
+    ctx.app.setAgentRunning = display;
+    const run = executeAgentTask('task', false, ctx);
+    expect(ctx.isAgentRunning()).toBe(true);
+    ctx.abortController!.abort();
+    expect(await run).toBe('aborted'); // no timer advancement
+    expect(ctx.isAgentRunning()).toBe(false);
+    expect(ctx.abortController).toBeNull();
+    expect(display.mock.calls).toEqual([[true], [false]]);
+    reject(new Error('late credential error'));
+    await new Promise<void>(resolve => setImmediate(resolve));
     expect(runAgent).not.toHaveBeenCalled();
   });
 });

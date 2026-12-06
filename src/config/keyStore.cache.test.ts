@@ -140,6 +140,7 @@ beforeEach(() => {
   kr.store.clear();
   for (const k of ['configuredProviders', 'configuredProviderIds', 'providerApiKeys']) cfg.set(k, []);
   cfg.set('apiKeys', {});
+  cfg.set('keychainWriteFellBack', false);
   cfg.set('apiKey', '');
 });
 afterEach(async () => {
@@ -468,6 +469,98 @@ describe('case 7: set, then a later clear of the same id, overlapping directly o
     expect(inKeychain(slot(USE))).toBe(NEW);
     expect(index()).toEqual([slot(USE)]);
     expect(store.get(ID, USE)).toBe(NEW);
+  });
+});
+
+describe('/logout after a native write refusal', () => {
+  const origins = { adoption: ADOPT, origin: USE };
+  const other = `other@${USE}`;
+
+  it('removes the old native key and the fallback replacement before reporting success across restart', async () => {
+    const store = await world(origins);
+    await store.set(OLD, ID, USE);
+    await store.set('other-native', 'other', USE);
+    kr.refuseOnce.add(acct(slot(USE)));
+    await store.set(NEW, ID, USE);
+    expect(await store.loadStored(ID, USE)).toBe(NEW);
+    expect(inKeychain(slot(USE))).toBe(OLD);
+    cfg.set('apiKeys', { [slot(USE)]: NEW, telegram: 'other-plain' });
+
+    const cleared = await store.clear(ID);
+    const restarted = await world(origins); // same config and native items, no process-local cache or fallback decision
+    expect({ cleared, reloaded: await restarted.loadStored(ID, USE) }).toEqual({ cleared: true, reloaded: '' });
+    expect(index()).toEqual([other]);
+    expect(inKeychain(other)).toBe('other-native');
+    expect(cfg.get('apiKeys')).toEqual({ telegram: 'other-plain' });
+  });
+
+  it('does not forget the native twin if a restart between the fallback and logout also refuses the probe', async () => {
+    const store = await world(origins);
+    await store.set(OLD, ID, USE);
+    kr.refuseOnce.add(acct(slot(USE)));
+    await store.set(NEW, ID, USE);
+    kr.refuseOnce.add('__codeep_test__');
+    const restarted = await world(origins);
+    kr.stuck.add(acct(slot(USE)));
+    expect(await restarted.clear(ID)).toBe(false);
+    expect(inKeychain(slot(USE))).toBe(OLD);
+    expect(index()).toContain(slot(USE));
+    kr.stuck.clear();
+    expect(await restarted.clear(ID)).toBe(true);
+    expect(await (await world(origins)).loadStored(ID, USE)).toBe('');
+  });
+
+  it.each([true, false])('keeps a non-current slot discoverable after a refused delete (initially indexed: %s)', async (indexed) => {
+    const store = await world(origins);
+    await store.set(OLD, ID, ADOPT);
+    kr.refuseOnce.add(acct(slot(ADOPT)));
+    await store.set(NEW, ID, ADOPT);
+    if (!indexed) cfg.set('configuredProviders', []); // only the fallback twin names this slot on disk
+    kr.stuck.add(acct(slot(ADOPT)));
+    const cleared = await store.clear(ID);
+    const restarted = await world(origins);
+    expect({ cleared, reloaded: await restarted.loadStored(ID, ADOPT) }).toEqual({ cleared: false, reloaded: OLD });
+    expect(index()).toContain(slot(ADOPT));
+    expect(cfg.get('apiKeys')).toEqual({});
+    expect(await restarted.clear(ID)).toBe(false); // a retry still sees the surviving item
+    kr.stuck.clear();
+    expect(await restarted.clear(ID)).toBe(true);
+    expect(inKeychain(slot(ADOPT))).toBeUndefined();
+  });
+
+  it('rolling back a refused move takes out its plaintext copy, not a concurrent native destination item', async () => {
+    const store = await world(origins);
+    await store.set(OLD, ID, ADOPT);
+    holdNext('write', acct(slot(USE)));
+    kr.refuseOnce.add(acct(slot(USE)));
+    const move = store.moveSlot(ID, ADOPT, USE);
+    await untilWriteHeld(acct(slot(USE)));
+    putKeychain(slot(USE), 'other-native'); // installed after the destination was checked
+    await release(heldWhere('write', acct(slot(USE))));
+    expect(await move).toEqual({ status: 'not-written' });
+    expect(inKeychain(slot(USE))).toBe('other-native');
+    expect(inKeychain(slot(ADOPT))).toBe(OLD);
+    expect(cfg.get('apiKeys')).toEqual({});
+  });
+
+  it('follows the native marker after an unrelated refusal, not a plaintext marker pointing at another provider', async () => {
+    const store = await world(origins);
+    putKeychain(`${ID}@adopted`, slot(ADOPT));
+    putKeychain(ID, K3X);
+    putKeychain(slot(ADOPT), OLD); // no index and not the current origin
+    putKeychain(other, 'other-native');
+    kr.refuseOnce.add(acct(other));
+    await store.set('other-plain', 'other', USE);
+    cfg.set('apiKeys', { [other]: 'other-plain', [`${ID}@adopted`]: other });
+
+    expect(await store.clear(ID)).toBe(true);
+    const restarted = await world(origins);
+    expect(await restarted.loadStored(ID, ADOPT)).toBe('');
+    expect(inKeychain(ID)).toBeUndefined();
+    expect(inKeychain(`${ID}@adopted`)).toBeUndefined();
+    expect(inKeychain(other)).toBe('other-native');
+    expect(cfg.get('apiKeys')).toEqual({ [other]: 'other-plain' });
+    expect(index()).toEqual([other]);
   });
 });
 

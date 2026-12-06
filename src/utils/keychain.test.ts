@@ -124,6 +124,17 @@ describe('SmartStorage (keychain available)', () => {
     expect((config.get('apiKeys') as Record<string, string>).openai).toBeUndefined();
   });
 
+  it('a failed plaintext cleanup after a successful native write does not downgrade subsequent writes', async () => {
+    const config = makeFakeConfig({ apiKeys: { openai: 'old-twin' } });
+    config.set.mockImplementationOnce(() => { throw new Error('config is read-only'); });
+    const storage = createSecureStorage(config);
+    await expect(storage.setApiKey('openai', 'new-native')).rejects.toThrow('config is read-only');
+    await storage.setApiKey('other', 'other-native');
+    expect(mockStore.get('api-key-openai')).toBe('new-native');
+    expect(mockStore.get('api-key-other')).toBe('other-native');
+    expect(config.get('apiKeys')).toEqual({ openai: 'old-twin' });
+  });
+
   it('config.set is called when key removed from fallback after keychain write', async () => {
     const config = makeFakeConfig({ apiKeys: { openai: 'sk-old' } });
     const storage = createSecureStorage(config);
@@ -166,6 +177,16 @@ describe('SmartStorage (keychain unavailable)', () => {
     expect(mockLogger.warn).toHaveBeenCalledWith(expect.stringContaining('plaintext'));
   });
 
+  it('verifies a plaintext-only deletion without more native calls when the initial probe failed', async () => {
+    const config = makeFakeConfig({ apiKeys: { openai: 'fallback', other: 'keep' } });
+    const storage = createSecureStorage(config);
+    expect(await storage.hasApiKeyStrict!('openai')).toBe(true);
+    await storage.deleteApiKey('openai');
+    expect(await storage.hasApiKeyStrict!('openai')).toBe(false);
+    expect(config.get('apiKeys')).toEqual({ other: 'keep' });
+    expect(mockEntryFactory.make.mock.calls.map(([, account]) => account)).toEqual(['__codeep_test__']);
+  });
+
   it('stores key in config when keychain is unavailable', async () => {
     const config = makeFakeConfig();
     const storage = createSecureStorage(config);
@@ -197,6 +218,17 @@ describe('SmartStorage — keychain write fails at runtime', () => {
     mockEntryFactory.overrides.set('api-key-openai', {
       setPassword: () => { throw new Error('write failed'); },
     });
+  });
+
+  it('an unanswered native read is not absence after fallback, but NoEntry is', async () => {
+    const storage = createSecureStorage(makeFakeConfig());
+    await storage.setApiKey('openai', 'replacement');
+    mockEntryFactory.overrides.set('api-key-openai', { getPassword: async () => { throw new Error('User interaction is not allowed.'); } });
+    await storage.deleteApiKey('openai');
+    expect(await storage.hasApiKey('openai')).toBe(false); // ordinary reads still use the fallback
+    await expect(storage.hasApiKeyStrict!('openai')).rejects.toThrow('User interaction is not allowed');
+    mockEntryFactory.overrides.set('api-key-openai', { getPassword: async () => { throw new Error('No matching entry found in secure storage'); } });
+    expect(await storage.hasApiKeyStrict!('openai')).toBe(false);
   });
 
   it('falls back to config and warns when keychain write fails after probe', async () => {
@@ -427,6 +459,22 @@ describe.skipIf(process.platform === 'win32')('plaintext fallback: a key is stor
     await createSecureStorage(config).setApiKey(SLOT, 'sk-plain');
     expect((statSync(config.path).mode & 0o777)).toBe(0o600);
     expect(JSON.parse(readFileSync(config.path, 'utf8')).apiKeys[SLOT]).toBe('sk-plain');
+  });
+
+  it('a refused native replacement followed by a POSIX privacy refusal still leaves the native key verifiable and removable', async () => {
+    mockEntryFactory.overrides.clear();
+    const config = fileConfig();
+    const target = join(dir, 'target.json');
+    writeFileSync(target, '{}', { mode: 0o600 });
+    symlinkSync(target, config.path);
+    const storage = createSecureStorage(config);
+    await storage.setApiKey(SLOT, 'old-native');
+    mockEntryFactory.overrides.set(`api-key-${SLOT}`, { setPassword: async () => { throw new Error('User interaction is not allowed.'); } });
+    await expect(storage.setApiKey(SLOT, 'not-saved')).rejects.toBeInstanceOf(KeyNotStoredError);
+    expect(await storage.hasApiKeyStrict!(SLOT)).toBe(true);
+    await storage.deleteApiKey(SLOT);
+    expect(await createSecureStorage(config).getApiKey(SLOT)).toBeNull();
+    expect(readFileSync(target, 'utf8')).toBe('{}');
   });
 
   it('a symbolic link is refused with the typed error, nothing is written, and the file behind the link is not touched', async () => {

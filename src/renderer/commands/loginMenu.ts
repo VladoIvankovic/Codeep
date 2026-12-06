@@ -18,14 +18,13 @@
  * No provider id is written in this file.
  */
 import {
-  approvedEnvVariable, clearApiKey, config, getApiKey, getCurrentProvider, getSyncToken, isKeySyncEnabled, keyOriginOf, loadApiKey, loadStoredApiKey,
+  approvedEnvVariable, clearApiKey, config, getApiKey, getCurrentProvider, getSyncToken, isKeySyncEnabled, keychainInUse, keyOriginOf,
   revocableEnvApproval, setApiKey, storedKeyOrigins,
 } from '../../config/index';
 import { KeyNotStoredError } from '../../config/configStore';
 import { ENV_NAME, PASTABLE_ID, shownName } from '../../config/keyApproval';
 import { isPlainOrigin } from '../../config/keyOrigin';
 import { EMPTY_KEY_SENTENCE } from '../../config/keyStore';
-import { resetModelListCache } from '../../config/modelList';
 import { emptyRegistrySentence } from '../../config/providerFile';
 import { defaultStoredProtocol, listProviders, providerInfo } from '../../config/providerRegistry';
 import { authModeFor, keyRequired } from '../../config/providerRequest';
@@ -33,7 +32,10 @@ import { safeText } from '../../providers/index';
 import type { AppCommandContext } from '../commands';
 import type { LoginProvider } from '../handlers';
 import { currentWithoutWriting } from './providerMenu';
-import { openProviderPanel, providerSelection, queueProviderChange, refreshForChange, refreshWhileIdle, runIsGoing, stillSelected } from './providerCommandState';
+import {
+  KEY_WRITE_PENDING, KeyWriteUnavailable, hasPendingProviderKeyWrite, keyChangeAvailable, openProviderPanel, providerSelection, queueProviderChange,
+  readProviderKey, refreshForChange, refreshWhileIdle, runIsGoing, stillSelected, writeProviderKey,
+} from './providerCommandState';
 import type { ProviderSelection } from './providerCommandState';
 import { say } from './say';
 
@@ -76,6 +78,10 @@ export const LOGOUT_TEXT = {
   nothingStored: (name: string, variable: string): string => `Nothing is stored for ${name}; ${shownName(variable)} gives it its key.`,
   variableStays: (name: string, variable: string, revoke: string | null): string =>
     `${shownName(variable)} still gives ${name} a key: Codeep reads it from the environment it was started with. Unset it and start Codeep again to log out fully.${revoke === null ? '' : ` Or run: ${revoke}`}`,
+  kept: (names: string): string => `Could not remove the stored key for ${names} — still logged in. Delete the "codeep" item from your system keychain, then run /logout again.`,
+  /** The keychain cannot be read in this session, so a key it may still hold cannot be checked, let alone removed from here. */
+  keptNoKeychain: (names: string): string =>
+    `Could not confirm that the stored key for ${names} is gone: the system keychain is not available in this session. Still logged in; run /logout again where the keychain works.`,
   stays: (name: string): string => `${name} stays the provider in use, without a key: no other provider with a key can be used. Use /login or /provider to choose one.`,
 } as const;
 
@@ -175,14 +181,15 @@ async function loginWith(result: { providerId: string; apiKey: string }, items: 
     if (!stillSelected(expected)) { tell(ctx, LOGIN_TEXT.selectionChanged); return false; }
     return true;
   };
-  if (!matches(opened)) return;
+  if (!matches(opened) || !keyChangeAvailable(id, ctx)) return;
   if (item.refusal || bound == null) { tell(ctx, item.refusal ?? LOGIN_TEXT.noAddress(name, id)); return; }
   const none = item.noApiKey === true && item.keyOptional !== true;
   if (result.apiKey === '' && !none && item.keyOptional !== true) { ctx.app.notify(EMPTY_KEY_SENTENCE); return; }
   const switching = opened.provider !== id;
   const optionalEmpty = !none && result.apiKey === '';
-  if (switching) await loadApiKey(id, bound).catch(() => '');
-  const kept = optionalEmpty && (await loadStoredApiKey(id, bound).catch(() => '')) !== '';
+  if (switching && await readProviderKey(id, bound, ctx) === null) return;
+  const kept = optionalEmpty && await readProviderKey(id, bound, ctx, true);
+  if (kept === null) return;
   if ((switching || optionalEmpty) && (!await refreshForChange(ctx) || !matches(opened))) return;
   let expected = opened;
   if (switching) {
@@ -191,7 +198,7 @@ async function loginWith(result: { providerId: string; apiKey: string }, items: 
     expected = next;
     if (!matches(expected)) return;
   }
-  ctx.providerSelected?.(id);
+  ctx.providerSelected?.(id, expected.protocol);
   if (none) {
     say(ctx, LOGIN_TEXT.noKeyNeeded(name, switching)); // nothing is stored (L4)
     return;
@@ -210,9 +217,12 @@ async function loginWith(result: { providerId: string; apiKey: string }, items: 
   // Never derive the slot from the registry a second time: only the origin shown in the panel is authorized.
   let failure: string | undefined;
   try {
-    await setApiKey(result.apiKey, id, bound);
-    resetModelListCache();
+    await writeProviderKey(id, () => setApiKey(result.apiKey, id, bound));
   } catch (error) {
+    if (error instanceof KeyWriteUnavailable) {
+      tell(ctx, `${error.timedOut ? `Keychain save for ${name} timed out; the key may still be saved.` : 'No new key save started.'} ${KEY_WRITE_PENDING}`);
+      return;
+    }
     failure = error instanceof KeyNotStoredError ? error.message : 'Could not save the API key (secure storage unavailable).';
   }
   // The outcome of the save is always said, whatever happened during the keychain call: silence after a failure reads as a saved key.
@@ -241,7 +251,7 @@ function showLogout(ctx: AppCommandContext): void {
   // outside a run the fallback of getCurrentProvider may write, as in 3.14.0 (the identity corpus records it); during a run nothing is written (as /provider)
   const currentId = runIsGoing(ctx) ? currentWithoutWriting() : getCurrentProvider().id;
   const configured: LogoutItem[] = providers
-    .filter((p) => !!getApiKey(p.id, keyOriginOf(p.id)) || storedKeyOrigins(p.id).length > 0)
+    .filter((p) => hasPendingProviderKeyWrite(p.id) || !!getApiKey(p.id, keyOriginOf(p.id)) || storedKeyOrigins(p.id).length > 0)
     .map((p) => ({ id: p.id, name: p.name, isCurrent: p.id === currentId }));
   if (configured.length === 0) { ctx.app.notify('No providers configured'); return; }
   const opened = providerSelection();
@@ -285,16 +295,27 @@ async function logoutWith(result: string, configured: readonly LogoutItem[], ope
   // Awaited one by one: reporting "Logged out" before the keychain
   // answered is how a refused delete used to pass for a logout.
   for (const p of targets) {
+    if (!keyChangeAvailable(p.id, ctx)) { stopped = true; break; }
     const origin = keyOriginOf(p.id);
     const variable = approvedEnvVariable(p.id, origin);
     // what was stored is read before it goes, and only when a variable answers (the sentence differs); a store that cannot be read stored nothing we can name
     let stored = storedKeyOrigins(p.id).length > 0;
     if (variable !== null && !stored) {
-      stored = (await loadStoredApiKey(p.id, origin).catch(() => '')) !== '';
+      const key = await readProviderKey(p.id, origin, ctx, true);
+      if (key === null) { stopped = true; break; }
+      stored = key;
       if (!await revalidate()) { stopped = true; break; }
     }
-    const cleared = await clearApiKey(p.id);
-    resetModelListCache(); // even a partial logout invalidates lists signed with the removed key
+    let cleared: boolean;
+    try { cleared = await writeProviderKey(p.id, () => clearApiKey(p.id)); }
+    catch (error) {
+      if (error instanceof KeyWriteUnavailable) {
+        tell(ctx, `${error.timedOut ? `Keychain deletion for ${p.name} timed out; its keys may still be removed.` : 'No new key deletion started.'} ${KEY_WRITE_PENDING}`);
+        stopped = true;
+        break;
+      }
+      cleared = false;
+    }
     if (!cleared) kept.push(p.name);
     else removed.push(p);
     if (cleared && variable !== null && p.id === current) currentKeepsKey = true;
@@ -312,7 +333,8 @@ async function logoutWith(result: string, configured: readonly LogoutItem[], ope
   // revalidate() has just used the toast slot, so a stopped logout reports in the chat
   const report = stopped ? tell : say;
   if (kept.length > 0) {
-    report(ctx, `Could not remove the stored key for ${kept.join(', ')} — still logged in. Delete the "codeep" item from your system keychain, then run /logout again.`);
+    const keychainWorks = await keychainInUse().catch(() => true);
+    report(ctx, (keychainWorks ? LOGOUT_TEXT.kept : LOGOUT_TEXT.keptNoKeychain)(kept.join(', ')));
   }
   if (removed.length === 0) return;
   const loggedOut = removed.filter((p) => !envOnly.includes(p.id));
@@ -333,10 +355,11 @@ async function logoutWith(result: string, configured: readonly LogoutItem[], ope
     // does (O5 of 3.5c1): setProvider's background load, still reading when a /login right after stored a new key, put the OLD key back into the cache (review A-1)
     const next = remaining.find((p) => providerInfo(p.id) !== null && defaultStoredProtocol(p.id) !== undefined);
     if (next === undefined) { tell(ctx, LOGOUT_TEXT.stays(nameOf(current))); return; }
-    await loadApiKey(next.id, keyOriginOf(next.id)).catch(() => '');
+    if (await readProviderKey(next.id, keyOriginOf(next.id), ctx) === null) return;
     if (!await revalidate()) return;
-    if (switchTo(next.id, opened)) {
-      ctx.providerSelected?.(next.id);
+    const switched = switchTo(next.id, opened);
+    if (switched) {
+      ctx.providerSelected?.(next.id, switched.protocol);
       say(ctx, `Switched to ${next.name}`);
     } else tell(ctx, LOGOUT_TEXT.stays(nameOf(current)));
   } else if (result !== 'all') {

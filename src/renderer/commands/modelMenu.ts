@@ -26,7 +26,7 @@ import { ollamaNativeRoot, safeText } from '../../providers/index';
 import type { ProviderConfig } from '../../providers/index';
 import { OLLAMA_CODING_MODELS, catalogAgentHint } from '../../utils/ollamaCatalog';
 import { ollamaModelHint } from '../ollamaHint';
-import { providerSelection, queueProviderChange, refreshForChange, stillSelected } from './providerCommandState';
+import { KEY_READ_TIMEOUT, providerSelection, queueProviderChange, refreshForChange, stillSelected } from './providerCommandState';
 import type { ProviderSelection } from './providerCommandState';
 import { requestModelList } from './modelListRequest';
 import type { AppCommandContext } from '../commands';
@@ -120,6 +120,10 @@ export async function showModelMenu(ctx: AppCommandContext): Promise<void> {
   if (!await queueProviderChange(() => refreshForChange(ctx)) || !matches()) return;
   if (!asked.asked) {
     if (asked.why === 'changed') return;
+    if (asked.why === 'key-timeout' || asked.why === 'update-pending') {
+      ctx.app.notifyWarn(asked.why === 'key-timeout' ? KEY_READ_TIMEOUT : 'Provider update in progress. Try /model again later.', undefined, 'warning');
+      return;
+    }
     // no endpoint: the visible entries; a stored protocol the provider does not offer: a sentence too (there is no entry to send the request over)
     if (asked.why === 'no-entry') ctx.app.notify(unofferedProtocolSentence(providerId, name));
     show(listed);

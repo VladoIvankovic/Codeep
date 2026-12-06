@@ -235,6 +235,8 @@ export interface ConfigSchema {
   /** True once legacy plaintext keys (providerApiKeys / apiKey) have been
    *  migrated into secure storage and wiped from the config file. */
   keysSecured: boolean;
+  /** A previously working native backend refused a write. Logout must verify both stores, even after restart. */
+  keychainWriteFellBack?: boolean;
   /** Plaintext fallback key map used by utils/keychain.ts ONLY when the OS
    *  keychain is unavailable. Swept into the keychain once it becomes available
    *  (see keyStore.ts `sweepBoundPlaintext`). Since step 3.4 the entries are keyed by the SLOT `<id>@<origin>`; an old entry keyed by the bare id

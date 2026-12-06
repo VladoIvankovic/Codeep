@@ -10,10 +10,11 @@ import { App, Message } from './App';
 import { StatusInfo } from './components/Status';
 import { runLoginFlow } from './loginFlow';
 import { firstRunProviders } from './firstRunProviders';
-import { setRunPreflight } from '../config/runTracker';
-import { hasPendingProviderChange } from './commands/providerCommandState';
+import { setRunPreflight, type RunRoute } from '../config/runTracker';
+import { admitRoute, hasQueuedProviderChange, routeChanged } from './commands/providerCommandState';
 import { resetModelListCache } from '../config/modelList';
 import { chat, setProjectContext } from '../api/index';
+import { ApiError } from '../api/apiError';
 import { getZaiVisionConfig, getMinimaxMcpConfig, callZaiVisionApi, callMinimaxApi } from '../utils/mcpIntegration';
 import {
   config,
@@ -98,7 +99,7 @@ let hasWriteAccess = false;
 /** Rewrites the welcome block from the current state; set once the App is up. */
 let refreshWelcome: () => void = () => {};
 let refreshProviderFile: AppCommandContext['refreshProviderFile'];
-let selectedInTui: string;
+let selectedInTui: RunRoute;
 let sessionId = getCurrentSessionId();
 let app: App;
 /** Human-readable session name derived from the first user message */
@@ -251,7 +252,7 @@ function makeCtx(): AppCommandContext {
   return {
     app,
     refreshProviderFile,
-    providerSelected: id => { selectedInTui = id; },
+    providerSelected: (providerId, protocol) => { selectedInTui = { providerId, protocol }; },
     projectPath,
     projectContext,
     hasWriteAccess,
@@ -999,15 +1000,14 @@ Commands (in chat):
     return result;
   };
   refreshProviderFile = refresh;
-  selectedInTui = config.get('provider');
+  selectedInTui = { providerId: config.get('provider'), protocol: config.get('protocol') };
   setRunPreflight(() => {
     // Refuse synchronously, before trackRun reserves the registry. Awaiting the panel queue here could make a reload defer itself.
-    if (hasPendingProviderChange()) throw new Error('Provider update in progress. Submit again when it finishes.');
+    if (hasQueuedProviderChange()) throw new ApiError('Provider update in progress. Submit again when it finishes.', 409);
     return refresh().then(result => {
-      // Another CLI may already have reconciled the shared selection: in that case our reload has no switch of its own to report.
-      if (result.switched || config.get('provider') !== selectedInTui) throw new Error('Provider changed. Choose it in /provider and submit again; this request was not sent.');
+      if (result.switched) throw routeChanged();
     });
-  });
+  }, overrideProvider => admitRoute(selectedInTui, overrideProvider));
   welcomeWatch = watchConfig(config, () => refreshWelcome());
   process.on('exit', () => welcomeWatch?.stop());
 

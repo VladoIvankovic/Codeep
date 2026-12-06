@@ -33,7 +33,7 @@ import { formatToolDefinitions, getOpenAITools, getAnthropicTools, AdditionalToo
 import { readOpenRouterPreferences } from './openrouterPrefs';
 import { completionWithGap, openRouterBodyFields, reportedCostFor } from './kindRules';
 import { checkApiRateLimit } from './ratelimit';
-import { trackRun } from '../config/runTracker';
+import { trackRun, type RunRoute } from '../config/runTracker';
 import { unavailableProviderSentence } from '../config/providerFile';
 import { ApiError } from '../api/index';
 import { RedirectRefusedError } from '../api/apiError';
@@ -76,10 +76,10 @@ export interface AgentChatRuntime {
  * ones). Called once at the start of agentChat; the fallback it hands over to
  * receives the result instead of calling this again.
  */
-export function resolveAgentRequestTarget(runtime?: AgentChatRuntime): RequestTarget {
+export function resolveAgentRequestTarget(runtime?: AgentChatRuntime, route?: RunRoute): RequestTarget {
   if (runtime?.target) return runtime.target;
-  const protocol = runtime?.protocol ?? config.get('protocol');
-  const providerId = runtime?.providerId ?? config.get('provider');
+  const protocol = runtime?.protocol ?? route?.protocol ?? config.get('protocol');
+  const providerId = runtime?.providerId ?? route?.providerId ?? config.get('provider');
   const baseUrl = resolveBaseUrl(providerId, protocol);
   // An ApiError 400, not a bare Error (review B-2): runAgent stops at once on a 4xx ApiError and RETRIES every other error (5 s + 10 s per iteration), so a bare Error
   // made "this provider has no entry for the stored protocol" a retry loop that ended with a wrong "safety limit" text. The sentence is unchanged.
@@ -477,7 +477,7 @@ export async function agentChat(
 ): Promise<AgentChatResponse> {
   // A TRACKED run (config/runTracker.ts, step 3.5b1 O5): the source of the providers is not replaced while a turn is going. Inside runAgent this nests (each call counts once).
   // (`async` on purpose, as for chat(): rateLimitWiring.test.ts reads the source text from the declaration of this function to the one of the fallback, which now holds agentChatTurn too.)
-  return trackRun(() => agentChatTurn(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime));
+  return trackRun(route => agentChatTurn(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime, route), runtime?.target?.providerId ?? runtime?.providerId);
 }
 
 async function agentChatTurn(
@@ -488,10 +488,11 @@ async function agentChatTurn(
   dynamicTimeout?: number,
   additionalTools?: AdditionalToolDef[],
   runtime?: AgentChatRuntime,
+  route?: RunRoute,
 ): Promise<AgentChatResponse> {
   // Resolved once: the native request, the text-tool fallback after it and
   // the stream handlers all use this one snapshot (api/requestTarget.ts).
-  const target = resolveAgentRequestTarget(runtime);
+  const target = resolveAgentRequestTarget(runtime, route);
   const { providerId, protocol, baseUrl } = target;
   const model = runtime?.model ?? config.get('model');
   const allowedTools = runtime?.allowedToolNames ? new Set(runtime.allowedToolNames) : undefined;
@@ -895,7 +896,7 @@ export async function agentChatFallback(
   resolved?: RequestTarget,
 ): Promise<AgentChatResponse> {
   // tracked like agentChat (reached directly by callers outside a run; nested when agentChat calls it)
-  return trackRun(() => agentChatFallbackTurn(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime, resolved));
+  return trackRun(route => agentChatFallbackTurn(messages, systemPrompt, onChunk, abortSignal, dynamicTimeout, additionalTools, runtime, resolved, route), resolved?.providerId ?? runtime?.target?.providerId ?? runtime?.providerId);
 }
 
 async function agentChatFallbackTurn(
@@ -907,8 +908,9 @@ async function agentChatFallbackTurn(
   additionalTools?: AdditionalToolDef[],
   runtime?: AgentChatRuntime,
   resolved?: RequestTarget,
+  route?: RunRoute,
 ): Promise<AgentChatResponse> {
-  const target = resolved ?? resolveAgentRequestTarget(runtime);
+  const target = resolved ?? resolveAgentRequestTarget(runtime, route);
   const { providerId, protocol, baseUrl } = target;
   const model = runtime?.model ?? config.get('model');
   const allowedTools = runtime?.allowedToolNames ? new Set(runtime.allowedToolNames) : undefined;

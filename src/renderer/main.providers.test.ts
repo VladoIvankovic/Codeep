@@ -320,6 +320,61 @@ describe('the TUI: the source is chosen before any key is loaded', () => {
       }
     });
 
+    it.each(['provider', 'protocol'] as const)('checks a shared %s change on an overlapping submit, not just when idle', async field => {
+      writeProviders(provider('acme', { protocols: [
+        { ...entry('acme'), auth: 'bearer-optional' },
+        { protocol: 'anthropic', baseUrl: 'https://other-wire.example', auth: 'none' },
+      ] }), chatProvider('beta'));
+      const { config } = await launch();
+      const urls: string[] = [];
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+        urls.push(new Request(...args).url);
+        if (urls.length === 1) await held;
+        return new Response('data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+      });
+      const first = submit('original provider');
+      try {
+        await vi.waitFor(() => expect(urls).toEqual(['https://acme.example/v1/chat/completions']));
+        // Another process writes the shared settings without using this TUI's confirmation callback.
+        const path = config.config.path;
+        const shared = JSON.parse(readFileSync(path, 'utf8'));
+        writeFileSync(path, JSON.stringify({ ...shared, ...(field === 'provider' ? { provider: 'beta' } : { protocol: 'anthropic' }) }));
+        await submit('do not forward this message');
+        expect(urls).toHaveLength(1);
+        expect(called('notify').at(-1)?.args[0]).toContain('/provider');
+      } finally {
+        release(); await first;
+      }
+      await submit('still not approved while idle');
+      expect(urls).toHaveLength(1);
+      await openPicker(['use', field === 'provider' ? 'beta' : 'acme']);
+      await submit('explicitly approved');
+      expect(urls.slice(1)).toEqual([field === 'provider' ? 'https://beta.example/v1/chat/completions' : 'https://other-wire.example/v1/messages']);
+    });
+
+    it.each(['acme', 'beta'])('blocks only the actual destination of a planner request while a key write for %s is outstanding', async pendingId => {
+      writeProviders(chatProvider('acme'), chatProvider('beta'));
+      await launch(); // acme selected here; beta is an explicit planner override
+      const { writeProviderKey, KEY_WRITE_PENDING } = await import('./commands/providerCommandState');
+      const { planTasks } = await import('../utils/taskPlanner');
+      const urls: string[] = [];
+      vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+        urls.push(new Request(...args).url);
+        return Response.json({ choices: [{ message: { content: '{"tasks":[{"id":1,"description":"test"}]}' } }] });
+      });
+      let finish!: () => void;
+      const write = writeProviderKey(pendingId, () => new Promise<void>(resolve => { finish = resolve; }));
+      const plan = (id: string) => planTasks('test', { name: 'p', type: 'test', structure: '' }, id === 'acme' ? {} : { providerId: id, protocol: 'openai' });
+      const freeId = pendingId === 'beta' ? 'acme' : 'beta';
+      try {
+        await expect(plan(pendingId)).rejects.toMatchObject({ name: 'ApiError', status: 409, message: KEY_WRITE_PENDING });
+        await plan(freeId);
+        expect(urls).toEqual([`https://${freeId}.example/v1/chat/completions`]);
+      } finally { finish(); await write; }
+    });
+
     it('does not send during an in-flight provider choice, or make that choice fail as busy', async () => {
       writeProviders(chatProvider('acme'), chatProvider('beta'));
       const { config } = await launch();

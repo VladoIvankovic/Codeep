@@ -5,6 +5,7 @@
  */
 
 import { ProjectContext } from './project';
+import { boundedKeyWait, KEY_WAIT_INTERRUPTED } from './boundedKeyWait';
 
 // Debug logging helper - writes to log file when CODEEP_DEBUG=1
 import { logger } from './logger';
@@ -85,7 +86,7 @@ import { planTasks, formatTaskPlan, TaskPlan, SubTask } from './taskPlanner';
 import { getTaskContextPrompt } from './taskContext';
 import { getLastUsage } from './tokenTracker';
 import { contextWindowFor, providerKind } from '../config/providerRegistry';
-import { trackRun } from '../config/runTracker';
+import { trackRun, type RunRoute } from '../config/runTracker';
 import { looksUnfinished } from './unfinishedReply';
 import { NO_REPLY, isNotAnAnswer, toolTurnPlaceholder, withoutPlaceholderLines, withoutToolTurnPlaceholders } from './toolTurnPlaceholder';
 import { alwaysAllowScope } from './permissionScope';
@@ -313,7 +314,7 @@ export interface AgentModelRuntime {
  * the provider stays the same and supports it, and is otherwise that
  * provider's default.
  */
-export async function resolveDelegateModel(spec: string, current: AgentModelRuntime): Promise<AgentModelRuntime> {
+export async function resolveDelegateModel(spec: string, current: AgentModelRuntime, signal?: AbortSignal): Promise<AgentModelRuntime> {
   const slash = spec.indexOf('/');
   if (slash < 0) return { ...current, model: spec };
   const providerId = spec.slice(0, slash);
@@ -328,12 +329,15 @@ export async function resolveDelegateModel(spec: string, current: AgentModelRunt
     : start;
   // getApiKey() only reads the in-memory cache, so warm it for a provider the
   // parent run has not used. Reading a key changes no settings.
-  try {
-    // the key of (this provider, the origin it sends to), never a key another provider or another origin holds
-    const { getApiKey, loadApiKey, keyOriginOf } = await import('../config/index');
-    const origin = keyOriginOf(providerId);
-    if (!getApiKey(providerId, origin)) await loadApiKey(providerId, origin);
-  } catch { /* the request itself reports a missing key */ }
+  const { getApiKey, loadApiKey, keyOriginOf } = await import('../config/index');
+  const origin = keyOriginOf(providerId);
+  signal?.throwIfAborted();
+  if (!getApiKey(providerId, origin)) {
+    // An ordinary missing key is reported by the request, but an abandoned read must not start a child.
+    const key = await boundedKeyWait(loadApiKey(providerId, origin).catch(() => ''), signal);
+    signal?.throwIfAborted();
+    if (key === KEY_WAIT_INTERRUPTED) throw new Error('Keychain read timed out. Sub-agent was not started.');
+  }
   return { providerId, model, protocol };
 }
 
@@ -567,13 +571,14 @@ export function runAgent(
   projectContext: ProjectContext,
   options: Partial<AgentOptions> = {}
 ): Promise<AgentResult> {
-  return trackRun(() => runAgentLoop(prompt, projectContext, options));
+  return trackRun(route => runAgentLoop(prompt, projectContext, options, route), options.modelOverride?.providerId);
 }
 
 async function runAgentLoop(
   prompt: string,
   projectContext: ProjectContext,
   options: Partial<AgentOptions>,
+  route?: RunRoute,
 ): Promise<AgentResult> {
   // Load limits from config
   const configMaxIterations = config.get('agentMaxIterations');
@@ -593,9 +598,9 @@ async function runAgentLoop(
   // or file edit from changing policy halfway through an in-flight request.
   const activePersonality = opts.personalityOverride ?? getActivePersonality(projectContext.root);
   const currentRuntime: AgentModelRuntime = opts.modelOverride ?? {
-    providerId: String(config.get('provider')),
+    providerId: route?.providerId ?? String(config.get('provider')),
     model: String(config.get('model')),
-    protocol: config.get('protocol') as 'openai' | 'anthropic',
+    protocol: route?.protocol ?? config.get('protocol'),
   };
   const personalityModel = activePersonality
     ? resolvePersonalityRuntimeModel(activePersonality, currentRuntime)
@@ -989,14 +994,12 @@ async function runAgentLoop(
     // this process, so swapping it there leaked the sub-agent's model into
     // concurrent runs, reset the user's protocol on the way back, and stayed
     // behind if the process died mid-delegation.
-    let modelOverride = opts.modelOverride;
-    if (def?.model) {
-      try {
-        modelOverride = await resolveDelegateModel(String(def.model), currentRuntime);
-      } catch { /* keep parent's model */ }
-    }
-
     try {
+      const modelOverride = def?.model
+        ? await resolveDelegateModel(String(def.model), currentRuntime, opts.abortSignal)
+        // the parent's runtime, pinned at its start: the child neither rereads nor is checked against the shared selection
+        : (opts.modelOverride ?? currentRuntime);
+      if (opts.abortSignal?.aborted) return fail('Delegation stopped by user.');
       const sub = await runAgent(task, projectContext, {
         ...DEFAULT_OPTIONS,
         nested: true,
