@@ -20,7 +20,6 @@ import {
   removeStaleStatusFiles,
   setLiveState,
   startOmarchyLiveStatus,
-  trackLiveWork,
   type LiveStatusHandle,
   type LiveStatusOptions,
 } from './omarchyStatus';
@@ -591,36 +590,6 @@ describe('files of processes that are gone — against the real system', () => {
     } finally {
       for (const child of children) child.kill();
     }
-  });
-});
-
-describe('an ACP server', () => {
-  it('is working while any prompt runs, and idle when the last has ended', () => {
-    vi.useFakeTimers();
-    start({ kind: 'acp' });
-    const first = trackLiveWork('first question', '/home/u/Work/a');
-    vi.advanceTimersByTime(1000);
-    expect(read()).toMatchObject({ kind: 'acp', state: 'working', task: 'first question', cwd: '/home/u/Work/a' });
-    const second = trackLiveWork('second', '/home/u/Work/b');
-    first();
-    vi.advanceTimersByTime(1000);
-    expect(read().state).toBe('working');
-    // Ending one twice does not end the other.
-    first();
-    vi.advanceTimersByTime(1000);
-    expect(read().state).toBe('working');
-    second();
-    vi.advanceTimersByTime(1000);
-    expect(read()).toMatchObject({ state: 'idle', task: null });
-  });
-
-  it('cleans what the editor typed like any other label', () => {
-    vi.useFakeTimers();
-    start({ kind: 'acp' });
-    const end = trackLiveWork('look at /home/u/Work/a/secret.ts please', undefined);
-    vi.advanceTimersByTime(1000);
-    expect(read().task).toBe('look at please');
-    end();
   });
 });
 

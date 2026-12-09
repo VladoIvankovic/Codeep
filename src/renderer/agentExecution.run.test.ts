@@ -1041,11 +1041,6 @@ describe('/commit, the one built-in skill, end to end', () => {
     git('add', '-A');
     git('commit', '-q', '-m', 'initial');
     writeFileSync(join(root, 'a.txt'), 'one\ntwo\n');
-    // Staged: the skill's first step is `git diff --cached --stat || git diff
-    // --stat`, and `||` only runs the second when the first FAILS — an empty
-    // staged diff exits 0, so with the change left unstaged nothing is shown
-    // and the model gets an empty diff. Noted in the phase-2a report; not
-    // changed here.
     git('add', 'a.txt');
     return git;
   }
@@ -1073,6 +1068,43 @@ describe('/commit, the one built-in skill, end to end', () => {
     expect(git('status', '--porcelain').trim()).toBe('');
     // The first step's output, the diff stat, was shown.
     expect(messages.map(m => m.content).join('\n')).toContain('a.txt');
+  });
+
+  // Until 4.0 the first step was `git diff --cached --stat || git diff --stat`: `||` runs the second only when the first
+  // FAILS, and an empty staged diff exits 0, so with nothing staged the model was asked for a message about nothing.
+  it('shows the model every file `git add -A` will commit: unstaged and untracked too, with nothing staged', async () => {
+    const git = await repoWithAChange();
+    git('reset', '-q');
+    writeFileSync(join(root, 'new.txt'), 'new\n');
+    vi.mocked(chat).mockClear();
+    vi.mocked(chat).mockResolvedValueOnce('feat: two files');
+    const { ctx } = answering(true);
+
+    await runSkill('commit', [], ctx);
+
+    const prompt = String(vi.mocked(chat).mock.calls[0][0]);
+    expect(prompt).toContain('a.txt');
+    expect(prompt).toContain('new.txt');
+    expect(git('log', '-1', '--format=%s').trim()).toBe('feat: two files');
+    expect(git('status', '--porcelain').trim()).toBe('');
+  });
+
+  it('works in a repository with no commit yet', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf-8' });
+    git('init', '-q');
+    git('config', 'user.email', 'test@test.com');
+    git('config', 'user.name', 'Test User');
+    git('config', 'commit.gpgsign', 'false');
+    writeFileSync(join(root, 'first.txt'), 'first\n');
+    vi.mocked(chat).mockClear();
+    vi.mocked(chat).mockResolvedValueOnce('chore: first commit');
+    const { ctx } = answering(true);
+
+    await runSkill('commit', [], ctx);
+
+    expect(String(vi.mocked(chat).mock.calls[0][0])).toContain('first.txt');
+    expect(git('log', '-1', '--format=%s').trim()).toBe('chore: first commit');
   });
 
   it('commits a message typed after /commit without asking the model, but still asks first', async () => {

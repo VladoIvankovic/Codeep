@@ -15,6 +15,15 @@ For releases before v1.3.35, see [GitHub Releases](https://github.com/VladoIvank
 
 > TL;DR — (written at release, task 3)
 
+### Fixed
+
+- **`/commit` shows the model what it will commit.** Its first step was
+  `git diff --cached --stat || git diff --stat`, and with nothing staged the
+  model got an empty diff. It now lists every file `git add -A` commits
+  (staged, unstaged and new), also in a repository with no commit yet.
+- **/help lists `/hooks trust` and `/hooks untrust`**, which the welcome screen
+  and `/hooks` already told you to run.
+
 ### Removed
 
 - **The codeep.dev cloud.** Codeep 4.0 sends nothing to codeep.dev: there is no

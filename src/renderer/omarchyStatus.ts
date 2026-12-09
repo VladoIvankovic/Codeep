@@ -406,23 +406,3 @@ export function setLiveState(
 export function applyOmarchyLiveStatus(on: boolean): void {
   active?.apply(on);
 }
-
-/** Prompts running at once. Only the ACP server (removed in 4.0) had more than one. */
-let working = 0;
-
-/**
- * A prompt is running: "working" until the last of them has ended. Nothing
- * calls this since 4.0 removed the ACP server, its only caller.
- * Returns what ends it; calling it again does nothing.
- */
-export function trackLiveWork(task: string | null, cwd?: string): () => void {
-  working++;
-  setLiveState('working', task, { cwd });
-  let ended = false;
-  return () => {
-    if (ended) return;
-    ended = true;
-    working--;
-    if (working === 0) setLiveState('idle', null);
-  };
-}

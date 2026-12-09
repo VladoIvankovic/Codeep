@@ -447,6 +447,8 @@ export const HELP_LAYOUT: HelpCategorySpec[] = [
       { key: '/mcp prompts', description: 'List prompt templates exposed by servers' },
       { key: '/mcp prompt <server> <name>', description: 'Materialize a prompt with arguments (key=value)' },
       { key: '/hooks', description: 'List installed lifecycle hooks (.codeep/hooks/<event>.sh)' },
+      { key: '/hooks trust', description: 'Let this workspace\'s hooks run (they are skipped until you do)' },
+      { key: '/hooks untrust', description: 'Skip this workspace\'s hooks again' },
     ],
   },
   {

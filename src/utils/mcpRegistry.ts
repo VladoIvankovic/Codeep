@@ -459,16 +459,6 @@ export async function disposeSession(sessionId: string): Promise<void> {
   sessionClients.delete(sessionId);
 }
 
-/**
- * Tear down every active MCP session, so killing the process doesn't leave
- * orphan child processes. Nothing calls it since 4.0 removed the ACP server,
- * which was its only caller.
- */
-export async function disposeAllSessions(): Promise<void> {
-  const ids = [...sessionClients.keys()];
-  await Promise.all(ids.map(id => disposeSession(id)));
-}
-
 /** For tests / debugging — how many sessions have active MCP clients. */
 export function sessionCount(): number {
   return sessionClients.size;

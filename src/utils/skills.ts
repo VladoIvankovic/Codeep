@@ -84,8 +84,11 @@ const BUILT_IN_SKILLS: Skill[] = [
       { name: 'message', description: 'Optional commit message (skips AI generation)', required: false },
     ],
     steps: [
-      { type: 'command', content: 'git diff --cached --stat || git diff --stat' },
-      { type: 'prompt', content: 'Based on this git diff, generate ONLY a conventional commit message (no explanation, no markdown). Format: type(scope): description. Types: feat, fix, docs, style, refactor, test, chore. Be concise. One line only.\n\n${_prev}', skipIf: 'message' },
+      // What `git add -A` below will commit: staged, unstaged and untracked, also in a repository with no commit yet.
+      // (Until 4.0 it was `git diff --cached --stat || git diff --stat`: `||` runs the second only when the first FAILS,
+      // and an empty staged diff exits 0, so unstaged work showed the model nothing.)
+      { type: 'command', content: 'git status --short --untracked-files=all' },
+      { type: 'prompt', content: 'Based on these changed files (git status --short), generate ONLY a conventional commit message (no explanation, no markdown). Format: type(scope): description. Types: feat, fix, docs, style, refactor, test, chore. Be concise. One line only.\n\n${_prev}', skipIf: 'message' },
       { type: 'confirm', content: 'Commit with this message? ${_prev}' },
       { type: 'command', content: 'git add -A && git commit -m "${_prev}"' },
       { type: 'notify', content: 'Changes committed successfully!' },

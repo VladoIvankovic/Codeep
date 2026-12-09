@@ -228,6 +228,13 @@ describe('command registry', () => {
   /// The reverse: /help must not document a command that does not exist. Rows
   /// that are not commands at all (an env var) are allowed; a row starting
   /// with "/" must name a real command or alias.
+  // The welcome banner and /hooks tell the user to run `/hooks trust`; /help must show it too (4.0 task 2).
+  it('/help shows how to trust and untrust a workspace\'s hooks', () => {
+    const keys = HELP_LAYOUT.flatMap(cat => cat.items.map(item => item.key));
+    expect(keys).toContain('/hooks trust');
+    expect(keys).toContain('/hooks untrust');
+  });
+
   it('/help documents no command that does not exist', () => {
     const ghosts: string[] = [];
     for (const cat of HELP_LAYOUT) for (const item of cat.items) {
