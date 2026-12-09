@@ -13,7 +13,124 @@ For releases before v1.3.35, see [GitHub Releases](https://github.com/VladoIvank
 
 ## [4.0.0] — unreleased
 
-> TL;DR — (written at release, task 3)
+> TL;DR — Codeep 4.0: your providers live in your own providers.json, every key is bound to the address it goes to, no account or telemetry, 51 commands instead of 121, and a new look.
+
+Codeep 4.0 is a smaller Codeep that one person can keep current. It is a
+breaking release: read **Upgrading from 3.x** first.
+
+### Upgrading from 3.x
+
+- **Providers move into a file you own.** At the first start, Codeep 4 creates
+  `~/.codeep/providers.json` (or `$CODEEP_CONFIG_DIR/providers.json`) from its
+  24 built-in providers, and writes into it the addresses your 3.x settings gave
+  `openai`, `custom` and `ollama` (`OPENAI_BASE_URL`, `customBaseUrl`,
+  `ollamaUrl`). From then on the file is the only source of an address: those
+  three settings are not read again.
+- **Your 3.x keys keep working.** A stored key is adopted once, bound to the
+  address its provider used in 3.x.
+- **An environment variable is a key only where it belongs.** A built-in
+  provider still reads its own variables (`ANTHROPIC_API_KEY` and so on) at its
+  own address. The first start also approves them for an address it moved into
+  the file (for example `OPENAI_API_KEY` for your `OPENAI_BASE_URL`), so a 3.x
+  setup keeps working; `codeep keys list` shows what is approved. Any other
+  pairing of a provider, an address and one of the provider's variables needs
+  `codeep keys approve <provider> <address> <VARIABLE>`.
+- **Temperature is no longer sent unless you set one.** A 3.x config's 0.7
+  (the 3.x default, which every 3.x config holds) becomes Default, nothing sent,
+  once; any other value is kept. Set 0.7 again in `/settings` if you want it.
+- **70 slash commands and 50 built-in skills are gone** (see Removed). Each
+  removed name answers with one sentence instead of "Unknown command".
+- **No codeep.dev account, sync or telemetry, and no editor integration**
+  (VS Code, Zed, `codeep acp`). See Removed.
+- The usage ledger, sessions, profiles, skills of your own, command files,
+  skill bundles, hooks and MCP servers carry over unchanged.
+
+### Added
+
+- **`providers.json`: add, change and remove providers yourself.** Each
+  provider has an id, a name, one or more protocols (`openai-chat`,
+  `openai-responses`, `anthropic`, `gemini`) with their addresses, a default
+  model and its models.
+  - `codeep provider list | show | add | import | remove | set-url` changes the
+    file from a shell or a script. Every change is shown first and asked about;
+    `--yes` answers for a script but never moves a stored key (`--move-key`) or
+    approves a variable you did not type. `codeep provider --help` has the rest.
+  - In the TUI, `/provider add`, `/provider import <path>`, `/provider remove` and
+    `/provider set-url <id> <address>` (or `/provider edit`) review the same
+    changes before writing them, and moving a key to a new address is a
+    question of its own.
+  - Codeep rereads the file before a run starts from idle, and opening
+    `/provider` reports any problem in it.
+- **`codeep keys list | approve | revoke`**: which environment variables may
+  supply a key, and for which address.
+- **/login shows where a key goes.** Each item names the address its key is
+  bound to, a provider whose key is optional says so, and a plain `http://`
+  address that is not on this computer gets a warning.
+
+### Changed
+
+- **Every key is bound to its provider and the origin of the address.** A key
+  is never sent to another origin: not after an edit to `providers.json`, not
+  after a redirect, not on a retry. `/provider set-url` moves a key only when
+  you say so.
+- **A provider request that is redirected to another origin, or to another
+  method, is refused** with one sentence, instead of being followed with your
+  key and your prompt.
+- **A request is bound to the provider it started with.** Switching with
+  `/provider` while a request is being retried no longer sends the retry, with
+  the first provider's key, to the new provider; a run refuses to start while a
+  provider change is pending.
+- **Temperature**: Default sends none. A value you set is clamped to what the
+  protocol accepts (1.0 on Anthropic, 2.0 elsewhere) and left out for models
+  that take none. A 400 that names `temperature`, `top_p` or `top_k` is retried
+  once without it, and Codeep remembers that for the provider and model.
+- **Price, cache rates and context window are per provider.** A model id the
+  provider does not list has no price, and a custom or Ollama endpoint gets the
+  128k default context. `/usage --detail` lists the active provider's models.
+- **Ollama and a keyless custom endpoint send no key at all** (3.x sent a
+  stand-in key), and a missing key is refused before any request leaves. Z.AI on
+  its Anthropic protocol signs with `Authorization: Bearer`.
+- **The Max response floor of Claude Opus, Sonnet and Haiku 5.5 is 128,000**
+  (was 65,536), and a cut-off reply points at `/thinking`.
+- **`/usage` shows what `/cost` and `/stats` showed**: the session's cost
+  first, then the ledger; `/usage --detail` adds the per-model breakdown, cache
+  figures and pricing table. `codeep usage` in the shell is unchanged.
+- **`/provider use <id> [protocol]`** picks the protocol (it was `/protocol`),
+  and OpenRouter's routing preferences are rows of `/settings` while an
+  OpenRouter provider is in use (they were `/openrouter`).
+- **New look.** A pixel mascot and wordmark drawn from the new logo, the logo's
+  red, amber and teal in place of ANSI green and cyan, and a tile spinner. The
+  colours are made for a dark terminal. On Omarchy, **Follow Omarchy theme**
+  in `/settings` still draws in the theme's colours.
+- **The TUI measures text in terminal cells**: wide characters and emoji no
+  longer break a line or a panel, a long notice becomes a system message, and
+  provider names and setting values are drawn without control characters.
+
+### Security
+
+- **The audit log no longer records your prompt.** `.codeep/audit/*.jsonl`
+  holds who ran, what it was allowed to do and what it touched. Lines an earlier
+  version wrote are still shown by `/audit`; delete the old files in
+  `.codeep/audit/` if you do not want them kept.
+- **Desktop notifications carry no word of your prompt**: `notify-send` takes
+  its text as arguments, which other users of the machine can read.
+- **Everything Codeep keeps private is readable by you alone**: files 0600,
+  folders 0700, for `~/.codeep`, the config folder, the Omarchy status files,
+  `/export` files and a project's sessions, audit, logs, checkpoints and
+  profile. What is already there is tightened when Codeep next writes it.
+- **Files that come with a repository are never read through a symlink**, to
+  a file outside the project or inside it: project rules, `intelligence.json`,
+  agents, personalities, commands, skill bundles, the MCP configuration, hooks,
+  checkpoints, sessions, the audit log and the profile. `/scan` and the project
+  context do not follow symlinks in the project root either, and the agent's
+  smart context uses a linked file only when you named it yourself.
+- **`@web` and `@git` are taken from what you type, never from an attached file,
+  diff or page.**
+- **Invisible format characters are removed from provider and model names**
+  (soft hyphen, bidi marks, tag characters and the like).
+- **`/skills create-bundle` refuses a symlinked `.codeep` or `.codeep/skills`,**
+  and a `.codeep` that is a plain file no longer stops Codeep with "not a
+  directory".
 
 ### Fixed
 
@@ -26,6 +143,20 @@ For releases before v1.3.35, see [GitHub Releases](https://github.com/VladoIvank
 
 ### Removed
 
+- **70 slash commands.** The code generators and wrappers (`/add`, `/apply`,
+  `/build`, `/test`, `/fix`, `/explain`, `/refactor`, `/docker`, `/k8s`,
+  `/push`, `/pr`, `/stash` and the rest), `/cost` and `/stats` (now `/usage`),
+  `/protocol`, `/openrouter`, and the codeep.dev commands below, with the
+  shortcuts `/p /t /r /f /e /o /b /webcache`. Ask the agent in plain words, or
+  write a skill or a command file of your own. 51 commands remain; `/help`
+  lists them.
+- **50 of the 51 built-in skills.** Only `/commit` (`/c`) remains. Your own
+  skills, command files and skill bundles are unchanged.
+- **VS Code, Zed and `codeep acp`.** The editor integration is gone;
+  `codeep acp` says so, points VS Code and Zed users to `npm install -g codeep@3`,
+  and exits with status 2.
+- The interactive hunk picker and the in-chat search panel (reachable only
+  from `/apply -i` and `/search`).
 - **The codeep.dev cloud.** Codeep 4.0 sends nothing to codeep.dev: there is no
   Codeep account, dashboard, telemetry, key sync or skill marketplace any more.
   Your prompts go only to the provider you chose, and your keys stay in your

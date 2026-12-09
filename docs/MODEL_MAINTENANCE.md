@@ -4,7 +4,7 @@ Last full review: **2026-10-14** (DeepSeek and MiniMax rechecked 2026-10-20)
 
 ## Product scope
 
-- Actively maintain the CLI/TUI, macOS app, and codeep.dev.
+- Actively maintain the CLI/TUI, the macOS app, and the static codeep.dev site.
 - Keep iOS paused. Do not add iOS-only features, screens, provider work, or
   release chores unless real usage justifies restarting it.
 - Prefer polish, reliability, and current model support over new surface area.
@@ -85,9 +85,9 @@ the place to edit and the old functions are gone.
     2026-08-15 records 4, so the GPT-5.5/5.4, Grok, DeepSeek and Gemini entries
     never reached an existing user's active model; only fresh installs and
     profile loads saw them. `startupMigration.test.ts` loads the module over a
-    real config file to hold that. `/rewind` (TUI and ACP) and an editor's
-    pinned `providerId/modelId` (ACP `applyConfigOption`) go through it too, so
-    neither puts a retired id back on the running process.
+    real config file to hold that. `/rewind` goes through it too, so it does
+    not put a retired id back on the running process. (Until 4.0 the ACP
+    server's `applyConfigOption` did as well.)
   - macOS applies it wherever a saved model is restored (`resolvedModel`,
     `migratedModel`), except on the dynamic catalogues, which `resolvedModel`
     returns untouched (see ModelScope under the Qwen entry below).
@@ -126,7 +126,7 @@ the place to edit and the old functions are gone.
   - `npm test`, `npm run typecheck`, `npm run typecheck:test`, and
     `npm run build` in `Codeep-web`.
 - Verify a migrated config, a new install, model selection, one real response,
-  `/usage`, Mac Usage, Mac Insights, and the web dashboard.
+  `/usage`, Mac Usage and Mac Insights.
 
 ## Known pricing quirks
 
@@ -820,7 +820,7 @@ the place to edit and the old functions are gone.
   ("Only the following two models can be called", docs.z.ai/devpack/faq; the
   China plan says the same). Both route 5.2/5.1 to 5.3; China also routes Turbo
   to 5.3-Flash. Z.AI warns that other models on the plan risk "unexpected
-  charges", which a flat-fee surface would never show in /cost. The pickers
+  charges", which a flat-fee surface would never show in /usage. The pickers
   carry the two, and stored 5.2/5.1/5 → 5.3 and Turbo → 5.3-Flash, on the plan
   surfaces only. Pay-per-use still sells 5.2. `glm-5.3-flashx` ($0.37/$1.25,
   cached $0.075, 1M) is pay-per-use only. GLM-5-Turbo left the **international**
@@ -857,7 +857,7 @@ the place to edit and the old functions are gone.
   - `k3` gets 1M only on Pro/Allegretto; Plus/Moderato is capped at 256K.
   - Kimi Code answers **HTTP 401** for plan limits (no K3, K3 past 256K,
     HighSpeed below Pro), so a 401 with a key configured no longer reads "No
-    API key configured" in the ACP server.
+    API key configured" (the 3.x ACP server; 4.0 removed it).
   - K3's cache read is 0.1× (model rows); K2.x is 0.2× on all three surfaces.
   - The docs now label `api.kimi.com/coding/v1` "China" and `api.kimi.ai/coding/v1`
     "Overseas". Not switched: untested with a real overseas key.
@@ -944,12 +944,12 @@ the place to edit and the old functions are gone.
 - OpenRouter live API: <https://openrouter.ai/api/v1/models>
 - ModelScope live API: <https://api-inference.modelscope.cn/v1/models>
 
-## Usage-stat contract
+## Usage figures
 
-`stats_events` is append-only. Every client must upload only the token and cost
-**delta since its last successful report**, never a cumulative conversation
-total. A session count is `COUNT(DISTINCT session_id)`, not the number of event
-rows. Keep regression tests around both rules whenever telemetry changes.
+Since 4.0 no client uploads usage: there is no telemetry and no dashboard. The
+CLI's figures come from its local ledger (`~/.codeep/usage/`, read by `/usage`
+and `codeep usage`); `src/config/noCloudOrigin.guard.test.ts` fails if a
+codeep.dev address that is not on its list appears in production code.
 
 ## Resource-impact estimate
 

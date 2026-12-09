@@ -36,7 +36,7 @@ The following findings and line references describe the **earlier implementation
 
 The original 3.5d regression case was a key left in the keychain after logout: the configuration had lost its slot index, but `<id>@adopted` still named the slot where migration had stored the 3.x key. The logout tests in `src/config/keyStore.cache.rules.test.ts` cover finding that slot, refusing a marker that points to another provider, and retaining an unreadable marker for retry.
 
-This record is not a download receipt. The account command `codeep account sync --keys` is a separate workflow: neither the marker nor the presence of a local key proves that the account has a key available. No cloud badge or account query is required for 3.5d.
+This record is not a download receipt. (When 3.5d was reviewed, `codeep account sync --keys` was a separate workflow; 4.0 removed it with the codeep.dev account.)
 
 ## Verification
 

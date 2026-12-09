@@ -122,13 +122,16 @@ If you're new to the codebase, read in this order:
 
 ### Provider integrations
 
-Adding support for a new LLM provider is a common contribution. The flow:
+Since 4.0 a user can add any OpenAI-compatible or Anthropic-compatible
+endpoint to their own `providers.json` (`codeep provider add`), so a new
+built-in provider is only worth it for one many people use. The flow:
 
-1. Add the provider to `src/config/providers.ts` (id, name, models, pricing).
-2. Wire its API adapter in `src/api/` (most providers are OpenAI-compatible;
-   reuse `openaiCompatible.ts` where possible).
-3. Add the env-var name and any auth quirks to the provider definition.
-4. Test the chat path against a real key if you can; otherwise document the
+1. Add the provider to `src/config/providers.ts` (id, name, models, pricing)
+   and regenerate the provider templates and the bundle, as
+   [docs/MODEL_MAINTENANCE.md](docs/MODEL_MAINTENANCE.md#where-the-cli-reads-a-models-rules-40-until-step-37)
+   describes; the template and golden tests fail if a step is missed.
+2. Add the env-var name and any auth quirks to the provider definition.
+3. Test the chat path against a real key if you can; otherwise document the
    expected request/response shape and mark it `[needs testing]` in the PR.
 
 ## Releasing

@@ -39,7 +39,7 @@ that fall in scope include, but are not limited to:
 - **Hook / custom-command execution** from an untrusted repository without
   explicit user consent (`.codeep/hooks/*.sh`, `.codeep/commands/*.md`).
 - **Credential leakage**: API keys, session tokens, or profile data reaching
-  an unintended destination (logs, telemetry, a prompt to the wrong model).
+  an unintended destination (logs, another origin, a prompt to the wrong model).
 - **Supply-chain issues** in the dependency tree that could lead to any of
   the above.
 

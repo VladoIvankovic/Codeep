@@ -7,8 +7,8 @@ not get re-argued from scratch every few weeks.
 
 ## Why not now
 
-Codeep runs on three surfaces already: terminal, macOS and the web dashboard
-(it also ran in VS Code and Zed over ACP until 4.0 removed that). An iOS app is
+Codeep ran on three surfaces when this was decided: terminal, macOS and the web
+dashboard (4.0 removed the dashboard, and the VS Code and Zed integration over ACP). An iOS app is
 the most expensive thing on the list —
 a new platform, a new store, a new review cycle, a new release process, and a UI
 that cannot reuse the Mac app's because a phone is not a small desktop.

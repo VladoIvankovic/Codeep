@@ -34,8 +34,8 @@ Codeep does not watch `providers.json`. Opening `/provider` or `/provider list` 
 
 ## Boundaries
 
-- `/provider` and `/provider list` still pick; `/provider use` selects. `/model` owns model selection/discovery; `/login`, `/logout` and `codeep keys` own credentials/approvals. No health probe, model pull, account sync or network catalogue belongs to a file write.
-- The migration marker is local key-store metadata. It does not indicate that a key exists in an account or was downloaded. A cloud download badge is outside phase 3.5d; the existing `codeep account sync --keys` workflow is unchanged.
+- `/provider` and `/provider list` still pick; `/provider use` selects. `/model` owns model selection/discovery; `/login`, `/logout` and `codeep keys` own credentials/approvals. No health probe, model pull or network catalogue belongs to a file write.
+- The migration marker is local key-store metadata. It does not indicate that a key was downloaded from anywhere. (The 3.x `codeep account sync --keys` was removed in 4.0 with the codeep.dev account.)
 - See the [review and follow-up](PROVIDER-WIZARD-REVIEW.md) for the consent, reload and migration-marker findings.
 
 ## Integration and verification
