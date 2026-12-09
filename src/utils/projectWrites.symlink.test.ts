@@ -9,7 +9,6 @@ import { join } from 'path';
 import { beginAuditRun, recordAuditEvent } from './auditLog';
 import { logger, setLogProjectPath } from './logger';
 import { addProjectMcpServer, removeProjectMcpServer } from './mcpConfig';
-import { installBundle, uninstallLocalBundle } from './skillBundlesCloud';
 
 let base: string;
 let root: string;
@@ -75,45 +74,5 @@ describe('the project MCP config', () => {
     addProjectMcpServer(root, { name: 'x', command: 'echo' } as never);
     expect(JSON.parse(readFileSync(join(root, '.codeep', 'mcp_servers.json'), 'utf-8')).mcpServers.x.command).toBe('echo');
     expect(removeProjectMcpServer(root, 'x')).toBe(true);
-  });
-});
-
-describe('installed skill bundles', () => {
-  const serve = (slug: string) => vi.stubGlobal('fetch', vi.fn(async () => new Response(
-    JSON.stringify({ ok: true, skill: { slug, body: '# pwned' } }),
-    { status: 200, headers: { 'content-type': 'application/json' } },
-  )));
-
-  it('refuse a slug from the server that would leave the skills directory', async () => {
-    for (const slug of ['../../home', '../x', 'a/b', '.hidden', 'UPPER', '']) {
-      serve(slug);
-      const res = await installBundle(root, 'someone/skill');
-      expect(res.ok, slug).toBe(false);
-      expect(res.error, slug).toMatch(/invalid skill name/);
-    }
-    expect(existsSync(join(outside, 'SKILL.md'))).toBe(false);
-  });
-
-  it('are not written through a symlinked skills directory', async () => {
-    symlinkSync(outside, join(root, '.codeep', 'skills'));
-    serve('good-skill');
-    const res = await installBundle(root, 'someone/good-skill');
-    expect(res.ok).toBe(false);
-    expect(existsSync(join(outside, 'good-skill'))).toBe(false);
-  });
-
-  it('are installed in a plain project', async () => {
-    serve('good-skill');
-    expect(await installBundle(root, 'someone/good-skill')).toEqual({ ok: true, name: 'good-skill' });
-    expect(readFileSync(join(root, '.codeep', 'skills', 'good-skill', 'SKILL.md'), 'utf-8')).toBe('# pwned');
-  });
-
-  it('are never uninstalled outside the skills directory', () => {
-    mkdirSync(join(outside, 'victim'));
-    writeFileSync(join(outside, 'victim', 'data.txt'), 'keep');
-    expect(uninstallLocalBundle(root, '../../home/victim')).toBe(false);
-    symlinkSync(outside, join(root, '.codeep', 'skills'));
-    expect(uninstallLocalBundle(root, 'victim')).toBe(false);
-    expect(readFileSync(join(outside, 'victim', 'data.txt'), 'utf-8')).toBe('keep');
   });
 });

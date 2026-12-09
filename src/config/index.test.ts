@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import {
@@ -702,5 +702,46 @@ describe('setProvider answers true for every provider the CLI lists (step 3.3e, 
       expect(offeredStoredProtocols(id).length, id).toBeGreaterThan(0);
       expect(setProvider(id), id).toBe(true);
     }
+  });
+});
+
+// Codeep 4.0 (O16, O17): the 3.x account and telemetry keys are deleted on every launch (Codeep 3 on the same machine shares the file and can write them back).
+describe('the retired codeep.dev keys', () => {
+  const originalDir = process.env.CODEEP_CONFIG_DIR;
+  const dirs: string[] = [];
+
+  afterEach(() => {
+    process.env.CODEEP_CONFIG_DIR = originalDir;
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    vi.resetModules();
+  });
+
+  /** config/index.ts loaded fresh over a config.json holding `stored`; returns the file as it is after the load. */
+  async function loadOver(stored: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const dir = mkdtempSync(join(tmpdir(), 'codeep-retired-'));
+    dirs.push(dir);
+    writeFileSync(join(dir, 'config.json'), JSON.stringify(stored));
+    process.env.CODEEP_CONFIG_DIR = dir;
+    vi.resetModules();
+    await import('./index');
+    return JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8')) as Record<string, unknown>;
+  }
+
+  const RETIRED = {
+    syncToken: 'made-up-sync-token-0001', githubId: '4242', githubUsername: 'someone', deviceId: 'dev-1', telemetry: true, syncKeysToCloud: true,
+  };
+
+  it('are gone from the file after a launch, from a migrated config and from one written by Codeep 3 after it', async () => {
+    for (const migrationVersion of [undefined, 4, 99]) {
+      const after = await loadOver({ ...RETIRED, ...(migrationVersion === undefined ? {} : { migrationVersion }), agentMode: 'off' });
+      for (const key of Object.keys(RETIRED)) expect(after, `${key} (migrationVersion ${migrationVersion})`).not.toHaveProperty(key);
+      expect(after.agentMode).toBe('off');
+    }
+  });
+
+  it('the list names exactly the six 3.x keys', async () => {
+    await loadOver({});
+    const { RETIRED_CLOUD_KEYS } = await import('./index');
+    expect([...RETIRED_CLOUD_KEYS].sort()).toEqual(Object.keys(RETIRED).sort());
   });
 });

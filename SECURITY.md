@@ -80,9 +80,11 @@ discussion:
   (`utils/keychain.ts`) rather than plaintext on disk. Plaintext fallback
   exists only when the keychain is unavailable and is swept into it on the
   next launch.
-- **Telemetry opt-in/out**: `telemetry` defaults to on but can be disabled
-  (`/telemetry off`) or forced off via `CODEEP_NO_TELEMETRY` / `DO_NOT_TRACK`
-  env vars. API-key sync to codeep.dev is **off by default**.
+- **No telemetry, no cloud**: since 4.0 Codeep sends nothing to codeep.dev:
+  no account, no usage stats, no key sync. API keys never leave the machine
+  except in requests to the provider they are bound to. A guard test
+  (`src/config/noCloudOrigin.guard.test.ts`) fails on any new codeep.dev
+  address in the source beyond the docs links and the install line.
 - **`npm audit`** runs as part of routine maintenance; high-severity
   advisories are patched or documented here before the next release.
 

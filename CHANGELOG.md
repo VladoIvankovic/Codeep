@@ -11,6 +11,35 @@ For releases before v1.3.35, see [GitHub Releases](https://github.com/VladoIvank
 > as the social-share summary (IFTTT → X/Bluesky), capped at 220 chars.
 > If omitted, the feed falls back to the first paragraph.
 
+## [4.0.0] — unreleased
+
+> TL;DR — (written at release, task 3)
+
+### Removed
+
+- **The codeep.dev cloud.** Codeep 4.0 sends nothing to codeep.dev: there is no
+  Codeep account, dashboard, telemetry, key sync or skill marketplace any more.
+  Your prompts go only to the provider you chose, and your keys stay in your
+  keychain.
+  - `codeep account` (and `account sync`, `account push`, `account purge-keys`)
+    prints one sentence saying it was removed and exits with status 2.
+  - `/cloud`, `/tasks`, `/sync`, `/keysync`, `/telemetry` and `/account` answer
+    that they were removed, like the other commands 4.0 retired.
+  - `/me sync` and `/skills browse|install|publish|unpublish` answer that they
+    were removed. A skill bundle is a folder: copy it into `.codeep/skills/<name>/`
+    or `~/.codeep/skills/<name>/`, and `/skills create-bundle <name>` starts one.
+  - The **Sync API Keys to Cloud** setting is gone, and the /login panel no longer
+    speaks of an upload.
+  - `/status` and the welcome screen have no Account line.
+  - The agent no longer gets the codeep.dev task list in its context, and its
+    prompt no longer mentions a dashboard.
+  - The environment variables `CODEEP_NO_TELEMETRY`, `DO_NOT_TRACK` and
+    `CODEEP_NO_KEY_SYNC` mean nothing now; there is nothing left to turn off.
+  - On the first start, 4.0 deletes the 3.x account settings from the config
+    file (`syncToken`, `githubId`, `githubUsername`, `deviceId`, `telemetry`,
+    `syncKeysToCloud`). Keys you synced to codeep.dev in 3.x stay in your local
+    keychain; the copies on the server are deleted with the dashboard.
+
 ## [3.14.0] — 2026-10-20
 
 > TL;DR — MiniMax M3.1 Flash is the new MiniMax default ($0.15/$0.60, 1M context), and DeepSeek's `deepseek-flash` is now V4.1-Flash-1017 with no change to price or id.

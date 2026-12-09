@@ -55,12 +55,6 @@ vi.mock('../config/index', async (importOriginal) => ({
   setProjectPermission: vi.fn(),
   initializeAsProject: vi.fn(),
 }));
-vi.mock('../utils/codeepCloud', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../utils/codeepCloud')>()),
-  ensureDeviceRegistered: vi.fn(),
-  reportStats: vi.fn(),
-  syncSession: vi.fn(),
-}));
 vi.mock('../utils/update', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../utils/update')>()),
   checkForUpdates: vi.fn(async () => ({ hasUpdate: false })),
@@ -175,30 +169,6 @@ describe('a prompt typed into the TUI', () => {
 
     await submit('and how is it tested?');
     expect(prompts().map(line => line.s)).toEqual([hashOf(sessionId), hashOf(sessionId)]);
-  });
-
-  // Step 3.3b: what a chat turn reports to the dashboard is priced per provider by costReport.ts (getCostBreakdown of main.ts,
-  // from the marker taken before the turn): Opus 5.5 recorded under a provider that does not list it carries no cost.
-  it('reports each model of the turn with the cost of the provider that served it', async () => {
-    const { submit, chat } = await launch('off');
-    const { recordTokenUsage } = await import('../utils/tokenTracker');
-    const { reportStats } = await import('../utils/codeepCloud');
-    vi.mocked(reportStats).mockClear();
-    chat.mockImplementationOnce(async () => {
-      const usage = { promptTokens: 50000, completionTokens: 2000, totalTokens: 52000 };
-      recordTokenUsage(usage, 'claude-opus-5-5', 'anthropic'); // $0.24
-      recordTokenUsage(usage, 'claude-opus-5-5', 'z.ai-api'); // not listed there
-      recordTokenUsage(usage, 'glm-5.3', 'z.ai'); // a plan: the notional cost is still reported
-      return 'a reply';
-    });
-
-    await submit('what does this project do?');
-
-    const reported = vi.mocked(reportStats).mock.calls.map(([stats]) => stats as unknown as { provider?: string; model?: string; estimatedCost?: number });
-    const byProvider = Object.fromEntries(reported.filter(r => r.provider !== undefined && r.model !== undefined).map(r => [r.provider, r.estimatedCost]));
-    expect(byProvider['anthropic']).toBeCloseTo(0.24, 9);
-    expect(byProvider['z.ai-api']).toBeUndefined(); // no price under that provider: 0, which is sent as absent
-    expect(byProvider['z.ai']).toBeCloseTo(1.4 * (50000 / 1e6) + 4.4 * (2000 / 1e6), 9);
   });
 
   it('is one prompt, not two, when Agent Mode runs it as a task', async () => {

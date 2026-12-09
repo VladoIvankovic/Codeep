@@ -43,16 +43,11 @@ const MANY = Array.from({ length: 24 }, (_, i) => provider(`p${two(i + 1)}-x`, `
 const originOfItem = (i: number): string => `https://p${two(i + 1)}.example.test`;
 
 let running: App | null = null;
-const SAVED = ['provider', 'protocol', 'model', 'syncKeysToCloud', 'syncToken'] as const;
+const SAVED = ['provider', 'protocol', 'model'] as const;
 const saved: Record<string, unknown> = {};
-let savedNoSync: string | undefined;
 
 beforeEach(() => {
   for (const k of SAVED) saved[k] = config.get(k);
-  savedNoSync = process.env.CODEEP_NO_KEY_SYNC;
-  delete process.env.CODEEP_NO_KEY_SYNC;
-  config.set('syncKeysToCloud', false);
-  config.set('syncToken', '');
 });
 afterEach(async () => {
   await new Promise((resolve) => setImmediate(resolve));
@@ -61,8 +56,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   resetProviderSource();
   for (const id of ['p01-x', 'p05-x', 'opt-x', 'plain-x']) await clearApiKey(id);
-  for (const k of SAVED) { if (saved[k] === undefined) config.delete(k as 'syncKeysToCloud'); else config.set(k, saved[k] as never); }
-  if (savedNoSync === undefined) delete process.env.CODEEP_NO_KEY_SYNC; else process.env.CODEEP_NO_KEY_SYNC = savedNoSync;
+  for (const k of SAVED) { if (saved[k] === undefined) config.delete(k); else config.set(k, saved[k] as never); }
 });
 
 /** The App as the TUI runs it, the registry `list`, the provider `active` in use. With `stubWarn` false, notifyWarn draws its own toast. */
@@ -204,26 +198,16 @@ describe('/login: what the line says, and in which role it is painted (step 3.5c
     expect(`${text[rowOf(text, 'Select Provider') + 1]} ${text[rowOf(text, 'Select Provider') + 2]}`).toContain(`${originOfItem(12)},`);
   });
 
-  // Re-pinned after the review (C-2, C-4): the note is drawn only for a key `codeep account push` uploads: key sync on, the machine linked, and the key bound to the
-  // origin of the provider's built-in template (a file provider here reuses the id deepseek at that origin, and another at a proxy).
-  it('the note names codeep account push only for a key push uploads: sync on, linked, the template origin; CODEEP_NO_KEY_SYNC turns it off', async () => {
+  // Codeep 4.0 (O16): no key is ever uploaded to codeep.dev, so the note under the title says where the key is bound and nothing about an account.
+  it('the note says only where the key is bound: no upload, no Codeep account', async () => {
     const DEEP = provider('deepseek', 'Deep', 'https://api.deepseek.com/v1');
     const { ctx, send, frame } = startApp([DEEP, SAFE], 'deepseek');
     await handleCommand('login', [], ctx);
     const words = (): string => frame(160).text.slice(0, 24).join(' ');
-    const NOTE = 'Key for Deep: bound to https://api.deepseek.com, and requests send it only there. codeep account push also uploads it to your Codeep account (Sync API Keys to Cloud).';
-    expect(words()).not.toContain('Sync API Keys to Cloud');
-    config.set('syncKeysToCloud', true);
-    expect(words()).not.toContain('Sync API Keys to Cloud'); // not linked: push uploads nothing
-    config.set('syncToken', 'tok-FAKE-0123456789');
-    expect(words()).toContain(NOTE);
-    send(DOWN); // Safe: not a built-in template, push never uploads its key
+    expect(words()).toContain('Key for Deep: bound to https://api.deepseek.com, and requests send it only there.');
+    send(DOWN);
     expect(words()).toContain('Key for Safe: bound to https://safe.example.test, and requests send it only there.');
-    expect(words()).not.toContain('Sync API Keys to Cloud');
-    send(UP);
-    expect(words()).toContain(NOTE);
-    process.env.CODEEP_NO_KEY_SYNC = '1';
-    expect(words()).not.toContain('Sync API Keys to Cloud');
+    expect(words()).not.toMatch(/codeep account|Codeep account|Sync API Keys/);
   });
 
   it('a long origin is cut in the MIDDLE: its start and the end of the host stay on one line', async () => {

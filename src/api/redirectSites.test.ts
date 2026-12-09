@@ -18,7 +18,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-vi.mock('../utils/codeepCloud', async (importOriginal) => ({ ...(await importOriginal<typeof import('../utils/codeepCloud')>()), syncProgress: () => {} }));
 // the API log is the real one, watched (review N-1)
 vi.mock('../utils/logger', async (importOriginal) => {
   const original = await importOriginal<typeof import('../utils/logger')>();

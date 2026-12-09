@@ -7,13 +7,14 @@
  * Allowed are only: the helper every provider request goes through (config/sameOriginFetch.ts), the two node:http transports of Ollama (R2, R3/R7: they follow
  * no redirect and refuse every 3xx; that rule is pinned by the loopback tests of api/redirectSites.test.ts, not here), and the senders that do not go to a
  * provider. A new call anywhere else, also a second one in a listed file, fails here; so does an entry that no longer matches anything.
- * Step 3.5c4a (N-7, A4): Codeep's cloud (codeep.dev) has no row: every cloud request goes through utils/cloudRequest.ts, which sends through sameOriginFetch,
- * so the cloud files and cloudRequest.ts itself hold no direct call (the last test). retry.ts's fetchWithTimeout, which no production code called, is gone.
+ * Codeep 4.0 (O16): Codeep's cloud (codeep.dev) has no row because there is no cloud code any more: codeepCloud.ts, skillBundlesCloud.ts, accountSync.ts and
+ * cloudRequest.ts are gone (the last test), and src/config/noCloudOrigin.guard.test.ts pins what is left of codeep.dev in the source. retry.ts's fetchWithTimeout,
+ * which no production code called, is gone.
  * (By line TEXT, not line number: a number moves with every edit above it, the text of the call does not.)
  */
 import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -214,8 +215,11 @@ describe('the real tree', () => {
     expect(scanSenders('src/api/ollamaNative.ts', readFileSync(join(ROOT, 'src/api/ollamaNative.ts'), 'utf8')).map((h) => h.text)).toEqual(['req = lib.request({']);
   });
 
-  it("no request to Codeep's cloud is sent outside cloudRequest.ts (3.5c4a A4): the cloud files, the TUI commands and the helper itself hold no direct call", () => {
-    for (const file of ['src/utils/codeepCloud.ts', 'src/utils/skillBundlesCloud.ts', 'src/renderer/commands.ts', 'src/utils/cloudRequest.ts', 'src/utils/retry.ts']) {
+  it("no request to Codeep's cloud (4.0, O16): the cloud files are gone, and the TUI commands and retry.ts hold no direct call", () => {
+    for (const gone of ['src/utils/codeepCloud.ts', 'src/utils/skillBundlesCloud.ts', 'src/utils/accountSync.ts', 'src/utils/cloudRequest.ts', 'src/utils/taskContext.ts']) {
+      expect(existsSync(join(ROOT, gone)), gone).toBe(false);
+    }
+    for (const file of ['src/renderer/commands.ts', 'src/utils/retry.ts']) {
       expect(scanSenders(file, readFileSync(join(ROOT, file), 'utf8')), file).toEqual([]);
     }
   });

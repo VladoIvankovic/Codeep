@@ -61,11 +61,6 @@ vi.mock('../config/index', async (importOriginal) => ({
   setProjectPermission: vi.fn(),
   initializeAsProject: vi.fn(),
 }));
-vi.mock('../utils/codeepCloud', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../utils/codeepCloud')>()),
-  ensureDeviceRegistered: vi.fn(),
-  pullLearning: vi.fn(async () => null),
-}));
 vi.mock('../utils/update', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../utils/update')>()),
   checkForUpdates: vi.fn(async () => ({ hasUpdate: false })),
@@ -494,12 +489,8 @@ describe('a command without a TUI: the notice goes to stderr, once, and stdout s
     expect(world.loads).toEqual([]);
   });
 
-  it('codeep account push (not linked) and codeep review --help also choose the source first', async () => {
+  it('codeep review --help also chooses the source first', async () => {
     writeFileSync(providersFile(), 'not json at all');
-    const account = await launch('account', 'push');
-    expect(account.code).toBe(1);
-    expect(count(stderr.join(''), 'No providers were loaded')).toBe(1);
-    stderr.length = 0;
     const review = await launch('review', '--help');
     expect(review.code).toBe(0);
     expect(count(stderr.join(''), 'No providers were loaded')).toBe(1);
@@ -512,6 +503,17 @@ describe('a command without a TUI: the notice goes to stderr, once, and stdout s
     expect(stderr.join('')).toContain('codeep acp was removed in Codeep 4.0');
     expect(stderr.join('')).not.toContain('No providers were loaded');
     expect(stdout.join('')).not.toContain('No providers were loaded');
+    expect(registry.providerIds()).toHaveLength(24); // the built-in set: the file was not read
+    expect(world.loads).toEqual([]);
+  });
+
+  it('codeep account push (removed in 4.0: it only prints that, and exits 2) reads no file and sends nothing', async () => {
+    writeFileSync(providersFile(), '{ broken');
+    const { code, registry } = await launch('account', 'push');
+    expect(code).toBe(2);
+    expect(stderr.join('')).toContain('codeep account was removed in Codeep 4.0');
+    expect(stderr.join('')).not.toContain('No providers were loaded');
+    expect(stdout.join('')).toBe('');
     expect(registry.providerIds()).toHaveLength(24); // the built-in set: the file was not read
     expect(world.loads).toEqual([]);
   });
@@ -543,7 +545,7 @@ describe('only a launch that SENDS a request with the saved choice puts the choi
     return SAVED.map((key) => String(config.get(key)));
   };
 
-  for (const args of [['usage', '--json'], ['keys', 'list'], ['account', 'push'], ['review', '--help'], ['review', '--rules']]) {
+  for (const args of [['usage', '--json'], ['keys', 'list'], ['review', '--help'], ['review', '--rules']]) {
     it(`codeep ${args.join(' ')}: the file is read (the registry is the file's), the saved provider, model and protocol are NOT touched`, async () => {
       writeProviders(provider('acme'));
       await withChoice(async () => {

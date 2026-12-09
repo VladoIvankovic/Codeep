@@ -67,11 +67,6 @@ vi.mock('./desktopAttention', async (importOriginal) => ({
     return end;
   }),
 }));
-vi.mock('../utils/codeepCloud', () => ({
-  reportStats: vi.fn(),
-  syncSession: vi.fn(),
-  generateProjectId: vi.fn(() => 'project-id'),
-}));
 vi.mock('../utils/git', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../utils/git')>()),
   isGitRepository: vi.fn(() => false),
@@ -93,7 +88,6 @@ import { chat } from '../api/index';
 import { loadTelegramCredentials } from '../utils/telegramCredentials';
 import { PROVIDER_KEY_WAIT_MS } from '../utils/boundedKeyWait';
 import { takeRunFromPhone } from '../utils/telegramInbox';
-import { syncSession } from '../utils/codeepCloud';
 import { autoSaveSession, config } from '../config/index';
 import { recordTokenUsage } from '../utils/tokenTracker';
 import type { App, ConfirmOptions } from './App';
@@ -150,7 +144,6 @@ beforeEach(() => {
   config.set('agentAutoCommit', false);
   vi.mocked(runAgent).mockReset();
   vi.mocked(autoSaveSession).mockClear();
-  vi.mocked(syncSession).mockClear();
 });
 
 afterEach(() => {
@@ -257,13 +250,12 @@ describe('a run whose model wrote no summary', () => {
 });
 
 describe('executeAgentTask session identity', () => {
-  it('saves and syncs the run under the conversation it belongs to', async () => {
+  it('saves the run under the conversation it belongs to', async () => {
     vi.mocked(runAgent).mockResolvedValue({ success: true, iterations: 1, actions: [], finalResponse: 'done' });
 
     await executeAgentTask('task', false, makeCtx({ sessionId: 'loaded-session' }));
 
     expect(autoSaveSession).toHaveBeenCalledWith(messages, root, 'loaded-session');
-    expect(vi.mocked(syncSession).mock.calls[0]?.[0]).toMatchObject({ sessionId: 'loaded-session' });
   });
 
   it('falls back to the global current session when the context has none', async () => {

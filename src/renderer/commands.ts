@@ -22,7 +22,6 @@ import {
   setProjectPermission,
   loadProfile,
   applyProfile,
-  listProfiles,
   initializeAsProject,
   isManuallyInitializedProject,
   agentOpenAIWire,
@@ -45,12 +44,9 @@ import { ollamaSubcommand, showModelMenu } from './commands/modelMenu';
 import { providerCommand } from './commands/providerMenu';
 import { queueProviderChange, refreshForChange } from './commands/providerCommandState';
 import { loginCommand, logoutCommand } from './commands/loginMenu';
-import { parseKeepRecent, joinSessionName, parseTaskAddArgs, formatTaskList, formatMemoryList, formatStatsReport, parsePromptArgs, formatMcpReloadReport, formatMcpResourcesList, formatMcpResourceRead, formatMcpPromptsList, formatMcpPromptResult, formatMcpServerList, formatCloudSessionLabel, formatMeSyncReport, formatUndoAllReport, formatMeLearnResult, formatMeInitResult, formatSkillsShow, formatSkillsBrowseEmpty, formatSkillsPublishResult } from './commands/helpers';
+import { parseKeepRecent, joinSessionName, formatMemoryList, formatStatsReport, parsePromptArgs, formatMcpReloadReport, formatMcpResourcesList, formatMcpResourceRead, formatMcpPromptsList, formatMcpPromptResult, formatMcpServerList, formatUndoAllReport, formatMeLearnResult, formatMeInitResult, formatSkillsShow, ME_SYNC_REMOVED, SKILLS_MARKETPLACE_REMOVED } from './commands/helpers';
 import { resolveCommand } from './commands/registry';
 import { removedCommandMessage } from './commands/removed';
-import { telemetryCommand } from '../commands/core/telemetry';
-import { keysyncCommand } from '../commands/core/keysync';
-import { cloudFetch, cloudRefusalClause, cloudRefusalSentence, isCloudRefused, type CloudRefusal } from '../utils/cloudRequest';
 
 /**
  * A profile loaded here is a decision about this run too, like a value chosen
@@ -62,14 +58,6 @@ import { cloudFetch, cloudRefusalClause, cloudRefusalSentence, isCloudRefused, t
 function applyProfileForThisRun(profile: Parameters<typeof applyProfile>[0]): void {
   applyProfile(profile);
   pinAgentConfirmation(null);
-}
-
-/**
- * A refused redirect of Codeep's cloud (/tasks, /skills, /cloud; step 3.5c4a A3): the whole sentence as a system message. A toast would cut it at the width
- * of the status bar, and it names the origin the cloud redirected to.
- */
-function tellCloudRefusal(ctx: AppCommandContext, refused: CloudRefusal): void {
-  ctx.app.addMessage({ role: 'system', content: cloudRefusalSentence(refused) });
 }
 
 // ─── Extended context for command handlers ────────────────────────────────────
@@ -171,13 +159,8 @@ export async function handleCommand(
     }
 
     case 'status': {
-      const { getGithubId, getSyncToken } = await import('../config/index.js');
       const provider = getCurrentProvider();
       const model = config.get('model') as string;
-      const githubId = getGithubId();
-      // Linked means a sync token, as `/account`, `codeep account sync` and the
-      // welcome block decide it; the GitHub id is only what this shows of it.
-      const linked = Boolean(getSyncToken());
       const lines: string[] = ['## Status', ''];
       lines.push(`**Provider**   ${providerInfo(provider.id)?.name ?? provider.id}  ·  ${model}`);
       if (ctx.projectContext) {
@@ -186,33 +169,8 @@ export async function handleCommand(
       } else {
         lines.push(`**Project**    none  ·  chat only`);
       }
-      lines.push(`**Account**    ${linked ? (githubId ? `linked (${githubId})` : 'linked') : 'not linked — run: codeep account'}`);
       lines.push(`**Session**    ${ctx.sessionId}`);
       ctx.app.addMessage({ role: 'system', content: lines.join('\n') } as Message);
-      break;
-    }
-
-    case 'telemetry': {
-      // Core semantics in commands/core/telemetry.ts — this surface renders
-      // status as a banner system message, everything else as a notification.
-      const result = telemetryCommand(args);
-      if (result.kind === 'info') {
-        ctx.app.addMessage({ role: 'system', content: `## Telemetry\n\n${result.message}` } as Message);
-      } else {
-        ctx.app.notify(result.message);
-      }
-      break;
-    }
-
-    case 'keysync': {
-      // Core semantics in commands/core/keysync.ts — this surface renders
-      // status as a banner system message, everything else as a notification.
-      const result = keysyncCommand(args);
-      if (result.kind === 'info') {
-        ctx.app.addMessage({ role: 'system', content: `## Cloud key sync\n\n${result.message}` } as Message);
-      } else {
-        ctx.app.notify(result.message);
-      }
       break;
     }
 
@@ -321,7 +279,7 @@ export async function handleCommand(
         agents: 'https://codeep.dev/docs/agent#sub-agents',
         delegate: 'https://codeep.dev/docs/agent#sub-agents',
         compact: 'https://codeep.dev/docs/commands#session',
-        usage: 'https://codeep.dev/docs/dashboard',
+        usage: 'https://codeep.dev/docs/commands#usage',
       };
       const url = cmd ? (KNOWN[cmd] ?? `https://codeep.dev/docs/commands?q=${encodeURIComponent(cmd)}`) : 'https://codeep.dev/docs';
       try {
@@ -438,15 +396,7 @@ export async function handleCommand(
         break;
       }
       if (sub === 'sync') {
-        const { getSyncToken } = await import('../config/index');
-        if (!getSyncToken()) { ctx.app.notify('Not linked to codeep.dev. Run: codeep account'); break; }
-        const { pushUserProfileResult, pullUserProfileResult, describeSyncFailure } = await import('../utils/codeepCloud');
-        ctx.app.notify('Syncing your profile with codeep.dev…');
-        // Push first: the pull may create the local file, and pushing that
-        // back would be pointless.
-        const pushed = await pushUserProfileResult();
-        const pulled = await pullUserProfileResult();
-        ctx.app.addMessage({ role: 'system', content: formatMeSyncReport(pushed, pulled, describeSyncFailure) });
+        ctx.app.notify(ME_SYNC_REMOVED);
         break;
       }
       if (sub === 'init') {
@@ -556,144 +506,6 @@ export async function handleCommand(
           ctx.app.notify('Failed to load session');
         }
       });
-      break;
-    }
-
-    case 'cloud': {
-      // Cross-device resume: list sessions synced from other devices/Mac app
-      // and pull the selected one into the local store, then load it.
-      //
-      // Not linked → friendly prompt to run `codeep account`.
-      // Network/empty → notify (no crash).
-      //
-      // We scope to the current project when one is open, so a user on their
-      // laptop sees the sessions they ran on the desktop for the same repo.
-      // BUT: project identity is a hash of the LOCAL absolute path, so the
-      // same repo cloned at a different path (the normal cross-device case)
-      // has a different projectId. When the scoped list comes back empty we
-      // fall back to listing everything, and a non-empty scoped list still
-      // offers a "show all" escape hatch — otherwise cross-device resume
-      // only works when both machines use identical directory layouts.
-      const { listCloudSessions, pullCloudSession, generateProjectId } = await import('../utils/codeepCloud');
-      const projectId = ctx.projectPath ? generateProjectId(ctx.projectPath) : undefined;
-      ctx.app.notify('Fetching cloud sessions…');
-      let summaries = await listCloudSessions(projectId);
-      if (isCloudRefused(summaries)) { tellCloudRefusal(ctx, summaries.refused); break; }
-      if (summaries === null) {
-        ctx.app.notify('Not linked — run `codeep account` to enable cloud sync.');
-        break;
-      }
-      let scopedToProject = Boolean(projectId);
-      if (summaries.length === 0 && projectId) {
-        // Nothing under this project's path-hash — try the unscoped list so
-        // sessions synced from a machine with a different path still show up.
-        const all = await listCloudSessions();
-        if (isCloudRefused(all)) { tellCloudRefusal(ctx, all.refused); break; }
-        if (all && all.length > 0) {
-          summaries = all;
-          scopedToProject = false;
-          ctx.app.notify('No sessions matched this project — showing all cloud sessions.');
-        }
-      }
-      if (summaries.length === 0) {
-        ctx.app.notify(projectId
-          ? 'No cloud sessions for this project yet.'
-          : 'No cloud sessions yet.');
-        break;
-      }
-      // Non-null binding for the picker closure — TS can't carry the null
-      // narrowing of a reassigned `let` into the callback.
-      let sessionList = summaries;
-      const SHOW_ALL = 'Show all cloud sessions…';
-      const labels = summaries.map(formatCloudSessionLabel);
-      if (scopedToProject) labels.push(SHOW_ALL);
-      // Named so the "Show all" branch can re-present the picker with the
-      // same handler (a const arrow can reference itself; the binding is
-      // initialized long before the callback can fire).
-      const onPickCloudSession = async (index: number): Promise<void> => {
-        if (scopedToProject && index === sessionList.length) {
-          // "Show all" — re-list unscoped. Re-dispatching /cloud would
-          // re-scope to the project, so fetch + present inline instead.
-          const all = await listCloudSessions();
-          if (isCloudRefused(all)) { tellCloudRefusal(ctx, all.refused); return; }
-          if (!all || all.length === 0) {
-            ctx.app.notify('No other cloud sessions.');
-            return;
-          }
-          sessionList = all;
-          scopedToProject = false;
-          const allLabels = all.map(s => {
-            const date = new Date(s.updatedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-            const title = s.sessionName || s.sessionId.slice(0, 8);
-            const projectTag = s.projectName ? ` · ${s.projectName}` : '';
-            return `${title}  ·  ${date} · ${s.messageCount} msg${projectTag}`;
-          });
-          ctx.app.showList('Cloud Sessions (all)', allLabels, onPickCloudSession);
-          return;
-        }
-        const selected = sessionList[index];
-        // The cloud id becomes a local FILENAME (saveSession joins it into
-        // .codeep/sessions/<name>.json) — whitelist it so a hostile or
-        // corrupted server response can't traverse outside the sessions dir.
-        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(selected.sessionId)) {
-          ctx.app.notify('Cloud session has an unexpected id format — refusing to save it locally.');
-          return;
-        }
-        ctx.app.notify(`Pulling ${selected.sessionName || selected.sessionId.slice(0, 8)}…`);
-        const full = await pullCloudSession(selected.sessionId);
-        if (isCloudRefused(full)) { tellCloudRefusal(ctx, full.refused); return; }
-        if (!full) {
-          ctx.app.notify('Failed to pull session (network or not found).');
-          return;
-        }
-        // Cloud messages are {role, content}; local Message is the same shape
-        // plus 'system'. Filter to user/assistant (the server already does,
-        // but be defensive) and coerce.
-        const history = full.messages
-          .filter(m => m.role === 'user' || m.role === 'assistant')
-          .map(m => ({ role: m.role as 'user' | 'assistant', content: m.content }));
-        if (history.length === 0) {
-          ctx.app.notify('Cloud session has no loadable messages.');
-          return;
-        }
-        // Persist locally so the resumed session is first-class: it appears
-        // in /sessions, autosaves on next change, and re-syncs on next turn.
-        // We reuse the cloud sessionId as the local name so a subsequent
-        // push updates the same cloud record (ON DUPLICATE KEY UPDATE).
-        const localName = selected.sessionId;
-        // If a local copy of this session exists and is NEWER than the cloud
-        // record (continued locally since the last sync), load it instead of
-        // clobbering the newer history with the older cloud copy.
-        try {
-          const { statSync, existsSync } = await import('fs');
-          const { join } = await import('path');
-          const { getSessionsDir } = await import('../config/index');
-          const localPath = join(getSessionsDir(ctx.projectPath), `${localName}.json`);
-          const cloudUpdatedAt = Date.parse(selected.updatedAt);
-          if (existsSync(localPath) && Number.isFinite(cloudUpdatedAt)
-              && statSync(localPath).mtimeMs > cloudUpdatedAt) {
-            const local = loadSession(localName, ctx.projectPath);
-            if (local && local.length > 0) {
-              ctx.app.setMessages(local);
-              ctx.setSessionId(localName);
-              ctx.setSessionDisplayName?.(selected.sessionName ?? null);
-              ctx.app.notify('Local copy is newer than the cloud record — loaded the local session instead.');
-              return;
-            }
-          }
-        } catch { /* mtime probe is best-effort — fall through to cloud copy */ }
-        saveSession(localName, history, ctx.projectPath);
-        ctx.app.setMessages(history);
-        // Keep ALL session-identity state in step, not just the renderer's
-        // copy: autosave + agent-mode sync read config.currentSessionId (which
-        // setSessionId updates), and the next syncSession reads the display
-        // name — leaving either stale writes/renames the pulled history under
-        // the PREVIOUS session.
-        ctx.setSessionId(localName);
-        ctx.setSessionDisplayName?.(selected.sessionName ?? null);
-        ctx.app.notify(`Resumed from cloud: ${selected.sessionName || localName}`);
-      };
-      ctx.app.showList('Cloud Sessions', labels, onPickCloudSession);
       break;
     }
 
@@ -887,16 +699,6 @@ Format: use headers per category, only include categories where you found issues
         moveSessionPermissions(oldId, newName);
         if (ctx.setSessionDisplayName) ctx.setSessionDisplayName(newName);
         ctx.app.notify(`Session renamed to: ${newName}`);
-        // Sync new name to dashboard
-        import('../utils/codeepCloud.js').then(({ syncSession, generateProjectId: gpi }) => {
-          syncSession({
-            sessionId: oldId,
-            sessionName: newName,
-            projectName: ctx.projectContext?.name,
-            projectId: ctx.projectPath ? gpi(ctx.projectPath) : undefined,
-            messages: ctx.app.getMessages(),
-          });
-        }).catch(() => {});
       } else {
         // renameSession refuses to replace another saved conversation. Looked
         // up only now: a case-only rename finds this same file and succeeds.
@@ -1405,72 +1207,9 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
         break;
       }
 
-      // Marketplace operations against codeep.dev.
-      if (sub === 'publish') {
-        const slug = args[1];
-        if (!slug) { ctx.app.notify('Usage: /skills publish <slug> [--public]'); break; }
-        const isPublic = args.includes('--public');
-        ctx.app.notify(`Publishing ${slug} to codeep.dev…`);
-        const { publishBundle } = await import('../utils/skillBundlesCloud');
-        const result = await publishBundle(ctx.projectPath, slug, { isPublic });
-        if (!result.ok) {
-          if (result.refused) tellCloudRefusal(ctx, result.refused); else ctx.app.notify(`Publish failed: ${result.error}`);
-          break;
-        }
-        ctx.app.addMessage({ role: 'system', content: formatSkillsPublishResult(slug, isPublic, result.skill?.owner_username) });
-        break;
-      }
-
-      if (sub === 'install') {
-        const target = args[1];
-        if (!target) { ctx.app.notify('Usage: /skills install <owner>/<slug>'); break; }
-        const { installBundle } = await import('../utils/skillBundlesCloud');
-        ctx.app.notify(`Fetching ${target}…`);
-        const result = await installBundle(ctx.projectPath, target);
-        if (!result.ok) {
-          if (result.refused) tellCloudRefusal(ctx, result.refused); else ctx.app.notify(`Install failed: ${result.error}`);
-          break;
-        }
-        ctx.app.notify(`Installed ${result.name} to .codeep/skills/${result.name}/`);
-        break;
-      }
-
-      if (sub === 'browse') {
-        const query = args.slice(1).join(' ').trim();
-        const { browseSkills } = await import('../utils/skillBundlesCloud');
-        ctx.app.notify('Fetching marketplace…');
-        const result = await browseSkills({ query });
-        if (!result.ok) {
-          if (result.refused) tellCloudRefusal(ctx, result.refused); else ctx.app.notify(`Browse failed: ${result.error}`);
-          break;
-        }
-        const skills = result.skills ?? [];
-        if (skills.length === 0) {
-          ctx.app.addMessage({ role: 'system', content: formatSkillsBrowseEmpty(query) });
-          break;
-        }
-        const lines = [`# ${query ? `Skills matching "${query}"` : 'Public skills'}`, ''];
-        for (const s of skills.slice(0, 30)) {
-          const owner = s.owner_username ?? s.github_id;
-          const ver = s.version ? ` v${s.version}` : '';
-          lines.push(`- **${s.name}** \`${owner}/${s.slug}\`${ver} — ${s.description} _(${s.install_count} installs)_`);
-        }
-        if (skills.length > 30) lines.push('', `_(showing first 30 of ${skills.length})_`);
-        lines.push('', 'Install with `/skills install <owner>/<slug>`.');
-        ctx.app.addMessage({ role: 'system', content: lines.join('\n') });
-        break;
-      }
-
-      if (sub === 'unpublish') {
-        const target = args[1];
-        if (!target) { ctx.app.notify('Usage: /skills unpublish <owner>/<slug>'); break; }
-        const { unpublishBundle } = await import('../utils/skillBundlesCloud');
-        const result = await unpublishBundle(target);
-        if (!result.ok) {
-          if (result.refused) tellCloudRefusal(ctx, result.refused); else ctx.app.notify(`Unpublish failed: ${result.error}`);
-          break;
-        }
-        ctx.app.notify(`Unpublished ${target} from codeep.dev`);
+      // The skill marketplace was on codeep.dev, which Codeep 4.0 no longer uses.
+      if (sub === 'publish' || sub === 'unpublish' || sub === 'install' || sub === 'browse') {
+        ctx.app.notify(SKILLS_MARKETPLACE_REMOVED);
         break;
       }
 
@@ -1553,225 +1292,6 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
       break;
     }
 
-    case 'account': {
-      // Linking cannot run here: `codeep account` prints to stdout and exits the
-      // process when it finishes, which would tear down the TUI. Before this
-      // case existed the autocomplete offered /account and it answered
-      // "Unknown command" — so this says where the flow runs, and what state
-      // the machine is in now.
-      const { getSyncToken, getGithubId } = await import('../config/index');
-      const linked = Boolean(getSyncToken());
-      const githubId = getGithubId();
-      ctx.app.addMessage({
-        role: 'system',
-        content: linked
-          ? `## codeep.dev account\n\nThis machine is **linked**${githubId ? ` (GitHub id ${githubId})` : ''}. Usage and sessions sync to your dashboard.\n\nTo cut it off, use **Settings → Connected devices** on codeep.dev.`
-          : `## codeep.dev account\n\nThis machine is **not linked**.\n\nQuit Codeep and run this in your shell:\n\n\`\`\`bash\ncodeep account\n\`\`\`\n\nIt prints a one-time approval link. You can open it on **any** device where you are already signed in to codeep.dev — it does not have to be this machine, so there is no need to sign in to GitHub here.`,
-      });
-      break;
-    }
-
-    case 'tasks': {
-      const { fetchTasks, markTaskDone, generateProjectId } = await import('../utils/codeepCloud');
-      const { setTaskContext, clearTaskContext } = await import('../utils/taskContext');
-      const subCmd = args[0]?.toLowerCase();
-
-      // /tasks done <n>  — mark task #n as done (1-based index from last /tasks list)
-      if (subCmd === 'done') {
-        const idx = parseInt(args[1] ?? '', 10);
-        if (isNaN(idx) || idx < 1) { ctx.app.notify('Usage: /tasks done <number>'); break; }
-        const projectName = ctx.projectContext?.name;
-        const projectId = ctx.projectContext?.root ? generateProjectId(ctx.projectContext.root) : undefined;
-        const tasks = await fetchTasks(projectName, projectId);
-        if (isCloudRefused(tasks)) { tellCloudRefusal(ctx, tasks.refused); break; }
-        if (tasks === null) { ctx.app.notify('Not linked to codeep.dev. Run: codeep account'); break; }
-        const task = tasks[idx - 1];
-        if (!task) { ctx.app.notify(`No task #${idx}. Run /tasks to see the list.`); break; }
-        const ok = await markTaskDone(task.id);
-        if (isCloudRefused(ok)) { tellCloudRefusal(ctx, ok.refused); break; }
-        if (ok) {
-          ctx.app.notify(`✓ Done: ${task.title}`);
-          clearTaskContext();
-        } else {
-          ctx.app.notify('Failed to mark task as done');
-        }
-        break;
-      }
-
-      // /tasks delete <n>  — delete task #n permanently
-      if (subCmd === 'delete') {
-        const idx = parseInt(args[1] ?? '', 10);
-        if (isNaN(idx) || idx < 1) { ctx.app.notify('Usage: /tasks delete <number>'); break; }
-        const projectName = ctx.projectContext?.name;
-        const projectId = ctx.projectContext?.root ? generateProjectId(ctx.projectContext.root) : undefined;
-        const tasks = await fetchTasks(projectName, projectId);
-        if (isCloudRefused(tasks)) { tellCloudRefusal(ctx, tasks.refused); break; }
-        if (tasks === null) { ctx.app.notify('Not linked to codeep.dev. Run: codeep account'); break; }
-        const task = tasks[idx - 1];
-        if (!task) { ctx.app.notify(`No task #${idx}. Run /tasks to see the list.`); break; }
-        const { getSyncToken } = await import('../config/index.js');
-        const syncToken = getSyncToken();
-        if (!syncToken) { ctx.app.notify('Not linked to codeep.dev. Run: codeep account'); break; }
-        try {
-          const sent = await cloudFetch('/api/tasks', {
-            method: 'DELETE',
-            headers: { 'Content-Type': 'application/json', 'x-sync-token': syncToken },
-            body: JSON.stringify({ id: task.id }),
-          });
-          if (!sent.ok) tellCloudRefusal(ctx, sent.refused);
-          else ctx.app.notify(sent.response.ok ? `✗ Deleted: ${task.title}` : 'Failed to delete task');
-        } catch {
-          ctx.app.notify('Failed to delete task (network error)');
-        }
-        break;
-      }
-
-      // /tasks add <title> [--bug | --feature] [--desc <text>]  — create a task
-      // on the dashboard. Type matches the dashboard picker (task | bug |
-      // feature); a --bug/--feature/--task flag anywhere sets it (default task).
-      // --desc/--description captures the following words (until the next flag)
-      // as the description — the same field the dashboard + macOS app set, and
-      // which the list view and the agent task-context prompt already render.
-      if (subCmd === 'add') {
-        const { title, description, type } = parseTaskAddArgs(args.slice(1));
-        if (!title) { ctx.app.notify('Usage: /tasks add <title> [--bug | --feature] [--desc <text>]'); break; }
-        const projectName = ctx.projectContext?.name;
-        const projectId = ctx.projectContext?.root ? generateProjectId(ctx.projectContext.root) : undefined;
-        const { getSyncToken } = await import('../config/index.js');
-        const syncToken = getSyncToken();
-        if (!syncToken) { ctx.app.notify('Not linked to codeep.dev. Run: codeep account'); break; }
-        try {
-          const sent = await cloudFetch('/api/tasks', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-sync-token': syncToken },
-            body: JSON.stringify({ projectName: projectName || '', projectId: projectId ?? null, title, type, ...(description ? { description } : {}) }),
-          });
-          if (!sent.ok) {
-            tellCloudRefusal(ctx, sent.refused);
-          } else if (sent.response.ok) {
-            ctx.app.notify(`+ ${type[0].toUpperCase()}${type.slice(1)} added: ${title}`);
-          } else {
-            ctx.app.notify('Failed to add task');
-          }
-        } catch {
-          ctx.app.notify('Failed to add task (network error)');
-        }
-        break;
-      }
-
-      // /tasks  — list pending tasks and load into agent context
-      const projectName = ctx.projectContext?.name;
-      const projectId = ctx.projectContext?.root ? generateProjectId(ctx.projectContext.root) : undefined;
-      const tasks = await fetchTasks(projectName, projectId);
-
-      if (isCloudRefused(tasks)) {
-        tellCloudRefusal(ctx, tasks.refused);
-        break;
-      }
-      if (tasks === null) {
-        ctx.app.notify('Not linked to codeep.dev. Run: codeep account');
-        break;
-      }
-      if (tasks.length === 0) {
-        clearTaskContext();
-        ctx.app.notify(projectName ? `No pending tasks for "${projectName}"` : 'No pending tasks');
-        break;
-      }
-
-      setTaskContext(tasks);
-      ctx.app.addMessage({ role: 'system', content: formatTaskList(tasks, projectName) } as Message);
-      break;
-    }
-
-    case 'sync': {
-      const subCmd = args[0]?.toLowerCase() || 'all';
-      const { pushLearning, pushProfiles, pullProfiles } = await import('../utils/codeepCloud');
-      const { getSyncToken } = await import('../config/index');
-      const { loadGlobalPreferences } = await import('../utils/learning');
-
-      if (!getSyncToken()) {
-        ctx.app.notify('Not linked to codeep.dev. Run: codeep account');
-        break;
-      }
-
-      const results: string[] = [];
-
-      // Sync learning preferences
-      if (subCmd === 'all' || subCmd === 'learning') {
-        // Push local → cloud
-        const prefs = loadGlobalPreferences();
-        const pushed = await pushLearning(prefs);
-        // a refused redirect first: it is a truthy object, and the line takes its clause like the profile lines below
-        if (isCloudRefused(pushed)) {
-          results.push(`✗ Failed to push learning preferences — ${cloudRefusalClause(pushed.refused)}`);
-        } else if (pushed) {
-          results.push('✓ Learning preferences pushed');
-        } else {
-          results.push('✗ Failed to push learning preferences');
-        }
-      }
-
-      // Sync profiles
-      if (subCmd === 'all' || subCmd === 'profiles') {
-        // Push all local profiles → cloud
-        const profileNames = listProfiles();
-        if (profileNames.length > 0) {
-          const profileMap: Record<string, object> = {};
-          for (const name of profileNames) {
-            const p = loadProfile(name);
-            if (p) profileMap[name] = p;
-          }
-          const pushed = await pushProfiles(profileMap);
-          if (isCloudRefused(pushed)) {
-            results.push(`✗ Failed to push profiles — ${cloudRefusalClause(pushed.refused)}`);
-          } else if (pushed) {
-            results.push(`✓ ${profileNames.length} profile(s) pushed`);
-          } else {
-            results.push('✗ Failed to push profiles');
-          }
-        } else {
-          results.push('No local profiles to push');
-        }
-
-        // Pull cloud profiles → local (merge)
-        const cloudProfiles = await pullProfiles();
-        // silent on a refused redirect, as on a failure (A3): and a refusal is never a profile list to write
-        if (cloudProfiles && !isCloudRefused(cloudProfiles)) {
-          let pulled = 0;
-          for (const [name, data] of Object.entries(cloudProfiles)) {
-            const existing = loadProfile(name);
-            if (!existing) {
-              const { join } = await import('path');
-              const { codeepHomeDir, writeHomePrivateFile } = await import('../utils/privateFiles');
-              writeHomePrivateFile(join(codeepHomeDir(), 'profiles', `${name}.json`), JSON.stringify(data, null, 2));
-              pulled++;
-            }
-          }
-          if (pulled > 0) results.push(`✓ ${pulled} new profile(s) pulled`);
-        }
-      }
-
-      // Sync the hand-written user profile (~/.codeep/profile.md). Push sends
-      // the local file; pull is additive (writes only if no local profile).
-      if (subCmd === 'all' || subCmd === 'profile') {
-        const { pushUserProfileResult, pullUserProfileResult, describeSyncFailure } = await import('../utils/codeepCloud');
-        // Without a local profile there is nothing to push, which is not a
-        // failure. Pushed before the pull, which may create the file.
-        const pushedProfile = await pushUserProfileResult();
-        if (!pushedProfile.ok) results.push(`✗ Failed to push your profile (about you) — ${describeSyncFailure(pushedProfile)}`);
-        else if (pushedProfile.count > 0) results.push('✓ Your profile (about you) pushed');
-        const pulledProfile = await pullUserProfileResult();
-        if (!pulledProfile.ok) results.push(`✗ Failed to pull your profile (about you) — ${describeSyncFailure(pulledProfile)}`);
-        else if (pulledProfile.count > 0) results.push('✓ Your profile pulled to this machine');
-      }
-
-      ctx.app.addMessage({
-        role: 'system',
-        content: `## Sync\n\n${results.map(r => `- ${r}`).join('\n')}`,
-      } as Message);
-      break;
-    }
-
     case 'memory': {
       const sub = args[0]?.toLowerCase();
       const projectCtx = getProjectContext(ctx.projectPath);
@@ -1801,7 +1321,6 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
         }
         const removed = intelligence.notes.splice(idx - 1, 1)[0];
         if (!saveProjectIntelligence(projectRoot, intelligence)) { ctx.app.notify(INTELLIGENCE_NOT_SAVED); break; }
-        import('../utils/codeepCloud.js').then(({ syncMemoryNotes }) => syncMemoryNotes(projectCtx?.name || '', intelligence.notes)).catch(() => {});
         ctx.app.notify(`Removed: "${removed}"`);
         break;
       }
@@ -1810,7 +1329,6 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
         const count = intelligence.notes.length;
         intelligence.notes = [];
         if (!saveProjectIntelligence(projectRoot, intelligence)) { ctx.app.notify(INTELLIGENCE_NOT_SAVED); break; }
-        import('../utils/codeepCloud.js').then(({ syncMemoryNotes }) => syncMemoryNotes(projectCtx?.name || '', [])).catch(() => {});
         ctx.app.notify(`Cleared ${count} memory note${count !== 1 ? 's' : ''}.`);
         break;
       }
@@ -1823,7 +1341,6 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
       }
       intelligence.notes.push(note);
       if (!saveProjectIntelligence(projectRoot, intelligence)) { ctx.app.notify(INTELLIGENCE_NOT_SAVED); break; }
-      import('../utils/codeepCloud.js').then(({ syncMemoryNotes }) => syncMemoryNotes(projectCtx?.name || '', intelligence.notes)).catch(() => {});
       ctx.app.notify(`Memory saved (${intelligence.notes.length} total): "${note}"`);
       break;
     }

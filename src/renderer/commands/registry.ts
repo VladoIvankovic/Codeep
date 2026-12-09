@@ -46,7 +46,6 @@ export const CATEGORY_ORDER = [
   'skills',
   'settings',
   'extensions',
-  'cloud',
   'thinking',
 ] as const;
 
@@ -62,7 +61,6 @@ export const CATEGORY_TITLES: Record<CommandCategory, string> = {
   skills: 'Skills',
   settings: 'Settings',
   extensions: 'Extensions & MCP (2.0)',
-  cloud: 'Cloud & Account',
   thinking: 'Reasoning',
 };
 
@@ -118,11 +116,6 @@ export const COMMANDS: CommandDef[] = [
     description: 'Search across ALL saved sessions (cross-session)',
     category: 'sessions',
     usage: ['<query>', '<query> --resume', '<query> --summarize'],
-  },
-  {
-    name: 'cloud',
-    description: 'List and resume sessions synced from other devices',
-    category: 'sessions',
   },
   { name: 'export', description: 'Export chat', category: 'sessions', usage: ['[md|json|txt]'] },
   { name: 'compact', description: 'AI-summarize older messages to free up context (keeps last N)', category: 'sessions', usage: ['[keepN]'] },
@@ -197,7 +190,7 @@ export const COMMANDS: CommandDef[] = [
     name: 'me',
     description: 'Your user profile (reply language, style, stack) — adapts the agent to you',
     category: 'settings',
-    usage: ['init [project]', 'learn [on|off]', 'sync', 'off', 'forget'],
+    usage: ['init [project]', 'learn [on|off]', 'off', 'forget'],
   },
   { name: 'agents', description: 'List sub-agents the agent can delegate to (researcher / reviewer / tester / your own)', category: 'settings' },
   { name: 'audit', description: 'What agents did in this project — runs, tools used, and anything the boundary refused', category: 'settings', usage: ['on', 'off'] },
@@ -211,13 +204,8 @@ export const COMMANDS: CommandDef[] = [
   },
   { name: 'hooks', description: 'List installed lifecycle hooks (.codeep/hooks/<event>.sh)', category: 'extensions' },
 
-  // ── cloud & account ────────────────────────────────────────────────────────
-  { name: 'account', description: 'Show whether this machine is linked to codeep.dev, and how to link it', category: 'cloud' },
-  { name: 'tasks', description: 'List/add/done/delete codeep.dev tasks', category: 'cloud', usage: ['add <title> [--bug|--feature]'] },
-  { name: 'sync', description: 'Sync learning preferences and profiles to codeep.dev', category: 'cloud' },
-  { name: 'telemetry', description: 'Show or toggle automatic cloud telemetry (on/off)', category: 'cloud' },
-  { name: 'keysync', description: 'Show or toggle syncing API keys to codeep.dev (on/off)', category: 'cloud' },
-  { name: 'learn', description: 'Learn code preferences', category: 'cloud' },
+  // ── learning ───────────────────────────────────────────────────────────────
+  { name: 'learn', description: 'Learn code preferences', category: 'settings' },
 
   // ── reasoning ──────────────────────────────────────────────────────────────
   {
@@ -354,7 +342,6 @@ export const HELP_LAYOUT: HelpCategorySpec[] = [
       { key: '/recall … --resume', description: 'Load the top-matching session directly',
         web: 'Load the top-matching session directly, skipping the picker' },
       { key: '/recall … --summarize', description: 'LLM recap of what you did across matches' },
-      { key: '/cloud', description: 'List and resume sessions synced from other devices' },
       { key: '/export [md|json|txt]', description: 'Export chat' },
       { key: '/compact [keepN]', description: 'AI-summarize older messages to free up context (keeps last N)',
         web: 'AI-summarize older messages to free up context, keeping the last N (default 4)' },
@@ -411,10 +398,6 @@ export const HELP_LAYOUT: HelpCategorySpec[] = [
       { key: '/skills bundles', description: 'List skill bundles (project + global)' },
       { key: '/skills create-bundle <name>', description: 'Scaffold a bundle in .codeep/skills/' },
       { key: '/skills show <name>', description: "Print a bundle's SKILL.md" },
-      { key: '/skills browse [query]', description: 'Search the marketplace at codeep.dev/skills' },
-      { key: '/skills install <owner>/<slug>', description: 'Install a marketplace bundle into the project' },
-      { key: '/skills publish <name> [--public]', description: 'Share a bundle to codeep.dev' },
-      { key: '/skills unpublish <owner>/<slug>', description: 'Remove a bundle you published' },
     ],
   },
   {
@@ -434,7 +417,6 @@ export const HELP_LAYOUT: HelpCategorySpec[] = [
         web: 'Your user profile — reply language, style, stack — injected into every run on every surface' },
       { key: '/me init [project]', description: 'Scaffold a profile template (global, or for this project). /me off to disable' },
       { key: '/me learn [on|off]', description: 'Learn durable prefs from this session now; on/off toggles auto-learn. /me forget clears it' },
-      { key: '/me sync', description: 'Push your profile to the codeep.dev dashboard (and pull on a fresh machine)' },
       { key: '/agents', description: 'List sub-agents the agent can delegate to (researcher / reviewer / tester / your own)',
         web: 'List the sub-agents the agent can delegate to — planner, researcher, reviewer, tester, or your own in .codeep/agents/' },
       { key: '/telegram', description: 'Set up answering confirmations on your phone' },
@@ -465,23 +447,6 @@ export const HELP_LAYOUT: HelpCategorySpec[] = [
       { key: '/mcp prompts', description: 'List prompt templates exposed by servers' },
       { key: '/mcp prompt <server> <name>', description: 'Materialize a prompt with arguments (key=value)' },
       { key: '/hooks', description: 'List installed lifecycle hooks (.codeep/hooks/<event>.sh)' },
-    ],
-  },
-  {
-    title: 'Cloud & Account',
-    items: [
-      { key: '/account', description: 'Is this machine linked to codeep.dev? How to link it',
-        web: 'Show whether this machine is linked to codeep.dev. Linking runs in your shell as `codeep account`, and the approval link it prints can be opened on any device where you are already signed in' },
-      { key: '/tasks', description: 'List codeep.dev tasks' },
-      { key: '/tasks add <title> [--bug|--feature] [--desc <text>]', description: 'Create a task on the dashboard' },
-      { key: '/tasks done <n>', description: 'Mark task #n as done' },
-      { key: '/tasks delete <n>', description: 'Delete task #n' },
-      { key: '/sync', description: 'Sync learning preferences and profiles to codeep.dev' },
-      { key: '/sync learning', description: 'Sync only learning preferences' },
-      { key: '/sync profiles', description: 'Sync only saved profiles' },
-      { key: '/telemetry [on|off]', description: 'Show or toggle automatic cloud telemetry' },
-      { key: '/keysync [on|off]', description: 'Show or toggle syncing API keys to codeep.dev',
-        web: 'Show or toggle syncing API keys to codeep.dev. Off by default — keys stay in your OS keychain unless you opt in' },
     ],
   },
   {

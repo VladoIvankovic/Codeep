@@ -26,7 +26,6 @@ vi.mock('./projectIntelligence', () => ({
   loadProjectIntelligence: vi.fn(() => null),
   generateContextFromIntelligence: vi.fn(() => ''),
 }));
-vi.mock('./codeepCloud', () => ({ syncProgress: vi.fn(), generateProjectId: vi.fn(() => 'p') }));
 
 import { agentChat } from './agentChat';
 import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from '../config/providerRegistry';

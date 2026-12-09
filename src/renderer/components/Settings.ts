@@ -607,16 +607,6 @@ const TRAILING_SETTINGS: SettingItem[] = [
       { value: false, label: 'Off' },
     ],
   },
-  {
-    key: 'syncKeysToCloud',
-    label: 'Sync API Keys to Cloud (server-readable)',
-    getValue: () => config.get('syncKeysToCloud') === true,
-    type: 'select',
-    options: [
-      { value: false, label: 'Off (keychain only)' },
-      { value: true, label: 'On (push/sync to codeep.dev)' },
-    ],
-  },
 ];
 
 /** The rows only a provider of this kind reads (step 3.5c3a A4, A6): compared by KIND, never by a provider's id. */

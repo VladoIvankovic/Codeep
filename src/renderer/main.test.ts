@@ -15,7 +15,7 @@ vi.mock('../utils/mcpRegistry', async (importOriginal) => ({
   registerSessionServers: vi.fn(async () => ({ registered: [], errors: [] })),
 }));
 
-import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { deriveSessionName, startTuiMcpServers, startTrustedWorkspaceMcp } from './main';
@@ -33,31 +33,6 @@ const mainSource = readFileSync('src/renderer/main.ts', 'utf-8')
 describe('module load', () => {
   it('does not resolve the git branch at import time', () => {
     expect(getGitStatus).not.toHaveBeenCalled();
-  });
-});
-
-// handleSubmit is not exported and mocking the whole chat pipeline to reach it
-// would be brittle, so these guard the wiring at source level. Narrow on
-// purpose: reportTurnStats once shipped DEFINED BUT NEVER CALLED — the success
-// path kept an inline duplicate and the catch path reported nothing at all, so
-// tokens burned by an aborted turn reached no one. tsc stayed silent because
-// noUnusedLocals is off.
-describe('cloud stats wiring', () => {
-  it('calls reportTurnStats, rather than only defining it', () => {
-    expect(mainSource).toMatch(/const reportTurnStats = /);
-    expect(mainSource).toMatch(/\breportTurnStats\(true\)/);
-  });
-
-  it('reports the delta from the catch path too', () => {
-    // An aborted or failed turn still burned tokens, and gracefulShutdown no
-    // longer sends a cumulative catch-all that would sweep them up later.
-    const catchBlock = mainSource.slice(mainSource.indexOf('} catch (error) {'));
-    expect(catchBlock).toMatch(/\breportTurnStats\(false\)/);
-  });
-
-  it('keeps one reporting implementation, not an inline copy beside it', () => {
-    // The inline duplicate is what silently kept working while the helper rotted.
-    expect(mainSource.match(/getCostBreakdown\(tokenReportStart\)/g) ?? []).toHaveLength(1);
   });
 });
 
@@ -175,13 +150,13 @@ describe('startTuiMcpServers', () => {
 });
 
 describe('exit paths', () => {
-  it('writes the pending save before the exit-time cloud sync', () => {
+  it('writes the pending save before it exits', () => {
     // autoSaveSession only arms a 5-second timer, and the process exits as
     // soon as gracefulShutdown settles.
     const body = sliceFrom('async function gracefulShutdown(');
     const flush = body.indexOf('flushAutoSave()');
     expect(flush).toBeGreaterThan(body.indexOf('autoSaveSession('));
-    expect(flush).toBeLessThan(body.indexOf('syncSessionAsync('));
+    expect(body).not.toMatch(/\bsyncSession(Async)?\(/);
     expect(body).not.toMatch(/\brequire\(/);
   });
 
@@ -244,37 +219,17 @@ describe('the SIGINT handler', () => {
   });
 });
 
-describe('codeep account push', () => {
-  // Which keys may go up is decided in utils/accountSync.ts: those stored on
-  // this machine, never one from an environment variable. The push used to
-  // collect them here, from the key cache, which holds the environment's
-  // first; an inline copy back here would pass every test of the module.
-  it('sends API keys from the shared module only', () => {
-    const start = mainSource.indexOf("if (sub === 'push') {");
-    const branch = mainSource.slice(start, mainSource.indexOf("if (sub === 'purge-keys') {", start));
-    expect(branch).toContain('process.exit(await runAccountPush());');
-    expect(branch).not.toMatch(/\bgetApiKey\(|\bpushKeys\(/);
+describe('codeep account (removed in 4.0, O16)', () => {
+  it('says it was removed and exits 2, before anything is loaded or sent', () => {
+    const start = mainSource.indexOf("if (launch.kind === 'account') {");
+    expect(start).toBeGreaterThan(-1);
+    const branch = mainSource.slice(start, mainSource.indexOf('}', start));
+    expect(branch).toContain('codeep account was removed in Codeep 4.0');
+    expect(branch).toContain('process.exit(2)');
   });
 
-  it('has one place in the source that calls pushKeys', () => {
-    const calls: string[] = [];
-    for (const name of readdirSync('src', { recursive: true }) as string[]) {
-      if (!name.endsWith('.ts') || name.endsWith('.test.ts')) continue;
-      const lines = readFileSync(join('src', name), 'utf-8').split('\n');
-      lines.forEach((line, i) => {
-        const code = line.trim();
-        if (code.startsWith('//') || code.startsWith('*') || code.startsWith('/*')) return;
-        if (/\bpushKeys\(/.test(code) && !code.startsWith('export async function pushKeys(')) calls.push(`${name}:${i + 1}`);
-      });
-    }
-    expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatch(/^utils[\\/]accountSync\.ts:/);
-  });
-});
-
-describe('the first-run provider screen', () => {
-  it('gets the line that points a linked machine at its keys', () => {
-    expect(sliceFrom('async function showLoginFlow(')).toContain('hint: syncKeysLoginHint()');
+  it('nothing in main.ts pushes keys, links an account or reports to codeep.dev', () => {
+    expect(mainSource).not.toMatch(/\b(pushKeys|runAccountPush|syncKeysLoginHint|reportStats|syncSession|ensureDeviceRegistered|getSyncToken)\b/);
   });
 });
 

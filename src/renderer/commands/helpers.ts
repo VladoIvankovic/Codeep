@@ -10,7 +10,6 @@
 
 import { isFlatFee, providerInfo } from '../../config/providerRegistry';
 import { formatCacheReadRates, formatTokenThreshold, type LongPromptPrice } from '../../utils/tokenTracker';
-import type { FailedSync, SyncResult } from '../../utils/codeepCloud';
 
 // ─── Argument parsing ─────────────────────────────────────────────────────────
 
@@ -36,72 +35,6 @@ export function parseKeepRecent(arg: string | undefined, fallback = 4): number {
  */
 export function joinSessionName(args: string[]): string {
   return args.filter((a) => a.length > 0).join('-');
-}
-
-// ─── /tasks helpers ───────────────────────────────────────────────────────────
-
-export const TASK_TYPES = ['task', 'bug', 'feature'] as const;
-export type TaskType = (typeof TASK_TYPES)[number];
-
-/** Result of parsing `/tasks add` flags. */
-export interface ParsedTaskAdd {
-  title: string;
-  description: string;
-  type: TaskType;
-}
-
-/**
- * Parse the args following `/tasks add` into a title, description, and
- * type. Flags (`--bug`, `--feature`, `--task`) set the type; `--desc` /
- * `--description` captures the following words until the next flag.
- * Non-flag words before any `--desc` form the title.
- */
-export function parseTaskAddArgs(args: string[]): ParsedTaskAdd {
-  let type: TaskType = 'task';
-  const titleWords: string[] = [];
-  const descWords: string[] = [];
-  let capturingDesc = false;
-
-  for (const w of args) {
-    const flag = /^--([\w-]+)$/.exec(w);
-    if (flag) {
-      const name = flag[1].toLowerCase();
-      if (name === 'desc' || name === 'description') {
-        capturingDesc = true;
-        continue;
-      }
-      if ((TASK_TYPES as readonly string[]).includes(name)) type = name as TaskType;
-      capturingDesc = false; // any non-desc flag ends description capture
-      continue;
-    }
-    if (capturingDesc) descWords.push(w);
-    else titleWords.push(w);
-  }
-
-  return {
-    title: titleWords.join(' ').trim(),
-    description: descWords.join(' ').trim(),
-    type,
-  };
-}
-
-/** Icon/badge for a task type, used in list rendering. */
-const TYPE_ICON: Record<string, string> = { bug: '[bug]', feature: '[feature]', task: '[task]' };
-
-/** Render a list of tasks as a Markdown list, mirroring `/tasks`. */
-export function formatTaskList(
-  tasks: Array<{ title: string; type?: string | null; description?: string | null; project_name?: string | null }>,
-  scopeProjectName?: string,
-): string {
-  const lines = [`## Tasks${scopeProjectName ? ` — ${scopeProjectName}` : ''}`, ''];
-  tasks.forEach((t, i) => {
-    const icon = TYPE_ICON[t.type ?? 'task'] ?? '[task]';
-    const proj = !scopeProjectName && t.project_name ? ` _(${t.project_name})_` : '';
-    lines.push(`${i + 1}. ${icon} ${t.title}${proj}${t.description ? `\n   ${t.description}` : ''}`);
-  });
-  lines.push('', `*${tasks.length} pending task${tasks.length > 1 ? 's' : ''}. Use /tasks done <n> to mark complete.*`);
-  lines.push('*Tasks loaded into agent context — agent will see them in the next message.*');
-  return lines.join('\n');
 }
 
 // ─── /memory list formatting ──────────────────────────────────────────────────
@@ -415,46 +348,7 @@ export function formatMcpPromptResult(
   return lines.join('\n').trim();
 }
 
-// ─── /cloud session-row formatter ─────────────────────────────────────────────
-
-/**
- * Format a single cloud-session row for the `/cloud` picker, mirroring the
- * inline template: `title · date · N msg · [project?]`.
- */
-export function formatCloudSessionLabel(
-  s: { sessionId: string; sessionName?: string | null; updatedAt: string; messageCount: number; projectName?: string | null },
-): string {
-  const date = new Date(s.updatedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  const title = s.sessionName || s.sessionId.slice(0, 8);
-  const projectTag = s.projectName ? ` · ${s.projectName}` : '';
-  return `${title}  ·  ${date} · ${s.messageCount} msg${projectTag}`;
-}
-
 // ─── /me sync + learn + init formatters ───────────────────────────────────────
-
-/**
- * Format the `/me sync` result list. For both results `count` is 1 when the
- * profile moved and 0 when there was nothing to move (no local profile to
- * push; nothing new to pull). `describe` turns a failure into a sentence —
- * codeepCloud's describeSyncFailure, passed in so this module stays free of
- * the config it loads. It takes the whole failure: a refused redirect carries
- * the refusal its words are made of (step 3.5c4a).
- */
-export function formatMeSyncReport(
-  pushed: SyncResult,
-  pulled: SyncResult,
-  describe: (failure: FailedSync) => string,
-): string {
-  const lines: string[] = [];
-  if (!pushed.ok) lines.push(`✗ Could not push your profile to the dashboard — ${describe(pushed)}`);
-  else if (pushed.count > 0) lines.push('✓ Profile pushed to the dashboard');
-  if (!pulled.ok) lines.push(`✗ Could not fetch your profile from the dashboard — ${describe(pulled)}`);
-  else if (pulled.count > 0) lines.push('✓ Profile pulled to this machine');
-  if (lines.length === 0) {
-    lines.push('Nothing to sync yet — run `/me init` and fill in your profile first.');
-  }
-  return `## Profile sync\n\n${lines.join('\n')}`;
-}
 
 // ─── /undo-all ────────────────────────────────────────────────────────────────
 
@@ -496,14 +390,12 @@ export function formatSkillsShow(bundle: { name: string; description: string; so
   return `# ${bundle.name}\n_${bundle.description}_\n\n**Source:** ${bundle.source}\n\n---\n\n${bundle.body}`;
 }
 
-// ─── /skills browse + publish formatters ──────────────────────────────────────
+// ─── What was on codeep.dev ───────────────────────────────────────────────────
 
-/** Format the `/skills browse` empty-state message. */
-export function formatSkillsBrowseEmpty(query: string): string {
-  return query ? `_No public skills matching "${query}"._` : '_No public skills published yet._';
-}
+/** `/me sync` pushed the profile to the codeep.dev dashboard, which Codeep 4.0 no longer has. */
+export const ME_SYNC_REMOVED =
+  '/me sync was removed in Codeep 4.0: there is no codeep.dev dashboard any more. Your profile is the file /me shows; copy it to another machine to use it there.';
 
-/** Format the `/skills publish` success message. */
-export function formatSkillsPublishResult(slug: string, isPublic: boolean, owner: string | null | undefined): string {
-  return `Published \`${slug}\` (${isPublic ? 'public' : 'private'}) to codeep.dev. Install elsewhere with \`/skills install ${owner ?? '<you>'}/${slug}\`.`;
-}
+/** `/skills browse|install|publish|unpublish` talked to the marketplace on codeep.dev, which Codeep 4.0 no longer uses. */
+export const SKILLS_MARKETPLACE_REMOVED =
+  'The skill marketplace on codeep.dev was removed in Codeep 4.0. Put a skill bundle in .codeep/skills/<name>/ (or ~/.codeep/skills) yourself; /skills create-bundle <name> starts one.';

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 // In-memory fake keychain so these tests never touch the real OS keychain.
 // SmartStorage probes the keychain (set+delete a test key); backing it with a
@@ -41,10 +41,6 @@ import {
   getConfiguredProviders,
   keyMissingMessage,
   approveEnvKey,
-  isTelemetryEnabled,
-  telemetryForcedOffByEnv,
-  isKeySyncEnabled,
-  keySyncForcedOffByEnv,
 } from './index';
 import { PROVIDERS } from './providers';
 import { sourceOfElements } from './providerFile';
@@ -487,111 +483,5 @@ describe('config API key storage — secure, no plaintext, bound to (provider, o
     } finally {
       spy.mockRestore();
     }
-  });
-});
-
-describe('telemetry opt-out (isTelemetryEnabled)', () => {
-  const SAVED = { no: process.env.CODEEP_NO_TELEMETRY, dnt: process.env.DO_NOT_TRACK };
-  beforeEach(() => {
-    delete process.env.CODEEP_NO_TELEMETRY;
-    delete process.env.DO_NOT_TRACK;
-    config.set('telemetry', true);
-  });
-  afterEach(() => {
-    if (SAVED.no === undefined) delete process.env.CODEEP_NO_TELEMETRY; else process.env.CODEEP_NO_TELEMETRY = SAVED.no;
-    if (SAVED.dnt === undefined) delete process.env.DO_NOT_TRACK; else process.env.DO_NOT_TRACK = SAVED.dnt;
-    config.set('telemetry', true);
-  });
-
-  it('is enabled by default', () => {
-    expect(isTelemetryEnabled()).toBe(true);
-  });
-
-  it('is disabled by the telemetry:false config flag', () => {
-    config.set('telemetry', false);
-    expect(isTelemetryEnabled()).toBe(false);
-  });
-
-  it('is disabled by CODEEP_NO_TELEMETRY', () => {
-    process.env.CODEEP_NO_TELEMETRY = '1';
-    expect(isTelemetryEnabled()).toBe(false);
-  });
-
-  it('respects the DO_NOT_TRACK convention', () => {
-    process.env.DO_NOT_TRACK = '1';
-    expect(isTelemetryEnabled()).toBe(false);
-  });
-
-  it('treats falsey env values ("0"/"false") as not opting out', () => {
-    process.env.CODEEP_NO_TELEMETRY = '0';
-    expect(isTelemetryEnabled()).toBe(true);
-    process.env.CODEEP_NO_TELEMETRY = 'false';
-    expect(isTelemetryEnabled()).toBe(true);
-  });
-
-  describe('telemetryForcedOffByEnv', () => {
-    it('is false by default and when the flag alone is off', () => {
-      expect(telemetryForcedOffByEnv()).toBe(false);
-      config.set('telemetry', false); // flag off is NOT an env force
-      expect(telemetryForcedOffByEnv()).toBe(false);
-    });
-    it('is true when an env var forces telemetry off', () => {
-      process.env.CODEEP_NO_TELEMETRY = '1';
-      expect(telemetryForcedOffByEnv()).toBe(true);
-      delete process.env.CODEEP_NO_TELEMETRY;
-      process.env.DO_NOT_TRACK = 'yes';
-      expect(telemetryForcedOffByEnv()).toBe(true);
-    });
-    it('is false for falsey env values', () => {
-      process.env.DO_NOT_TRACK = '0';
-      expect(telemetryForcedOffByEnv()).toBe(false);
-    });
-  });
-});
-
-describe('cloud key sync opt-in (isKeySyncEnabled)', () => {
-  const SAVED = process.env.CODEEP_NO_KEY_SYNC;
-  beforeEach(() => {
-    delete process.env.CODEEP_NO_KEY_SYNC;
-    config.set('syncKeysToCloud', false);
-  });
-  afterEach(() => {
-    if (SAVED === undefined) delete process.env.CODEEP_NO_KEY_SYNC; else process.env.CODEEP_NO_KEY_SYNC = SAVED;
-    config.set('syncKeysToCloud', false);
-  });
-
-  it('is OFF by default (opt-in)', () => {
-    expect(isKeySyncEnabled()).toBe(false);
-  });
-
-  it('is enabled only when the syncKeysToCloud flag is explicitly true', () => {
-    config.set('syncKeysToCloud', true);
-    expect(isKeySyncEnabled()).toBe(true);
-  });
-
-  it('is forced off by CODEEP_NO_KEY_SYNC even when the flag is true', () => {
-    config.set('syncKeysToCloud', true);
-    process.env.CODEEP_NO_KEY_SYNC = '1';
-    expect(isKeySyncEnabled()).toBe(false);
-  });
-
-  it('treats falsey env values ("0"/"false"/"off") as not forcing off', () => {
-    config.set('syncKeysToCloud', true);
-    for (const v of ['0', 'false', 'off', 'no']) {
-      process.env.CODEEP_NO_KEY_SYNC = v;
-      expect(isKeySyncEnabled()).toBe(true);
-    }
-  });
-
-  describe('keySyncForcedOffByEnv', () => {
-    it('is false by default and when the flag alone is off', () => {
-      expect(keySyncForcedOffByEnv()).toBe(false);
-      config.set('syncKeysToCloud', false);
-      expect(keySyncForcedOffByEnv()).toBe(false);
-    });
-    it('is true when CODEEP_NO_KEY_SYNC forces it off', () => {
-      process.env.CODEEP_NO_KEY_SYNC = '1';
-      expect(keySyncForcedOffByEnv()).toBe(true);
-    });
   });
 });

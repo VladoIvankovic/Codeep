@@ -26,13 +26,6 @@ vi.mock('../utils/mcpRegistry', async (importOriginal) => ({
   registerSessionServers: vi.fn(async () => ({ registered: [], errors: [] })),
 }));
 
-vi.mock('../utils/codeepCloud', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../utils/codeepCloud')>()),
-  pushUserProfileResult: vi.fn(async () => ({ ok: false, reason: 'unreachable' })),
-  pullUserProfileResult: vi.fn(async () => ({ ok: false, reason: 'unreachable' })),
-  listCloudSessions: vi.fn(async () => null),
-  pullCloudSession: vi.fn(async () => null),
-}));
 
 // /telegram asks the keychain whether a bot token is saved.
 vi.mock('../utils/telegramCredentials', async (importOriginal) => ({
@@ -78,7 +71,7 @@ import { agentConfirmationMode, pinAgentConfirmation } from './agentConfirmation
 import { PROVIDERS } from '../config/providers';
 import { App } from './App';
 import { registerSessionServers } from '../utils/mcpRegistry';
-import { pushUserProfileResult, pullUserProfileResult, listCloudSessions, pullCloudSession, type SyncResult } from '../utils/codeepCloud';
+import { ME_SYNC_REMOVED, SKILLS_MARKETPLACE_REMOVED } from './commands/helpers';
 import { trustWorkspaceMcp } from '../utils/mcpConfig';
 import { loadProjectPreferences } from '../utils/learning';
 import { MCP_MARKETPLACE } from '../utils/mcpMarketplace';
@@ -96,8 +89,6 @@ const migratedFile = (inputs: MigrationInputs): void => setProviderSource(source
 import type { ProviderConfig } from '../providers';
 
 const mockRegister = registerSessionServers as unknown as ReturnType<typeof vi.fn>;
-const mockPush = pushUserProfileResult as unknown as ReturnType<typeof vi.fn>;
-const mockPull = pullUserProfileResult as unknown as ReturnType<typeof vi.fn>;
 const mockRunSkill = runSkill as unknown as ReturnType<typeof vi.fn>;
 const mockRunAgentTask = runAgentTask as unknown as ReturnType<typeof vi.fn>;
 const mockUndoAll = undoAllActions as unknown as ReturnType<typeof vi.fn>;
@@ -394,75 +385,29 @@ describe('/memory and /scan when the intelligence file cannot be written', () =>
   });
 });
 
-// ─── profile sync ────────────────────────────────────────────────────────────
+// ─── what was on codeep.dev ─────────────────────────────────────────────────
 
-describe('profile sync failures', () => {
-  const profile = join(homedir(), '.codeep', 'profile.md');
-
-  beforeEach(() => { config.set('syncToken', 'test-token'); });
-  afterEach(() => {
-    config.set('syncToken', '');
-    rmSync(profile, { force: true });
-  });
-
-  function writeProfile() {
-    mkdirSync(join(homedir(), '.codeep'), { recursive: true });
-    writeFileSync(profile, '# About Me\n\nI like tabs.\n');
-  }
-
-  const moved: SyncResult = { ok: true, count: 1, removed: 0 };
-  const nothing: SyncResult = { ok: true, count: 0, removed: 0 };
-
-  it('/me sync reports a failed push and why, instead of asking for /me init', async () => {
-    writeProfile();
-    mockPush.mockResolvedValueOnce({ ok: false, reason: 'rejected' });
-    mockPull.mockResolvedValueOnce({ ok: false, reason: 'unreachable' });
-    const { ctx, messages } = makeCtx(projectDir);
+describe('commands that talked to codeep.dev answer that they were removed (O16)', () => {
+  it('/me sync says it was removed and writes or sends nothing', async () => {
+    const { ctx, notices, messages } = makeCtx(projectDir);
     await handleCommand('me', ['sync'], ctx);
-    const report = messages[messages.length - 1].content;
-    expect(report).toContain('✗ Could not push your profile');
-    expect(report).toContain('sign in again with: codeep account');
-    expect(report).toContain("couldn't reach codeep.dev");
-    expect(report).not.toContain('/me init');
+    expect(notices).toEqual([ME_SYNC_REMOVED]);
+    expect(messages).toEqual([]);
   });
 
-  it('/me sync still suggests /me init when there is no profile anywhere', async () => {
-    mockPush.mockResolvedValueOnce(nothing);
-    mockPull.mockResolvedValueOnce(nothing);
-    const { ctx, messages } = makeCtx(projectDir);
-    await handleCommand('me', ['sync'], ctx);
-    const report = messages[messages.length - 1].content;
-    expect(report).toContain('Nothing to sync yet');
-    expect(report).not.toContain('✗');
+  it.each(['browse', 'install', 'publish', 'unpublish'])('/skills %s says the marketplace was removed', async (sub) => {
+    const { ctx, notices, messages } = makeCtx(projectDir);
+    await handleCommand('skills', [sub, 'someone/thing'], ctx);
+    expect(notices).toEqual([SKILLS_MARKETPLACE_REMOVED]);
+    expect(messages).toEqual([]);
   });
 
-  it('/me sync treats a profile the pull just created as pulled, not as a failed push', async () => {
-    mockPush.mockResolvedValueOnce(nothing);
-    mockPull.mockImplementationOnce(async () => { writeProfile(); return moved; });
-    const { ctx, messages } = makeCtx(projectDir);
-    await handleCommand('me', ['sync'], ctx);
-    const report = messages[messages.length - 1].content;
-    expect(report).toContain('✓ Profile pulled to this machine');
-    expect(report).not.toContain('✗');
-  });
-
-  it('/sync profile lists a failed push and a failed pull with their reasons', async () => {
-    writeProfile();
-    mockPush.mockResolvedValueOnce({ ok: false, reason: 'rejected' });
-    mockPull.mockResolvedValueOnce({ ok: false, reason: 'unreachable' });
-    const { ctx, messages } = makeCtx(projectDir);
-    await handleCommand('sync', ['profile'], ctx);
-    const report = messages[messages.length - 1].content;
-    expect(report).toContain('✗ Failed to push your profile (about you) — codeep.dev refused the request');
-    expect(report).toContain("✗ Failed to pull your profile (about you) — couldn't reach codeep.dev");
-  });
-
-  it('/sync profile says nothing about a push when there is no local profile', async () => {
-    mockPush.mockResolvedValueOnce(nothing);
-    mockPull.mockResolvedValueOnce(nothing);
-    const { ctx, messages } = makeCtx(projectDir);
-    await handleCommand('sync', ['profile'], ctx);
-    expect(messages[messages.length - 1].content).not.toContain('✗');
+  it.each(['account', 'cloud', 'keysync', 'sync', 'tasks', 'telemetry'])('/%s gets the sentence of a command removed in 4.0, not "Unknown command"', async (name) => {
+    const { ctx, notices, messages } = makeCtx(projectDir);
+    await handleCommand(name, [], ctx);
+    const said = [...notices, ...messages.map(m => m.content)].join('\n');
+    expect(said).toContain(`/${name} was removed in Codeep 4.0`);
+    expect(said).not.toContain('Unknown command');
   });
 });
 
@@ -743,9 +688,9 @@ describe('/docs', () => {
     return notices[0].replace(/^Opening /, '');
   }
 
-  it('sends /docs usage to the dashboard page that holds the numbers', async () => {
-    expect(await urlFor('usage')).toBe('https://codeep.dev/docs/dashboard');
-    expect(await urlFor('/usage')).toBe('https://codeep.dev/docs/dashboard');
+  it('sends /docs usage to the usage section of the commands page (4.0: there is no dashboard page)', async () => {
+    expect(await urlFor('usage')).toBe('https://codeep.dev/docs/commands#usage');
+    expect(await urlFor('/usage')).toBe('https://codeep.dev/docs/commands#usage');
   });
 
   it('still sends the commands that have a page of their own there', async () => {
@@ -863,23 +808,6 @@ describe('a custom skill file that does not load', () => {
     } finally {
       rmSync(created, { force: true });
     }
-  });
-});
-
-// ─── /cloud ──────────────────────────────────────────────────────────────────
-
-describe('/cloud with a session id that cannot be a local file name', () => {
-  it('refuses it before pulling it or looking for a local copy', async () => {
-    vi.mocked(listCloudSessions).mockResolvedValueOnce([{
-      sessionId: '../../escaped', sessionName: 'hostile', projectName: null, projectId: null,
-      messageCount: 1, updatedAt: new Date().toISOString(),
-    }]);
-    const { ctx, notices } = makeCtx(projectDir);
-    (ctx.app as unknown as { showList: unknown }).showList =
-      (_title: string, _labels: string[], onPick: (i: number) => unknown) => { void onPick(0); };
-    await handleCommand('cloud', [], ctx);
-    await vi.waitFor(() => expect(notices).toContain('Cloud session has an unexpected id format — refusing to save it locally.'));
-    expect(pullCloudSession).not.toHaveBeenCalled();
   });
 });
 
@@ -1310,34 +1238,14 @@ describe('the provider a fresh session starts on', () => {
 
 // ─── /status ─────────────────────────────────────────────────────────────────
 
-// /account, `codeep account sync` and the welcome block call a machine linked
-// when it has a sync token. /status read the GitHub id, so a machine with an
-// older link that never got its token was "linked" here and "Not linked to
-// codeep.dev" to the sync.
-describe('/status and the account', () => {
-  const saved = { githubId: config.get('githubId'), syncToken: config.get('syncToken') };
-  afterEach(() => {
-    config.set('githubId', saved.githubId);
-    config.set('syncToken', saved.syncToken);
-  });
-  const accountLine = async () => {
+describe('/status', () => {
+  it('has no Account line: there is no codeep.dev account in 4.0', async () => {
     const { ctx, messages } = makeCtx(projectDir);
     await handleCommand('status', [], ctx);
-    return messages.map(m => m.content).join('\n').split('\n').find(line => line.startsWith('**Account**'));
-  };
-
-  it('says not linked for a GitHub id without a sync token', async () => {
-    config.set('githubId', '4242');
-    config.set('syncToken', '');
-    expect(await accountLine()).toBe('**Account**    not linked — run: codeep account');
-  });
-
-  it('says linked for a sync token, with the GitHub id when there is one', async () => {
-    config.set('syncToken', 'sync-token');
-    config.set('githubId', '4242');
-    expect(await accountLine()).toBe('**Account**    linked (4242)');
-    config.set('githubId', '');
-    expect(await accountLine()).toBe('**Account**    linked');
+    const text = messages.map(m => m.content).join('\n');
+    expect(text).toContain('**Provider**');
+    expect(text).not.toContain('**Account**');
+    expect(text).not.toContain('codeep account');
   });
 });
 

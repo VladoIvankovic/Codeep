@@ -4,7 +4,7 @@
  * matching widening mutant (evidence/mutate33c.py). Written together with the entries, not after them.
  */
 import { describe, expect, it } from 'vitest';
-import { ALLOWANCES, classify, expectedFetchedMenu, isQueryStripped, PART, PROTOTYPE_NAMES, providerItemDescription, recordedCells, sameAsUnknownProvider, staticMenuItems, TWO_PROTOCOLS, unknownProviderKey, useModelsCellsForTests } from './identityAllowlist';
+import { ALLOWANCES, classify, STATUS_ACCOUNT_LINE, expectedFetchedMenu, isQueryStripped, PART, PROTOTYPE_NAMES, providerItemDescription, recordedCells, sameAsUnknownProvider, staticMenuItems, TWO_PROTOCOLS, unknownProviderKey, useModelsCellsForTests } from './identityAllowlist';
 import type { Allowance } from './identityAllowlist';
 import { differences, keyOf, specOf } from './identity';
 import type { CellDifference, Cells, ISpec, Kind } from './identity';
@@ -369,48 +369,7 @@ describe('12-target-stand-in-key and 3-target-no-entry-auth: the snapshot cells 
   });
 });
 
-// Step 3.4: the sync no longer re-writes the 3.x index, and skips a pulled key under an id that is no built-in template
-describe('34-pull-bound-records: the writes of a key sync lose the 3.x index, a key under an unknown id is skipped and counted, nothing else changes', () => {
-  const a = allowance('34-pull-bound-records');
-  const pick = (provider = 'z.ai', scenario = 'anthropic+openai') => spec('pick', provider, scenario, '', 'catalogue');
-  const OLD: Cells = { code: 0, lines: ['  Pulling keys from codeep.dev...', ' synced 2 keys.', '  Using Anthropic'], asked: [], writes: [['syncKeysToCloud', true], ['configuredProviderIds', ['anthropic']], ['configuredProviderIds', ['anthropic', 'openai']], ['provider', 'anthropic']] };
-  const NEW: Cells = { code: 0, lines: ['  Pulling keys from codeep.dev...', ' synced 2 keys.', '  Using Anthropic'], asked: [], writes: [['syncKeysToCloud', true], ['provider', 'anthropic']] };
-  const OLD_UNKNOWN: Cells = { code: 0, lines: ['  Pulling keys from codeep.dev...', ' synced 2 keys.', '  Agents already up to date.'], asked: [], writes: [['syncKeysToCloud', true], ['configuredProviderIds', ['retired-provider']]] };
-  const NEW_UNKNOWN: Cells = { code: 0, lines: ['  Pulling keys from codeep.dev...', ' synced 0 keys.', '  Skipped 2 keys for providers this version has no address for.', '  Agents already up to date.'], asked: [], writes: [['syncKeysToCloud', true]] };
-
-  it('accepts exactly the old case without its writes to the old index', () => {
-    expect(a.accepts(diff(pick(), 'writes[1][0]', 'configuredProviderIds', 'provider', OLD, NEW), live())).toBe(true);
-    expect(classify(diff(pick('ollama'), 'writes[1][0]', 'configuredProviderIds', 'provider', OLD, NEW), live())).toBe('34-pull-bound-records');
-    expect(a.mustHitProviders).toEqual(['z.ai']);
-  });
-
-  it('accepts a key under an id with no template becoming "skipped", with the count and the line, and the index not written', () => {
-    expect(a.accepts(diff(pick('z.ai', 'unknown-only'), 'lines[1]', ' synced 2 keys.', ' synced 0 keys.', OLD_UNKNOWN, NEW_UNKNOWN), live())).toBe(true);
-    // one skipped, singular
-    const oldOne: Cells = { ...OLD_UNKNOWN, lines: ['  Pulling keys from codeep.dev...', ' synced 3 keys.', 'x'], writes: [['configuredProviderIds', ['a']]] };
-    const newOne: Cells = { ...NEW_UNKNOWN, lines: ['  Pulling keys from codeep.dev...', ' synced 2 keys.', '  Skipped 1 key for providers this version has no address for.', 'x'], writes: [] };
-    expect(a.accepts(diff(pick('z.ai', 'prototype-and-real'), 'lines[1]', 'a', 'b', oldOne, newOne), live())).toBe(false); // (the scenario decides how many are unknown: grok is real, two names are prototype ones)
-  });
-
-  it('does not accept it with one more change: another write dropped, a line changed, the exit code, a write added, a different kind of case', () => {
-    const dropped = { ...NEW, writes: [['syncKeysToCloud', true]] };
-    const lines = { ...NEW, lines: ['  Pulling keys from codeep.dev...', ' synced 2 keys.', '  Using OpenAI'] };
-    const code = { ...NEW, code: 1 };
-    const added = { ...NEW, writes: [...(NEW.writes as unknown[]), ['protocol', 'anthropic']] };
-    for (const wrong of [dropped, lines, code, added]) expect(a.accepts(diff(pick(), 'writes[1][0]', 'a', 'b', OLD, wrong), live())).toBe(false);
-    expect(a.accepts(diff({ ...pick(), kind: 'ask' }, 'writes[1][0]', 'a', 'b', OLD, NEW), live())).toBe(false);
-    // the unknown-id case with the count NOT lowered, or the skipped line missing, is not excused
-    expect(a.accepts(diff(pick('z.ai', 'unknown-only'), 'lines[1]', 'a', 'b', OLD_UNKNOWN, { ...NEW_UNKNOWN, lines: ['  Pulling keys from codeep.dev...', ' synced 2 keys.', '  Skipped 2 keys for providers this version has no address for.', '  Agents already up to date.'] }), live())).toBe(false);
-    expect(a.accepts(diff(pick('z.ai', 'unknown-only'), 'lines[1]', 'a', 'b', OLD_UNKNOWN, { ...NEW_UNKNOWN, lines: ['  Pulling keys from codeep.dev...', ' synced 0 keys.', '  Agents already up to date.'] }), live())).toBe(false);
-  });
-
-  it('does not accept a case where the old one had nothing to excuse, an unknown scenario, or a prototype-named provider', () => {
-    expect(a.accepts(diff(pick(), 'writes[0][0]', 'a', 'b', NEW, NEW), live())).toBe(false);
-    expect(a.accepts(diff(pick('z.ai', 'no-such-scenario'), 'writes[1][0]', 'a', 'b', OLD, NEW), live())).toBe(false);
-    expect(a.accepts(diff(spec('pick', 'constructor', 'anthropic+openai', '', 'prototype'), 'writes[1][0]', 'a', 'b', OLD, NEW), live())).toBe(false);
-    expect(a.accepts(diff(pick(), 'writes[1][0]', 'a', 'b', { code: 0 }, NEW), live())).toBe(false);
-  });
-});
+// Step 3.4: 34-pull-bound-records was RETIRED in 4.0 with `codeep account` (O16); its controls went with it.
 
 // Step 3.5c1: 36a-custom-address-advice was RETIRED (the /model sentence for custom is now the generic one of 35c1-model-menu-fetched; the entry could accept nothing).
 // Its controls went with it. Below: the controls of the four entries of step 3.5c1, each attacked with the ways a predicate could be widened.
@@ -590,5 +549,37 @@ describe('35c1-model-menu-static, -fetched and -unavailable: /model, one case sh
     const d = diff(s('constructor', 'offline', 'prototype'), 'calls[0][1]', 'x', 'y', emptyOld, unavailable('constructor'));
     const map = live([s('no-such-provider', 'offline', 'unknown'), unavailable('no-such-provider')]);
     expect(ALLOWANCES.filter((a) => a.accepts(d, map)).map((a) => a.id)).toEqual(['15-prototype-providers']);
+  });
+});
+
+// Codeep 4.0 (O16): /status without its Account line. Each control fails under a mutant that widens the entry (another field or kind, a line left in,
+// a second change beside it, a different Account line, the line taken out twice, a value that is not text).
+describe('o16-status-account-line', () => {
+  const a = allowance('o16-status-account-line');
+  const statusSpec = spec('status', 'z.ai', '', '', 'catalogue');
+  const OLD = `## Status\n\n**Provider**   Z.AI (ZhipuAI)  ·  m\n**Access**     Read & Write${STATUS_ACCOUNT_LINE}\n**Session**    s`;
+  const NEW = '## Status\n\n**Provider**   Z.AI (ZhipuAI)  ·  m\n**Access**     Read & Write\n**Session**    s';
+  const d = (oldValue: unknown, newValue: unknown, s: ISpec = statusSpec, field = 'calls[0][1]') => diff(s, field, oldValue, newValue, {}, {});
+
+  it('accepts the recorded text with exactly the Account line taken out', () => {
+    expect(STATUS_ACCOUNT_LINE).toBe('\n**Account**    not linked — run: codeep account');
+    expect(a.accepts(d(OLD, NEW), live())).toBe(true);
+    expect(classify(d(OLD, NEW), live())).toBe('o16-status-account-line');
+  });
+
+  it('does not accept the line left in, another change beside it, or another Account line', () => {
+    expect(a.accepts(d(OLD, OLD), live())).toBe(false);
+    expect(a.accepts(d(OLD, NEW.replace('Read & Write', 'Read only')), live())).toBe(false);
+    expect(a.accepts(d(OLD, `${NEW}\n**Extra**`), live())).toBe(false);
+    const linked = OLD.replace('not linked — run: codeep account', 'codeep.dev linked');
+    expect(a.accepts(d(linked, NEW), live())).toBe(false);
+    expect(a.accepts(d(OLD + STATUS_ACCOUNT_LINE, NEW), live())).toBe(false);
+  });
+
+  it('does not accept another field, another kind of case, or a value that is not text', () => {
+    expect(a.accepts(d(OLD, NEW, statusSpec, 'calls[0][0]'), live())).toBe(false);
+    expect(a.accepts(d(OLD, NEW, spec('version', 'z.ai', '', '', 'catalogue')), live())).toBe(false);
+    expect(a.accepts(d(OLD, null), live())).toBe(false);
+    expect(a.accepts(d(['x'], NEW), live())).toBe(false);
   });
 });

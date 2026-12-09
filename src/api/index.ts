@@ -26,7 +26,6 @@ import type { RedirectSubject } from '../config/sameOriginFetch';
 import { bodyForRetry, newCorrectionRun, type CorrectionRun } from './selfCorrection';
 import { requestSampling } from './sampling';
 
-import { getTaskContextPrompt } from '../utils/taskContext';
 
 // Error messages by language
 const ERROR_MESSAGES: Record<string, Record<string, string>> = {
@@ -445,10 +444,10 @@ ${currentProjectContext.structure}
 When the user mentions a file path, the file content will be automatically attached to their message.
 You can analyze, explain, or suggest improvements to the code.`;
 
-    return basePrompt + projectInfo + loadProjectRules(currentProjectContext.root) + getTaskContextPrompt();
+    return basePrompt + projectInfo + loadProjectRules(currentProjectContext.root);
   }
 
-  return basePrompt + getTaskContextPrompt();
+  return basePrompt;
 }
 
 async function chatOpenAI(

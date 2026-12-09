@@ -7,9 +7,9 @@ import { readFileSync } from 'node:fs';
  * makeCtx() copies sessionDisplayName by value, so calling
  * ctx.setSessionDisplayName() updates the module's variable while the ctx
  * object in hand keeps the undefined it was built with. Reading it back on the
- * next line therefore always returned nothing, and every consumer of the name —
- * the dashboard sync, the stats report, and the Telegram notice — fell back to
- * "session-2026-09-02-ddc1f13c".
+ * next line therefore always returned nothing, and every consumer of the name
+ * fell back to "session-2026-09-02-ddc1f13c". Since 4.0 (O16) the only consumers
+ * are the session list and the Telegram notice, which is named after the run.
  *
  * Guarded at the source level: the failure is a stale read on an object built
  * elsewhere, which no unit of this function can reproduce in isolation.
@@ -21,14 +21,8 @@ describe('session display name', () => {
     expect(source).not.toContain('const displayName = ctx.sessionDisplayName ||');
   });
 
-  it('keeps the derived name in a local the callers below can use', () => {
-    expect(source).toContain('let displayName = ctx.sessionDisplayName;');
-    // The setter is still called, so the name survives into the next run.
-    expect(source).toContain('ctx.setSessionDisplayName?.(displayName);');
-  });
-
-  it('still falls back to the session id when there is no task to name it', () => {
-    expect(source).toContain('if (!displayName) displayName = sessionId;');
+  it('names a session that has no name yet after the task that opened it, unless the run switched sessions', () => {
+    expect(source).toContain('if (!ctx.sessionDisplayName && !switched) ctx.setSessionDisplayName?.(shortLabel(task));');
   });
 
   it('names the notice after this run, not after the session', () => {
@@ -40,7 +34,7 @@ describe('session display name', () => {
     expect(source).not.toContain('task: displayName,');
   });
 
-  it('still names the session after the task that opened it', () => {
-    expect(source).toContain('sessionName: displayName');
+  it('nothing reports the session by name to codeep.dev any more (4.0, O16)', () => {
+    expect(source).not.toMatch(/\bsessionName:|\bsyncSession\b|\breportStats\b/);
   });
 });

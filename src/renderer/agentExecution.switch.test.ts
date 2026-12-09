@@ -10,11 +10,6 @@ import { tmpdir } from 'node:os';
 vi.mock('../utils/agent', () => ({ runAgent: vi.fn() }));
 vi.mock('../utils/telegramCredentials', () => ({ loadTelegramCredentials: vi.fn(async () => null) }));
 vi.mock('../utils/telegramInbox', () => ({ takeRunFromPhone: vi.fn(() => false) }));
-vi.mock('../utils/codeepCloud', () => ({
-  reportStats: vi.fn(),
-  syncSession: vi.fn(),
-  generateProjectId: vi.fn(() => 'project-id'),
-}));
 vi.mock('../utils/git', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../utils/git')>()),
   isGitRepository: vi.fn(() => false),
@@ -22,7 +17,6 @@ vi.mock('../utils/git', async (importOriginal) => ({
 
 import { executeAgentTask, type AppExecutionContext } from './agentExecution';
 import { runAgent } from '../utils/agent';
-import { reportStats, syncSession } from '../utils/codeepCloud';
 import {
   config,
   flushAutoSave,
@@ -99,8 +93,6 @@ beforeEach(() => {
   messages = [...S1];
   saveSession('S1', S1, root);
   vi.mocked(runAgent).mockReset();
-  vi.mocked(syncSession).mockClear();
-  vi.mocked(reportStats).mockClear();
 });
 
 afterEach(() => {
@@ -121,11 +113,8 @@ describe('a run that ends after the user switched conversations', () => {
     flushAutoSave();
 
     expect(loadSession('S1', root)).toEqual(S1);
-    expect(syncSession).not.toHaveBeenCalled();
     // The new conversation must not be named after the old run's task.
     expect(setSessionDisplayName).not.toHaveBeenCalled();
-    // The tokens were still spent, on the run's own conversation.
-    expect(vi.mocked(reportStats).mock.calls[0]?.[0]).toMatchObject({ sessionId: 'S1' });
   });
 
   it('leaves both conversations alone after /sessions loads another', async () => {
@@ -237,7 +226,7 @@ describe('a run that ends after the user switched conversations', () => {
     expect(loadSession('B', root)).toEqual(other);
   });
 
-  it('still saves and syncs a run whose conversation stayed on screen', async () => {
+  it('still saves a run whose conversation stayed on screen', async () => {
     runThatOutlives(() => {});
 
     await executeAgentTask('long task', false, makeCtx());
@@ -248,6 +237,5 @@ describe('a run that ends after the user switched conversations', () => {
       { role: 'user', content: '[AGENT] long task' },
       { role: 'assistant', content: 'Agent stopped by user.' },
     ]);
-    expect(vi.mocked(syncSession).mock.calls[0]?.[0]).toMatchObject({ sessionId: 'S1' });
   });
 });

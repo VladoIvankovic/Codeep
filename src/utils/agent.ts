@@ -83,7 +83,6 @@ import { startSession, endSession, undoLastAction, undoAllActions, getCurrentSes
 import { runAllVerifications, formatErrorsForAgent, hasVerificationErrors, getVerificationSummary, failedChecks, checksNotRun, VerifyResult } from './verify';
 import { gatherSmartContext, formatSmartContext, extractTargetFile } from './smartContext';
 import { planTasks, formatTaskPlan, TaskPlan, SubTask } from './taskPlanner';
-import { getTaskContextPrompt } from './taskContext';
 import { getLastUsage } from './tokenTracker';
 import { contextWindowFor, providerKind } from '../config/providerRegistry';
 import { trackRun, type RunRoute } from '../config/runTracker';
@@ -841,11 +840,6 @@ async function runAgentLoop(
     systemPrompt += '\n\n' + smartContextStr;
   }
 
-  const taskCtx = getTaskContextPrompt();
-  if (taskCtx) {
-    systemPrompt += taskCtx;
-  }
-
   // Inject prior chat session context. When the history overflows the budget,
   // prepend an LLM recap of the dropped (oldest) messages so long sessions
   // keep early decisions/constraints, then the recent messages verbatim.
@@ -1247,7 +1241,7 @@ async function runAgentLoop(
       if (Date.now() - startTime > opts.maxDuration) {
         const durationMin = Math.round(opts.maxDuration / 60000);
         result = asNotice(buildPausedResult('time_limit', { iterations: iteration, actions, durationMin }));
-        if (!opts.nested) writeProgressLog(projectContext.root || '', prompt, result, projectContext.name);
+        if (!opts.nested) writeProgressLog(projectContext.root || '', prompt, result);
         return result;
       }
       
@@ -1710,7 +1704,7 @@ async function runAgentLoop(
     // Check if we hit max iterations — build partial summary from actions log
     if (iteration >= opts.maxIterations && !finalResponse) {
       result = asNotice(buildPausedResult('iteration_limit', { iterations: iteration, actions, maxIterations: opts.maxIterations }));
-      if (!opts.nested) writeProgressLog(projectContext.root || '', prompt, result, projectContext.name);
+      if (!opts.nested) writeProgressLog(projectContext.root || '', prompt, result);
       return result;
     }
 
@@ -1995,7 +1989,7 @@ async function runAgentLoop(
       ...(endedWithoutAnswer ? { endedWithoutSummary: true } : {}),
       unstreamedText: appended.trim(),
     };
-    if (!opts.nested) writeProgressLog(projectContext.root || '', prompt, result, projectContext.name);
+    if (!opts.nested) writeProgressLog(projectContext.root || '', prompt, result);
     return result;
 
   } catch (error) {

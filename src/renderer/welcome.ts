@@ -20,7 +20,6 @@ export interface WelcomeState {
   accessPending: boolean;
   agentMode: string;
   yolo: boolean;
-  accountLinked: boolean;
   /** Workspace notices (custom commands, hooks, skill bundles), each a block of lines. */
   notices: string[][];
 }
@@ -46,10 +45,6 @@ export function welcomeContent(state: WelcomeState): string {
     lines.push('');
     lines.push('  ⚠  YOLO  —  agent actions run without asking, for this launch only');
   }
-  lines.push('');
-  lines.push(state.accountLinked
-    ? '  Account  codeep.dev linked'
-    : '  Account  not linked  ·  run: codeep account');
   for (const notice of state.notices) {
     lines.push('');
     lines.push(...notice);

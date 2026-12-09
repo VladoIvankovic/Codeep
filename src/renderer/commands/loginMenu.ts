@@ -18,7 +18,7 @@
  * No provider id is written in this file.
  */
 import {
-  approvedEnvVariable, clearApiKey, config, getApiKey, getCurrentProvider, getSyncToken, isKeySyncEnabled, keychainInUse, keyOriginOf,
+  approvedEnvVariable, clearApiKey, config, getApiKey, getCurrentProvider, keychainInUse, keyOriginOf,
   revocableEnvApproval, setApiKey, storedKeyOrigins,
 } from '../../config/index';
 import { KeyNotStoredError } from '../../config/configStore';
@@ -129,13 +129,6 @@ export function loginItems(): LoginItem[] {
   });
 }
 
-/**
- * Whether `codeep account push` uploads keys from this machine at all (review C-2, C-4): key sync to the cloud is on (isKeySyncEnabled: CODEEP_NO_KEY_SYNC wins) and the
- * machine is linked (a sync token). Nothing uploads a key by itself: push is the one caller of the upload, and it uploads only a key bound to the origin of the
- * provider's built-in template (components/LoginPanel.ts asks that per item).
- */
-export const keysPushed = (): boolean => isKeySyncEnabled() && getSyncToken() !== '';
-
 /** `/login`. An empty registry gets the sentence of the source instead of an empty panel. */
 export function loginCommand(ctx: AppCommandContext): Promise<void> {
   return openProviderPanel(ctx, () => showLogin(ctx));
@@ -151,7 +144,7 @@ function showLogin(ctx: AppCommandContext): void {
   ctx.app.showLogin(items, async (result) => {
     if (!result) return;
     await queueProviderChange(() => loginWith(result, items, opened, ctx));
-  }, keysPushed);
+  });
 }
 
 /**

@@ -48,7 +48,7 @@ const provider = (id: string, name: string, extra: Record<string, unknown> = {})
 const originOf = (id: string): string => `https://${id}.example.test`;
 
 let running: App | null = null;
-const SAVED = ['provider', 'protocol', 'model', 'approvedEnvKeys', 'syncKeysToCloud', 'syncToken'] as const;
+const SAVED = ['provider', 'protocol', 'model', 'approvedEnvKeys'] as const;
 const saved: Record<string, unknown> = {};
 const KEYED: string[] = [];
 let savedGw: string | undefined;
@@ -58,8 +58,6 @@ beforeEach(() => {
   savedGw = process.env.GW_TOKEN;
   delete process.env.GW_TOKEN;
   config.set('approvedEnvKeys', []);
-  config.set('syncKeysToCloud', false);
-  config.set('syncToken', '');
 });
 afterEach(async () => {
   await new Promise((resolve) => setImmediate(resolve));
@@ -68,7 +66,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   resetProviderSource();
   for (const id of KEYED.splice(0)) await clearApiKey(id);
-  for (const k of SAVED) { if (saved[k] === undefined) config.delete(k as 'syncKeysToCloud'); else config.set(k, saved[k] as never); }
+  for (const k of SAVED) { if (saved[k] === undefined) config.delete(k); else config.set(k, saved[k] as never); }
   if (savedGw === undefined) delete process.env.GW_TOKEN; else process.env.GW_TOKEN = savedGw;
 });
 

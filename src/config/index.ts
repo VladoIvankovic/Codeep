@@ -242,20 +242,6 @@ export interface ConfigSchema {
    *  (see keyStore.ts `sweepBoundPlaintext`). Since step 3.4 the entries are keyed by the SLOT `<id>@<origin>`; an old entry keyed by the bare id
    *  is only read (adopted once), never deleted. Empty {} on keychain-capable systems. */
   apiKeys?: Record<string, string>;
-  /** Master switch for automatic cloud uploads (usage stats, session
-   *  transcripts, progress, memory notes). Default true; set false to opt out.
-   *  The CODEEP_NO_TELEMETRY / DO_NOT_TRACK env vars also force it off. */
-  telemetry: boolean;
-  /** Opt-in to syncing API keys to codeep.dev (`codeep account push`/`sync`).
-   *  OFF by default — keys live only in the OS keychain unless you enable this.
-   *  Synced keys are stored server-readable (AES from a server-held secret), so
-   *  this is an explicit consent switch. Enable via `/keysync on` or Settings;
-   *  the CODEEP_NO_KEY_SYNC env var forces it off (org-policy hard switch). */
-  syncKeysToCloud: boolean;
-  githubId: string;
-  githubUsername: string;
-  syncToken: string;
-  deviceId: string;
   /** OpenRouter provider-routing preferences (see utils/openrouterPrefs.ts). */
   openrouterPreferences?: {
     order?: string[];
@@ -453,12 +439,6 @@ function createConfig(): Conf<ConfigSchema> {
     approvedEnvKeys: [],
     keysSecured: false,
     apiKeys: {},
-    telemetry: true,
-    syncKeysToCloud: false,
-    githubId: '',
-    githubUsername: '',
-    syncToken: '',
-    deviceId: '',
   };
 
   // Resolution (CODEEP_CONFIG_DIR, then the standard location, then
@@ -521,6 +501,17 @@ if (currentMigrationVersion < 5) {
 
 if (currentMigrationVersion < MIGRATION_VERSION) {
   config.set('migrationVersion', MIGRATION_VERSION);
+}
+
+/**
+ * What a 3.x configuration kept for the codeep.dev account, telemetry and cloud key sync, which Codeep 4.0 does not have (O16, O17). The sync token is a
+ * credential for a server that is gone, the rest is that account's identity and the switches of features that are gone. Deleted on EVERY launch, not once
+ * behind `migrationVersion`: Codeep 3 on the same machine shares this file and can write them back.
+ */
+export const RETIRED_CLOUD_KEYS: readonly string[] = ['syncToken', 'githubId', 'githubUsername', 'deviceId', 'telemetry', 'syncKeysToCloud'];
+{
+  const store = config as unknown as { has(key: string): boolean; delete(key: string): void };
+  for (const key of RETIRED_CLOUD_KEYS) if (store.has(key)) store.delete(key);
 }
 
 /**
@@ -768,8 +759,7 @@ export async function loadApiKey(providerId: string, origin: string | null): Pro
 
 /**
  * A provider's key from the environment alone, for (provider, origin): the first set, non-empty variable of its `envKey`, and only when the triple
- * (provider, origin, variable) is approved (SCHEMA 16.3). '' when there is none. What `codeep account push` leaves out and names
- * (utils/accountSync.ts) - from process.env, without a keychain read.
+ * (provider, origin, variable) is approved (SCHEMA 16.3). '' when there is none. From process.env, without a keychain read.
  */
 export function envApiKey(providerId: string, origin: string | null): string {
   return keyStore().envKey(providerId, origin);
@@ -777,8 +767,7 @@ export function envApiKey(providerId: string, origin: string | null): string {
 
 /**
  * The key stored on this machine for (provider, origin) - in the system keychain, or the plain-text config fallback - and never one from the
- * environment. It leaves the cache alone. `codeep account push` uploads only these (utils/accountSync.ts): a key a shell exports is the shell's,
- * not this machine's to put on codeep.dev.
+ * environment. It leaves the cache alone.
  */
 export async function loadStoredApiKey(providerId: string, origin: string | null): Promise<string> {
   return keyStore().loadStored(providerId, origin);
@@ -787,7 +776,7 @@ export async function loadStoredApiKey(providerId: string, origin: string | null
 /**
  * Whether keys go to the system keychain - false once Codeep has fallen back
  * to the plain-text config, because there is no keychain or it refused a
- * write. `codeep account sync` says so when the keys it stored went there.
+ * write.
  */
 export async function keychainInUse(): Promise<boolean> {
   const store = secureKeyStore();
@@ -919,58 +908,6 @@ export const approveEnvKey = (triple: ApprovedTriple): void => keyStore().approv
 /** Approves the triple for THIS process only (step 3.6a: the migration in a throw-away configuration, or one that could not write the file). */
 export const approveEnvKeyForSession = (triple: ApprovedTriple): void => keyStore().approveForSession(triple);
 export const revokeEnvKey = (triple: ApprovedTriple): void => keyStore().revoke(triple);
-
-/**
- * Whether automatic cloud uploads are allowed (usage stats, session
- * transcripts, progress, memory notes). Opt out via the `telemetry: false`
- * config flag, the CODEEP_NO_TELEMETRY env var, or the cross-tool DO_NOT_TRACK
- * convention. Explicit `codeep account push/sync` commands are user-initiated
- * and are NOT gated by this.
- */
-function envForcesTelemetryOff(): boolean {
-  const off = (v?: string) => !!v && !/^(0|false|no|off)$/i.test(v.trim());
-  return off(process.env.CODEEP_NO_TELEMETRY) || off(process.env.DO_NOT_TRACK);
-}
-
-export function isTelemetryEnabled(): boolean {
-  if (envForcesTelemetryOff()) return false;
-  return config.get('telemetry') !== false;
-}
-
-/**
- * True when an env var (CODEEP_NO_TELEMETRY / DO_NOT_TRACK) is forcing telemetry
- * off — in which case the `telemetry` config flag can't turn it back on. Lets
- * the /telemetry command explain why a toggle had no effect.
- */
-export function telemetryForcedOffByEnv(): boolean {
-  return envForcesTelemetryOff();
-}
-
-/**
- * Whether syncing API keys to the cloud is allowed. OFF by default (opt-in):
- * unlike telemetry, this also gates the EXPLICIT `codeep account push` and the
- * key-download half of `account sync`, because pushing a key stores it
- * server-readable. The CODEEP_NO_KEY_SYNC env var forces it off as an
- * org-policy hard switch the config flag can't override.
- */
-function envForcesKeySyncOff(): boolean {
-  const off = (v?: string) => !!v && !/^(0|false|no|off)$/i.test(v.trim());
-  return off(process.env.CODEEP_NO_KEY_SYNC);
-}
-
-export function isKeySyncEnabled(): boolean {
-  if (envForcesKeySyncOff()) return false;
-  return config.get('syncKeysToCloud') === true; // default OFF — must be explicitly true
-}
-
-/**
- * True when CODEEP_NO_KEY_SYNC is forcing key sync off — so the `syncKeysToCloud`
- * flag can't turn it back on. Lets the /keysync command explain why a toggle had
- * no effect.
- */
-export function keySyncForcedOffByEnv(): boolean {
-  return envForcesKeySyncOff();
-}
 
 /**
  * Clear the API key of a provider: EVERY slot it has (any origin) and its 3.x records, or the next start would adopt a logged-out key again.
@@ -1727,32 +1664,6 @@ export function hasReadPermission(projectPath: string): boolean {
 export function hasWritePermission(projectPath: string): boolean {
   const perm = getProjectPermission(projectPath);
   return perm?.writePermission === true;
-}
-
-export function getGithubId(): string {
-  return config.get('githubId') || '';
-}
-
-export function setGithubAccount(githubId: string, username: string): void {
-  config.set('githubId', githubId);
-  config.set('githubUsername', username);
-}
-
-export function getSyncToken(): string {
-  return config.get('syncToken') || '';
-}
-
-export function setSyncToken(token: string): void {
-  config.set('syncToken', token);
-}
-
-export function getDeviceId(): string {
-  let id = config.get('deviceId') || '';
-  if (!id) {
-    id = randomUUID().replace(/-/g, '');
-    config.set('deviceId', id);
-  }
-  return id;
 }
 
 // ─── Profiles ─────────────────────────────────────────────────────────────────

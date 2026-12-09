@@ -16,7 +16,7 @@ const LEADING = [
 ];
 const TRAILING = [
   'agentApiTimeout', 'agentMaxDuration', 'agentMaxIterations', 'agentAutoVerify', 'agentAutoReview', 'agentAutoCommit', 'agentAutoCommitBranch',
-  'agentMaxFixAttempts', 'agentInteractive', 'syncKeysToCloud',
+  'agentMaxFixAttempts', 'agentInteractive', // 'syncKeysToCloud' went with the codeep.dev cloud (4.0, O16)
 ];
 const OLLAMA_KEYS = ['ollamaNativeApi', 'ollamaKeepAlive', 'ollamaNumCtx'];
 const OPENROUTER_LABELS = ['OpenRouter: Prefer', 'OpenRouter: Ignore', 'OpenRouter: Fallbacks', 'OpenRouter: Data Collection', 'OpenRouter: Require Parameters'];

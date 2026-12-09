@@ -321,8 +321,6 @@ export class App {
    *  Empty for an ordinary login. */
   private secretPrompt = '';
   private loginProviders: Array<LoginProvider & { description?: string }> = [];
-  /** Whether a stored key also goes to the user's Codeep account (the note under the /login title, step 3.5c3b L2): the command's reader, asked when drawing. */
-  private loginKeysSynced: () => boolean = () => false;
   private loginProviderIndex = 0;
   private loginApiKey = '';
   private loginError = '';
@@ -955,10 +953,8 @@ export class App {
   showLogin(
     providers: Array<LoginProvider & { description?: string }>,
     callback: (result: { providerId: string; apiKey: string } | null) => void,
-    keysSynced: () => boolean = () => false,
   ): void {
     this.loginProviders = providers;
-    this.loginKeysSynced = keysSynced;
     this.loginProviderIndex = 0;
     this.loginStep = 'provider';
     this.loginApiKey = '';
@@ -980,7 +976,6 @@ export class App {
    */
   showSecret(prompt: string, callback: (secret: string | null) => void): void {
     this.loginProviders = [{ id: 'secret', name: prompt }];
-    this.loginKeysSynced = () => false;
     this.loginProviderIndex = 0;
     this.loginStep = 'apikey';
     this.loginApiKey = '';
@@ -3097,12 +3092,11 @@ export class App {
   }
   
   /**
-   * The lines under the /login title for one item at this width (step 3.5c3b L2), none for the Telegram token. The command's reader of key sync is asked once
-   * per frame (`synced`).
+   * The lines under the /login title for one item at this width (step 3.5c3b L2), none for the Telegram token.
    */
-  private loginLinesFor(item: LoginProvider | undefined, width: number, synced: boolean) {
+  private loginLinesFor(item: LoginProvider | undefined, width: number) {
     if (item === undefined || this.secretPrompt !== '') return [];
-    return loginNoteLines(item, synced, Math.max(1, width - 1));
+    return loginNoteLines(item, Math.max(1, width - 1));
   }
 
   /**
@@ -3111,9 +3105,8 @@ export class App {
    */
   private loginNoteRowCount(width: number): number {
     if (this.secretPrompt !== '') return 0;
-    const synced = this.loginKeysSynced();
-    if (this.loginStep === 'apikey') return this.loginLinesFor(this.loginProviders[this.loginProviderIndex], width, synced).length;
-    return this.loginProviders.reduce((most, item) => Math.max(most, this.loginLinesFor(item, width, synced).length), 0);
+    if (this.loginStep === 'apikey') return this.loginLinesFor(this.loginProviders[this.loginProviderIndex], width).length;
+    return this.loginProviders.reduce((most, item) => Math.max(most, this.loginLinesFor(item, width).length), 0);
   }
 
   /**
@@ -3123,7 +3116,6 @@ export class App {
    */
   private renderInlineLogin(startY: number, width: number, available: number = Number.MAX_SAFE_INTEGER): void {
     let y = startY;
-    const synced = this.secretPrompt === '' && this.loginKeysSynced();
     const drawNotes = (lines: ReadonlyArray<{ text: string; role: 'info' | 'warning' }>, rows: number) => {
       for (let i = 0; i < rows; i++) {
         const line = lines[i];
@@ -3139,7 +3131,7 @@ export class App {
       this.screen.writeLine(y++, 'Select Provider', palette.path + style.bold);
       const providers = this.loginProviders;
       const noteRows = this.loginNoteRowCount(width);
-      drawNotes(this.loginLinesFor(providers[this.loginProviderIndex], width, synced), noteRows);
+      drawNotes(this.loginLinesFor(providers[this.loginProviderIndex], width), noteRows);
       y++;
 
       // The window: what the layout gave the panel, and never more than the screen has below the title and the lines under it
@@ -3182,7 +3174,7 @@ export class App {
       const name = selectedProvider === undefined ? '' : drawnProviderName(selectedProvider.name); // step 3.5c4b B4: the name as the list draws it
       const heading = this.secretPrompt || (selectedProvider?.keyOptional ? `API key for ${name} (optional)` : `Enter API Key for ${name}`);
       this.screen.writeLine(y++, heading, palette.path + style.bold);
-      const lines = this.loginLinesFor(selectedProvider, width, synced);
+      const lines = this.loginLinesFor(selectedProvider, width);
       drawNotes(lines, lines.length);
       y++;
       

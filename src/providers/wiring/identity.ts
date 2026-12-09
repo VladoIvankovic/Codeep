@@ -5,7 +5,7 @@
  * provider needs a key, whether its models are fetched, the first provider as the fallback, and the link to get a key. A
  * case is (kind, provider, model, class, scenario). Running it drives the REAL callers (`/version`, `/provider`, `/status`,
  * `/login`, `/logout`, `/model`, `getCurrentProvider`, `getConfiguredProviders`, `getModelsForCurrentProvider`, `setProvider`,
- * `codeep account sync|push`, the usage report, the Omarchy record, the sub-agent and personality model readers,
+ * the usage report, the Omarchy record, the sub-agent and personality model readers,
  * `formatModelCost`, `formatStatsReport`, `snapshotRequestTarget`, `agentChat` and `agentChatFallback`) against a config
  * store that lives in a private map, a fake network and invented keys, and records the answers as a flat map of CELLS.
  * identity.json holds the cells recorded from the 3.14.0 code (HEAD fc9f2a2); identity.test.ts compares the live cells.
@@ -26,12 +26,10 @@ import { createHash } from 'node:crypto';
 import { vi } from 'vitest';
 import { handleCommand, type AppCommandContext } from '../../renderer/commands';
 import { formatModelCost, formatStatsReport } from '../../renderer/commands/helpers';
-import { clearApiKey, config, getConfiguredProviders, getCurrentProvider, getModelsForCurrentProvider, setProvider } from '../../config/index';
+import { config, getConfiguredProviders, getCurrentProvider, getModelsForCurrentProvider, setProvider } from '../../config/index';
 import { isPersonalityModelPreferenceValid, resolvePersonalityRuntimeModel } from '../../utils/personalities';
 import type { Personality } from '../../utils/personalities';
 import { resolveDelegateModel } from '../../utils/agent';
-import { runAccountPush, runAccountSync } from '../../utils/accountSync';
-import type { AccountRequests } from '../../utils/accountSync';
 import { buildUsageReport } from '../../utils/usageReport';
 import { omarchyAgentRecord } from '../../renderer/omarchyAgents';
 import { snapshotRequestTarget } from '../../api/requestTarget';
@@ -44,7 +42,7 @@ export { keyState, rateState };
 
 export type Kind =
   | 'current' | 'configured' | 'models' | 'set' | 'version' | 'status' | 'provider' | 'login' | 'logout' | 'modelmenu'
-  | 'ask' | 'pick' | 'push' | 'usage' | 'omarchy' | 'ratelimit' | 'target' | 'cost' | 'delegate' | 'persona';
+  | 'usage' | 'omarchy' | 'ratelimit' | 'target' | 'cost' | 'delegate' | 'persona';
 
 export interface ISpec {
   kind: Kind;
@@ -264,19 +262,7 @@ async function runCommand(spec: ISpec, command: string, args: string[], values: 
   return { ended, calls, writes: writesCell(), urls: [...urls] };
 }
 
-const server = (keys: Record<string, unknown>): AccountRequests => ({
-  pullKeys: async () => keys as Record<string, string>,
-  pullPersonalities: async () => ({ ok: true, count: 0, removed: 0 }),
-  pullCommands: async () => ({ ok: true, count: 0, removed: 0 }),
-  pullUserProfileResult: async () => ({ ok: true, count: 0, removed: 0 }),
-  getLastPersonalityPullBackupCount: () => 0,
-  pushKeys: async () => true,
-  pushPersonalities: async () => ({ ok: true, count: 0, removed: 0 }),
-  pushCommands: async () => ({ ok: true, count: 0, removed: 0 }),
-  pushUserProfileResult: async () => ({ ok: true, count: 0, removed: 0 }),
-});
-
-/** Provider-id sets used by the account scenarios (names, so a case key stays readable). */
+/** Provider-id sets used by the /logout and configured-providers scenarios (names, so a case key stays readable). */
 export const KEY_SETS: Readonly<Record<string, readonly string[]>> = {
   none: [],
   'anthropic+openai': ['anthropic', 'openai'],
@@ -287,48 +273,6 @@ export const KEY_SETS: Readonly<Record<string, readonly string[]>> = {
   'prototype-and-real': ['constructor', 'toString', 'grok'],
   all: PROVIDER_IDS,
 };
-
-async function runAccount(spec: ISpec): Promise<Cells> {
-  const ids = [...PROVIDER_IDS, 'retired-provider', 'no-such-provider'];
-  for (const id of ids) await clearApiKey(id);
-  const lines: string[] = [];
-  const asked: string[] = [];
-  const io = {
-    log: (line: string) => { lines.push(line); },
-    write: (text: string) => { lines.push(text); },
-    ask: async (question: string) => { asked.push(question); return null; },
-  };
-  try {
-    switch (spec.kind) {
-      case 'ask': {
-        // key sync is off, a terminal, no flag: whether the sync asks depends on whether the machine has a key (accountSync machineHasApiKey)
-        reset({ provider: 'z.ai', model: 'm', protocol: 'openai', syncToken: 'sync-token', syncKeysToCloud: false }, spec.model === '' ? {} : { [spec.model]: 'sk-0123456789abcdef' });
-        const code = await attemptAsync(() => runAccountSync({ ...io, stdinIsTTY: true, stdoutIsTTY: true, requests: server({}) }));
-        return { code, lines, asked, writes: writesCell() };
-      }
-      case 'pick': {
-        // --keys: the keys are pulled and stored, then a provider is chosen (accountSync chooseProvider)
-        const pulled = Object.fromEntries(KEY_SETS[spec.scenario].map((id) => [id, 'sk-0123456789abcdef']));
-        reset({ provider: spec.provider, model: 'm', protocol: 'openai', syncToken: 'sync-token', syncKeysToCloud: false });
-        const code = await attemptAsync(() => runAccountSync({ ...io, keys: true, stdinIsTTY: true, stdoutIsTTY: true, requests: server(pulled) }));
-        return { code, lines, asked, writes: writesCell() };
-      }
-      case 'push': {
-        // keys read from an environment variable are named and not uploaded, in the order the catalogue declares the providers
-        reset({ provider: 'z.ai', model: 'm', protocol: 'openai', syncToken: 'sync-token', syncKeysToCloud: true });
-        for (const id of KEY_SETS[spec.scenario]) if (ENV_OF_PROVIDER[id]) process.env[ENV_OF_PROVIDER[id]] = 'sk-env-0123456789';
-        const sent: string[][] = [];
-        const requests = { ...server({}), pushKeys: async (keys: Record<string, string>) => { sent.push(Object.keys(keys)); return true; } };
-        const code = await attemptAsync(() => runAccountPush({ ...io, requests }));
-        return { code, lines, sent, writes: writesCell() };
-      }
-      default:
-        throw new Error(`not an account kind: ${spec.kind}`);
-    }
-  } finally {
-    for (const id of ids) await clearApiKey(id);
-  }
-}
 
 const MESSAGES = [{ role: 'user' as const, content: 'hello' }];
 
@@ -386,10 +330,6 @@ export async function runCase(spec: ISpec): Promise<Cells> {
       return runCommand(spec, 'logout', [], {}, Object.fromEntries((KEY_SETS[spec.scenario] ?? []).map((id) => [id, 'sk-0123456789abcdef'])));
     case 'modelmenu':
       return runCommand(spec, 'model', [], {}, { openrouter: 'sk-or-0123456789', modelscope: 'sk-ms-0123456789', custom: 'sk-c-0123456789' }, spec.scenario === 'online' ? 'online' : OFFLINE);
-    case 'ask':
-    case 'pick':
-    case 'push':
-      return runAccount(spec);
     case 'usage': {
       const summary = { totalPrompts: 0, totalSessions: 0, activeDates: [], activeDays: 0, modelUsage: {}, lastProvider: provider };
       const report = attempt(() => buildUsageReport({ summary, days: new Map() } as never, { now: Date.UTC(2026, 10, 6, 12) }));
@@ -483,13 +423,7 @@ export function enumerateCases(): ISpec[] {
     for (const active of ['anthropic', 'ollama', 'constructor', 'no-such-provider']) push('logout', active, '', clsOf(active), scenario);
     push('configured', '', '', 'set', scenario);
   }
-  // codeep account: who asks for a key (holder of the only key), who is chosen after a pull, which environment keys are named
-  push('ask', 'z.ai', '', 'none', '');
-  for (const id of [...PROVIDER_IDS, 'retired-provider', 'constructor']) push('ask', 'z.ai', id, 'holder', '');
-  for (const scenario of Object.keys(KEY_SETS)) {
-    for (const current of ['z.ai', 'ollama', 'custom', 'anthropic', 'constructor', 'no-such-provider']) push('pick', current, '', clsOf(current), scenario);
-    push('push', 'z.ai', '', 'env', scenario);
-  }
+  // `codeep account` (kinds ask, pick, push) left with the codeep.dev account in 4.0 (O16): its recorded cases were taken out of identity.json
   return out;
 }
 

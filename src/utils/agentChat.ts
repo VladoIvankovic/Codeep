@@ -20,7 +20,6 @@ import { config, Message, resolveBaseUrl } from '../config/index';
 import { identityModelFor, oneLine } from '../config/identityName';
 import { loadProjectIntelligence, generateContextFromIntelligence } from './projectIntelligence';
 import { formatCommandIndex } from './commandIndex';
-import { syncProgress, generateProjectId } from './codeepCloud';
 import { openAIWireSetting, type OpenAIWire } from '../config/openaiWire';
 import { noStreamWithToolsFor, selectAgentWire } from '../config/providerWire';
 import { outputLimitFor, protocolIdOf, providerInfo, providerKind, resolveFor, type Resolution } from '../config/providerRegistry';
@@ -215,7 +214,6 @@ export function writeProgressLog(
   projectRoot: string,
   prompt: string,
   result: { success: boolean; iterations: number; actions: Array<{ type: string; target: string }>; finalResponse: string },
-  projectName?: string,
 ): void {
   if (!projectRoot) return;
   const codeepDir = join(projectRoot, '.codeep');
@@ -270,9 +268,6 @@ export function writeProgressLog(
     // have this overwrite whatever file the repo pointed it at.
     // Private: it holds the task text (up to 4000 characters of the prompt).
     writeProjectFile(projectRoot, join(codeepDir, 'progress.md'), content, 'private');
-    if (projectName && projectRoot) {
-      syncProgress({ projectName, projectId: generateProjectId(projectRoot), content });
-    }
   } catch (err) {
     debug(err instanceof UnsafeProjectPathError ? 'Not writing progress log:' : 'Failed to write progress log:', err);
   }
@@ -429,11 +424,10 @@ ${toolInstructions}
 
 ## About Codeep
 Codeep is an open-source, terminal-native AI coding agent — also a native macOS app. Beyond the file/command tools above, the user can extend you through Codeep features:
-- Skills — reusable workflow bundles (browse/add/run with \`/skills\`)
+- Skills — reusable workflow bundles (list/run with \`/skills\`)
 - MCP — connect external tools & data, e.g. Postgres, GitHub, a browser, the iOS simulator (\`/mcp\`)
 - Sub-agents — delegate focused subtasks (\`/agents\`)
 - Personalities — change your working style (\`/personality\`)
-- A dashboard at codeep.dev for synced sessions, usage & cost
 When the user asks what you can do, or a task maps to one of these, point them at the right slash-command:
 ${formatCommandIndex()}
 

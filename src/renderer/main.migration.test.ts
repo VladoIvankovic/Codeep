@@ -60,11 +60,6 @@ vi.mock('../config/index', async (importOriginal) => ({
   setProjectPermission: vi.fn(),
   initializeAsProject: vi.fn(),
 }));
-vi.mock('../utils/codeepCloud', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../utils/codeepCloud')>()),
-  ensureDeviceRegistered: vi.fn(),
-  pullLearning: vi.fn(async () => null),
-}));
 vi.mock('../utils/update', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../utils/update')>()),
   checkForUpdates: vi.fn(async () => ({ hasUpdate: false })),
@@ -268,22 +263,18 @@ describe('a launch that asks the registry migrates a MISSING providers.json firs
     expect(count(stderr.join(''), 'Codeep 4 created')).toBe(1);
   });
 
-  it('codeep keys list, review --help and account push migrate too (once each launch kind, the first one creates)', async () => {
+  it('codeep keys list and review --help migrate too (once each launch kind, the first one creates)', async () => {
     expect((await launch('keys', 'list')).code).toBe(0);
     expect(count(stderr.join(''), 'Codeep 4 created')).toBe(1);
     stderr.length = 0;
     rmSync(providersFile());
     expect((await launch('review', '--help')).code).toBe(0);
     expect(count(stderr.join(''), 'Codeep 4 created')).toBe(1);
-    stderr.length = 0;
-    rmSync(providersFile());
-    expect((await launch('account', 'push')).code).toBe(1);
-    expect(count(stderr.join(''), 'Codeep 4 created')).toBe(1);
   });
 });
 
 describe('the launches that never ask the registry create nothing', () => {
-  for (const args of [['--version'], ['--help'], ['--prompt'], ['hook', 'status'], ['acp']]) {
+  for (const args of [['--version'], ['--help'], ['--prompt'], ['hook', 'status'], ['acp'], ['account', 'push']]) {
     it(`codeep ${args.join(' ')}`, async () => {
       process.env.OPENAI_BASE_URL = PROXY;
       await launch(...args);

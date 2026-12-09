@@ -1,11 +1,10 @@
 /**
  * Notice when Codeep's config changes, so the welcome block can follow it.
  *
- * The welcome names the provider, the model, Agent Mode and whether this
- * machine is linked to codeep.dev. All four live in the config, and all four
- * change while a session runs: /provider, /model, /agent, /settings and a
- * loaded profile change them in this process, and `codeep account` links the
- * machine from another terminal. The welcome used to say what was true at
+ * The welcome names the provider, the model and Agent Mode. All three live
+ * in the config, and all three change while a session runs: /provider,
+ * /model, /agent, /settings and a loaded profile change them in this process,
+ * and another Codeep can change them from another terminal. The welcome used to say what was true at
  * startup until the next launch.
  *
  * Two sources, because neither sees both. conf announces every set made in

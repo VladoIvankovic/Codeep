@@ -59,7 +59,7 @@ interface Run {
   notices: string[];
   warnings: Array<{ message: string; role: unknown }>;
   messages: Array<{ role: string; content: string }>;
-  login: { items: LoginItem[]; callback: (r: { providerId: string; apiKey: string } | null) => Promise<void>; synced: () => boolean } | null;
+  login: { items: LoginItem[]; callback: (r: { providerId: string; apiKey: string } | null) => Promise<void> } | null;
   logout: { items: Array<{ id: string; name: string; isCurrent: boolean }>; callback: (r: string | null) => Promise<void> } | null;
   running: { on: boolean };
 }
@@ -71,7 +71,7 @@ function makeRun(): Run {
     notifyWarn: (m: string, _d?: number, role?: unknown) => { run.warnings.push({ message: m, role }); },
     addMessage: (m: { role: string; content: string }) => { run.messages.push(m); },
     showSelect: vi.fn(),
-    showLogin: (items: LoginItem[], callback: (r: { providerId: string; apiKey: string } | null) => Promise<void>, synced: () => boolean) => { run.login = { items, callback, synced }; },
+    showLogin: (items: LoginItem[], callback: (r: { providerId: string; apiKey: string } | null) => Promise<void>) => { run.login = { items, callback }; },
     showLogoutPicker: (items: Array<{ id: string; name: string; isCurrent: boolean }>, callback: (r: string | null) => Promise<void>) => { run.logout = { items, callback }; },
     getMessages: () => [],
     setMessages: () => {},
@@ -113,9 +113,9 @@ function press(run: Run, id: string, typed?: string): { step: 'provider' | 'apik
   return state;
 }
 
-const SAVED = ['provider', 'model', 'protocol', 'approvedEnvKeys', 'syncKeysToCloud', 'syncToken'] as const;
+const SAVED = ['provider', 'model', 'protocol', 'approvedEnvKeys'] as const;
 const saved: Record<string, unknown> = {};
-const ENV = ['GW_TOKEN', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEEP_NO_KEY_SYNC'] as const;
+const ENV = ['GW_TOKEN', 'OPENAI_API_KEY', 'OPENAI_BASE_URL'] as const;
 const savedEnv: Record<string, string | undefined> = {};
 
 beforeEach(() => {
@@ -137,7 +137,7 @@ afterEach(async () => {
   resetProviderSource();
   resetRunTracker();
   resetModelListCache();
-  for (const k of SAVED) { if (saved[k] === undefined) config.delete(k as 'syncKeysToCloud'); else config.set(k, saved[k] as never); }
+  for (const k of SAVED) { if (saved[k] === undefined) config.delete(k); else config.set(k, saved[k] as never); }
   for (const k of ENV) { if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; }
 });
 
@@ -207,21 +207,6 @@ describe('/login items (step 3.5c3b L1)', () => {
     await handleCommand('login', [], run.ctx);
     expect(run.login).toBeNull();
     expect(run.notices).toEqual([emptyRegistrySentence()]);
-  });
-
-  // Re-pinned after the review (C-2, C-4): the note said a key "is also stored in your Codeep account" whenever the setting was on, but nothing uploads a key by itself:
-  // `codeep account push` does, only on a linked machine (a sync token). The panel asks per item whether the key is one push uploads (components/LoginPanel.ts).
-  it('the panel gets a reader of key upload: on only when key sync is on (CODEEP_NO_KEY_SYNC does not force it off) and the machine is linked', async () => {
-    const run = await openLogin();
-    config.set('syncToken', '');
-    config.set('syncKeysToCloud', false);
-    expect(run.login.synced()).toBe(false);
-    config.set('syncKeysToCloud', true);
-    expect(run.login.synced()).toBe(false);
-    config.set('syncToken', 'tok-FAKE-0123456789');
-    expect(run.login.synced()).toBe(true);
-    process.env.CODEEP_NO_KEY_SYNC = '1';
-    expect(run.login.synced()).toBe(false);
   });
 });
 

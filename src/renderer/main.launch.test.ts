@@ -70,14 +70,6 @@ vi.mock('../config/index', async (importOriginal) => ({
   setProjectPermission: vi.fn(),
   initializeAsProject: vi.fn(),
 }));
-vi.mock('../utils/codeepCloud', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../utils/codeepCloud')>()),
-  ensureDeviceRegistered: vi.fn(),
-  // Startup pulls the learning preferences of a linked machine, and the
-  // welcome tests below link it: unmocked, that was a real request to
-  // codeep.dev with a test token.
-  pullLearning: vi.fn(async () => null),
-}));
 vi.mock('../utils/update', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../utils/update')>()),
   checkForUpdates: vi.fn(async () => ({ hasUpdate: false })),
@@ -547,7 +539,7 @@ describe('the welcome block', () => {
   });
 
   // Until 3.10.1 everything but the access stayed as it was at startup:
-  // /provider, /model, /agent, or `codeep account` in another terminal,
+  // /provider, /model, or /agent, here or in another terminal,
   // showed only after a restart.
   describe('follows the config', () => {
     /** The config as a test found it, put back however the test ends. */
@@ -557,7 +549,6 @@ describe('the welcome block', () => {
       const saved = keys.map(key => [key, store.get(key)] as const);
       return () => { for (const [key, value] of saved) store.set(key, value); };
     }
-    const refreshes = () => called('updateWelcome').length;
 
     it('changed by /provider and /model', async () => {
       const restore = await keep('provider', 'model', 'protocol');
@@ -592,37 +583,19 @@ describe('the welcome block', () => {
       }
     });
 
-    it('in its account line, which a sync token decides and not a GitHub id', async () => {
-      const restore = await keep('githubId', 'syncToken');
+    it('written by another process: /agent in another terminal', async () => {
+      const restore = await keep('agentMode');
       try {
-        const { config } = await launch('--yolo');
-        expect(welcome()).toContain('Account  not linked');
-
-        // An older link, which never got its token: `account sync` says "Not
-        // linked", so the welcome must too.
-        const before = refreshes();
-        config.config.set('githubId', '4242');
-        await vi.waitFor(() => expect(refreshes()).toBeGreaterThan(before));
-        expect(welcome()).toContain('Account  not linked');
-
-        config.config.set('syncToken', 'sync-token');
-        await vi.waitFor(() => expect(welcome()).toContain('Account  codeep.dev linked'));
-      } finally {
-        restore();
-      }
-    });
-
-    it('written by another process: `codeep account` in another terminal', async () => {
-      const restore = await keep('syncToken');
-      try {
+        const { config: stored } = await import('../config/index');
+        stored.set('agentMode', 'off');
         await launch('--yolo');
-        expect(welcome()).toContain('Account  not linked');
+        expect(welcome()).not.toContain('Agent Mode ON');
 
         // A Conf of its own on the same file, as another `codeep` has: a real
         // atomic write, and no event in this process.
         const other = new Conf<Record<string, unknown>>({ projectName: 'codeep', cwd: process.env.CODEEP_CONFIG_DIR });
-        other.set('syncToken', 'linked-in-another-terminal');
-        await vi.waitFor(() => expect(welcome()).toContain('Account  codeep.dev linked'), { timeout: 3000 });
+        other.set('agentMode', 'on');
+        await vi.waitFor(() => expect(welcome()).toContain('Agent Mode ON'), { timeout: 3000 });
       } finally {
         restore();
       }

@@ -4,7 +4,7 @@ import { welcomeContent, type WelcomeState } from './welcome';
 const base: WelcomeState = {
   version: '3.9.1', providerName: 'Z.AI (ZhipuAI)', model: 'glm-5.3', projectPath: '/home/vi/Work',
   hasProjectContext: false, hasWriteAccess: false, accessPending: false, agentMode: 'on',
-  yolo: false, accountLinked: false, notices: [],
+  yolo: false, notices: [],
 };
 
 describe('welcomeContent', () => {

@@ -46,7 +46,6 @@ vi.mock('./projectIntelligence', () => ({
   loadProjectIntelligence: vi.fn(() => null),
   generateContextFromIntelligence: vi.fn(() => ''),
 }));
-vi.mock('./codeepCloud', () => ({ syncProgress: vi.fn(), generateProjectId: vi.fn(() => 'p') }));
 vi.mock('./tokenTracker', () => ({ recordTokenUsage: vi.fn(), extractOpenAIUsage: vi.fn(), extractAnthropicUsage: vi.fn() }));
 vi.mock('./toolParsing', () => ({ parseOpenAIToolCalls: vi.fn(() => []), parseAnthropicToolCalls: vi.fn(() => []), parseToolCalls: vi.fn(() => []) }));
 vi.mock('./tools', () => ({ formatToolDefinitions: vi.fn(() => ''), getOpenAITools: vi.fn(() => []), getAnthropicTools: vi.fn(() => []) }));
@@ -83,6 +82,17 @@ describe('per-run custom-bot runtime', () => {
       root: '/project', name: 'project', type: 'TypeScript', structure: '', keyFiles: [], fileCount: 0, summary: '',
     }, { providerId: 'z.ai', model: 'glm-5.3', protocol: 'openai' });
     expect(prompt).toContain('`glm-5.3` (via z.ai)');
+  });
+});
+
+describe('the agent prompt in 4.0 (O16)', () => {
+  it('tells the model of no codeep.dev dashboard, sync or marketplace', () => {
+    mockExistsSync.mockReturnValue(false);
+    const prompt = getAgentSystemPrompt({
+      root: '/project', name: 'project', type: 'TypeScript', structure: '', keyFiles: [], fileCount: 0, summary: '',
+    });
+    expect(prompt).toContain('## About Codeep');
+    expect(prompt).not.toMatch(/codeep\.dev|dashboard|synced sessions|marketplace|browse\/add/i);
   });
 });
 

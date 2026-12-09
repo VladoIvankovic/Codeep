@@ -25,8 +25,7 @@ import { saveCustomSkill, trackSkillUsage } from './skills';
 import { createCheckpoint } from './checkpoints';
 import { writeProgressLog } from './agentChat';
 import { scaffoldProfile, updateLearnedProfile } from './userProfile';
-import { _writeFileBundleForTest, _writePulledPersonalityBundleForTest, pullUserProfileResult } from './codeepCloud';
-import { config, renameSession, saveProfile, saveSession, setSyncToken } from '../config/index';
+import { config, renameSession, saveProfile, saveSession } from '../config/index';
 
 const mode = (path: string) => statSync(path).mode & 0o777;
 const codeepHome = () => join(homedir(), '.codeep');
@@ -188,43 +187,6 @@ describe.skipIf(process.platform === 'win32')('private paths', () => {
       name: '<config dir>/profiles/<name>.json',
       run: () => { expect(saveProfile('work')).toBe(true); return join(dirname(config.path), 'profiles', 'work.json'); },
       owned: f => expect(mode(dirname(f))).toBe(0o700),
-    },
-    {
-      name: '~/.codeep/profile.md pulled from the dashboard',
-      run: async () => {
-        setSyncToken('made-up-sync-token-0001');
-        vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ ok: true, content: '# About me' }), { status: 200 }));
-        try {
-          expect(await pullUserProfileResult()).toMatchObject({ ok: true, count: 1 });
-        } finally {
-          vi.unstubAllGlobals();
-          setSyncToken('');
-        }
-        return join(codeepHome(), 'profile.md');
-      },
-      owned: () => expect(mode(codeepHome())).toBe(0o700),
-    },
-    {
-      name: '~/.codeep/personalities|commands/<name>.md (cloud sync)',
-      run: () => { _writeFileBundleForTest('personalities', { helper: 'Be brief.' }); return join(codeepHome(), 'personalities', 'helper.md'); },
-      owned: f => expectOwnedChain(dirname(f)),
-    },
-    {
-      name: '~/.codeep/commands/<name>.md (cloud sync)',
-      run: () => { _writeFileBundleForTest('commands', { ship: 'Ship it.' }); return join(codeepHome(), 'commands', 'ship.md'); },
-      owned: f => expectOwnedChain(dirname(f)),
-    },
-    {
-      name: '~/.codeep/personalities/<name>.md replaced by a pull, and its backup',
-      run: () => {
-        _writeFileBundleForTest('personalities', { helper: 'Local edit.' });
-        _writePulledPersonalityBundleForTest({ helper: 'From the dashboard.' });
-        const backups = join(codeepHome(), 'backups', 'personalities');
-        expectOwnedChain(backups);
-        expect(mode(only(backups))).toBe(0o600);
-        return join(codeepHome(), 'personalities', 'helper.md');
-      },
-      owned: f => expectOwnedChain(dirname(f)),
     },
   ];
 

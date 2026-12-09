@@ -18,10 +18,6 @@ vi.mock('../config/index', async (importOriginal) => ({
   loadAllApiKeys: vi.fn(async () => { throw new Error('keys must not be loaded for `codeep usage`'); }),
   loadApiKey: vi.fn(async () => { throw new Error('keys must not be loaded for `codeep usage`'); }),
 }));
-vi.mock('../utils/codeepCloud', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../utils/codeepCloud')>()),
-  ensureDeviceRegistered: vi.fn(() => { throw new Error('the cloud must not be reached for `codeep usage`'); }),
-}));
 vi.mock('./configWatch', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./configWatch')>()),
   watchConfig: vi.fn(() => { throw new Error('the TUI\'s config watch must not start for `codeep usage`'); }),

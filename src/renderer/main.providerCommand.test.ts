@@ -59,11 +59,6 @@ vi.mock('../config/index', async (importOriginal) => ({
   setProjectPermission: vi.fn(),
   initializeAsProject: vi.fn(),
 }));
-vi.mock('../utils/codeepCloud', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../utils/codeepCloud')>()),
-  ensureDeviceRegistered: vi.fn(),
-  pullLearning: vi.fn(async () => null),
-}));
 vi.mock('../utils/update', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../utils/update')>()),
   checkForUpdates: vi.fn(async () => ({ hasUpdate: false })),

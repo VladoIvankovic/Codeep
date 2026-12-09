@@ -36,7 +36,6 @@ import {
   isManuallyInitializedProject,
   setApiKey,
   setProvider,
-  getSyncToken,
 } from '../config/index';
 import {
   isProjectDirectory,
@@ -48,10 +47,8 @@ import { providerInfo, resolveFor } from '../config/providerRegistry';
 import { OLLAMA_HEALTH_INTERVAL_MS, shouldCheckOllamaHealth, shouldOfferOllama } from './ollamaWatch';
 import { onLearnedNotice } from '../api/selfCorrection';
 import { displayTier } from '../providers/index';
-import { getRecordCount } from '../utils/tokenTracker';
-import { getSessionStats, getCostBreakdown } from '../utils/costReport';
-import { getGitStatus, isGitRepository, type GitStatus } from '../utils/git';
-import { reportStats, syncSession, syncSessionAsync, generateProjectId, ensureDeviceRegistered } from '../utils/codeepCloud';
+import { getSessionStats } from '../utils/costReport';
+import { getGitStatus, type GitStatus } from '../utils/git';
 import { expandPromptMentions } from '../utils/promptMentions';
 import { handleCommand as dispatchCommand, AppCommandContext } from './commands';
 import { logAppError } from '../utils/logger';
@@ -78,7 +75,6 @@ import * as desktopAttention from './desktopAttention';
 import { recordPromptInLedger } from '../utils/usageLedger';
 import { welcomeContent } from './welcome';
 import { watchConfig, type ConfigWatch } from './configWatch';
-import { syncKeysLoginHint } from '../utils/accountSync';
 import { envApprovalNotice } from '../utils/keysCommand';
 import { takeConfigStoreNotice } from '../config/configStore';
 import { migrateProviders, migrationAnnouncedOpenaiBaseUrl, reloadProviders } from '../config/providerReload';
@@ -381,49 +377,6 @@ async function handleSubmit(message: string): Promise<void> {
     return;
   }
 
-  // Captured before the turn starts so the delta can be reported from both the
-  // success path and the catch. An aborted or failed turn has still burned
-  // tokens, and gracefulShutdown no longer sends a cumulative catch-all that
-  // would have swept them up later.
-  const tokenReportStart = getRecordCount();
-
-  // Cloud stats are append-only events, so report only this prompt's delta.
-  // Sending the full session accumulator after every prompt makes totals grow
-  // 1× + 2× + 3× and is the source of the inflated dashboard token count.
-  // pingWhenEmpty sends a bare session event when nothing was spent — wanted on
-  // the success path, not when the turn failed before reaching the model.
-  const reportTurnStats = (pingWhenEmpty: boolean) => {
-    const sharedFields = {
-      sessionId,
-      sessionName: sessionDisplayName || sessionId,
-      messageCount: app.getMessages().length,
-      cliVersion: getCurrentVersion(),
-      projectName: projectContext?.name,
-      projectId: projectPath ? generateProjectId(projectPath) : undefined,
-      language: projectContext?.type,
-      isGit: isGitRepository(process.cwd()),
-    };
-    const costBreakdown = getCostBreakdown(tokenReportStart);
-    if (costBreakdown.length === 0) {
-      if (pingWhenEmpty) {
-        reportStats({ ...sharedFields, model: config.get('model'), provider: config.get('provider') });
-      }
-      return;
-    }
-    for (const entry of costBreakdown) {
-      reportStats({
-        ...sharedFields,
-        model: entry.model,
-        provider: entry.provider,
-        inputTokens: entry.promptTokens || undefined,
-        outputTokens: entry.completionTokens || undefined,
-        cacheCreationTokens: entry.cacheCreationTokens || undefined,
-        cacheReadTokens: entry.cacheReadTokens || undefined,
-        estimatedCost: entry.estimatedCost || undefined,
-      });
-    }
-  };
-
   try {
     app.startStreaming();
     const history = app.getChatHistory();
@@ -466,27 +419,8 @@ async function handleSubmit(message: string): Promise<void> {
     await chat(webExpanded, history, (chunk) => app.addStreamChunk(chunk), undefined, projectContext, undefined);
     app.endStreaming();
     autoSaveSession(app.getMessages(), projectPath, sessionId);
-
-    // Sync to dashboard after every successful manual chat (not just on shutdown).
-    // Mirrors the agent-mode behaviour in agentExecution.ts so dashboard stays
-    // in sync regardless of Agent Mode setting.
-    const messagesNow = app.getMessages();
-    const projectId = projectPath ? generateProjectId(projectPath) : undefined;
-    const displayName = sessionDisplayName || sessionId;
-    syncSession({
-      sessionId,
-      sessionName: displayName,
-      projectName: projectContext?.name,
-      projectId,
-      messages: messagesNow,
-    });
-    reportTurnStats(true);
   } catch (error) {
     app.endStreaming();
-    // The turn still consumed tokens even though it failed or was aborted, so
-    // report the delta before returning — gracefulShutdown no longer sends a
-    // cumulative catch-all that would have swept them up later.
-    reportTurnStats(false);
     const err = error as Error & { name: string };
     if (err.name === 'AbortError') return;
     app.notify(`Error: ${err.message}`, 5000);
@@ -531,7 +465,6 @@ async function showLoginFlow() {
     },
     setProvider: id => config.get('provider') === id || setProvider(id),
     setApiKey,
-    hint: syncKeysLoginHint(),
   });
 }
 
@@ -581,16 +514,16 @@ export async function main(): Promise<void> {
 
   // THE SOURCE OF THE PROVIDERS is chosen here, once, before the command is told apart and before any key is loaded (step 3.5b1 O1, O12): `~/.codeep/providers.json` when it exists,
   // else the built-in set (config/providerReload.ts). Every command that asks the registry which providers exist or where one sends its requests needs it, and the key of a provider is asked
-  // for at the address the file gives it. `hook`, `--version`, `--help`, a command line that is an error and `acp` (which only prints that it was removed) never ask, and read no file.
+  // for at the address the file gives it. `hook`, `--version`, `--help`, a command line that is an error, `acp` and `account` (which only print that they were removed) never ask, and read no file.
   // `provider` (step 3.5b2) reads it here like `keys` (the notice once, on stderr) and reads it AGAIN itself before a change: what it shows and writes is its own read.
-  // The saved provider, model and protocol are put right against the new source only for a launch that SENDS a request with them: the TUI, and `review --ai` / `--fix`. `usage`, `keys`,
-  // `account` and `review` without an AI pass read the file and leave the shared configuration alone (review F-2). The notice about the file goes to stderr for a command without a TUI
+  // The saved provider, model and protocol are put right against the new source only for a launch that SENDS a request with them: the TUI, and `review --ai` / `--fix`. `usage`, `keys`
+  // and `review` without an AI pass read the file and leave the shared configuration alone (review F-2). The notice about the file goes to stderr for a command without a TUI
   // (stdout stays what the command prints: `usage --json`, `review --json`), once; the TUI shows it itself below.
   // FIRST, for the same launches and only for them (step 3.6a O1): a MISSING providers.json is created from the 24 templates with the addresses Codeep 3 used (OPENAI_BASE_URL,
   // customBaseUrl, ollamaUrl), before the source is chosen and before `provider` can write the file itself (3.5b2 review C-CV7). Its notice joins the one about the file, on the same channel.
   let providerNotice: string | null = null;
   let providerNoticeShown = false;
-  if (launch.kind === 'chat' || launch.kind === 'review' || launch.kind === 'usage' || launch.kind === 'keys' || launch.kind === 'account' || launch.kind === 'provider') {
+  if (launch.kind === 'chat' || launch.kind === 'review' || launch.kind === 'usage' || launch.kind === 'keys' || launch.kind === 'provider') {
     const usesSelection = launch.kind === 'chat' || (launch.kind === 'review' && (launch.args.includes('--ai') || launch.args.includes('--fix')));
     const migration = migrateProviders();
     const migrationNotice = migration.notice;
@@ -656,11 +589,6 @@ Usage:
   codeep -p <prompt>  The same, with the prompt as one argument (also --prompt)
   codeep --prompt-file <path>  The same, from a file; a launcher's codeep-prompt-* temp file is deleted once read
   codeep --yolo       Start without stopping to ask, for this launch only (see below)
-  codeep account        Link CLI to your codeep.dev dashboard
-  codeep account sync   Pull personalities + commands + profile (+ keys if cloud key sync is on)
-  codeep account sync --keys  The same, turning cloud key sync on to pull your API keys too
-  codeep account push   Push personalities + commands + profile (+ keys if cloud key sync is on)
-  codeep account purge-keys  Delete all your API keys stored on codeep.dev (cloud only; local keychain untouched)
   codeep review       Offline code review for CI (--json, --fail-on, --rules, --ai)
   codeep hook install   Install a git pre-commit hook running \`codeep review\`
   codeep hook uninstall Remove the Codeep git hook
@@ -692,50 +620,12 @@ Commands (in chat):
     process.exit(0);
   }
 
-  // Account / dashboard link flow
+  // `codeep account` linked the CLI to the codeep.dev dashboard, which Codeep 4.0
+  // no longer has: nothing is sent to codeep.dev. A script that still runs it
+  // gets one sentence and a failure, not the terminal UI.
   if (launch.kind === 'account') {
-    const sub = launch.args[0];
-
-    if (sub === 'sync' || sub === 'pull') {
-      // In utils/accountSync.ts, which the offer after linking (below) runs too.
-      const { runAccountSync } = await import('../utils/accountSync.js');
-      process.exit(await runAccountSync({ keys: launch.args.includes('--keys') }));
-    }
-
-    if (sub === 'push') {
-      // In utils/accountSync.ts too, which decides which keys may go up.
-      const { runAccountPush } = await import('../utils/accountSync.js');
-      process.exit(await runAccountPush());
-    }
-
-    if (sub === 'purge-keys') {
-      const { getSyncToken } = await import('../config/index.js');
-      if (!getSyncToken()) {
-        console.log('\n  Not linked to codeep.dev. Run: codeep account\n');
-        process.exit(1);
-      }
-      const { purgeKeys } = await import('../utils/codeepCloud.js');
-      const { cloudRefusalClause, isCloudRefused } = await import('../utils/cloudRequest.js');
-      process.stdout.write('  Deleting all your API keys from codeep.dev...');
-      const purged = await purgeKeys();
-      // a refused redirect first: it is a truthy object, and neither " done." nor exit 0
-      const refused = isCloudRefused(purged) ? purged.refused : null;
-      const ok = refused === null && purged === true;
-      console.log(refused !== null ? ` failed — ${cloudRefusalClause(refused)}.` : ok ? ' done. (Local keychain keys are untouched.)' : ' failed.');
-      console.log('');
-      process.exit(ok ? 0 : 1);
-    }
-
-    const { runAccountFlow } = await import('../utils/codeepCloud.js');
-    // Once linked, offer the sync that comes next anyway (utils/accountSync.ts)
-    // rather than leave it to be guessed: on a new machine it is what brings
-    // the keys, before the TUI can start without them.
-    let code = 0;
-    if (await runAccountFlow()) {
-      const { offerSyncAfterLink } = await import('../utils/accountSync.js');
-      code = await offerSyncAfterLink();
-    }
-    process.exit(code);
+    process.stderr.write('codeep account was removed in Codeep 4.0: there is no codeep.dev account any more, and Codeep sends nothing to codeep.dev. Your API keys stay in your keychain.\n');
+    process.exit(2);
   }
 
   // `codeep acp` was how VS Code and Zed started Codeep. It is gone, but the
@@ -783,8 +673,8 @@ Commands (in chat):
   }
 
   // On Omarchy, paint in the desktop theme's colours and follow it when it
-  // changes (omarchyTheme.ts). Only here, where the TUI starts: review,
-  // hook and account have all returned by now, and a server or a CI run has
+  // changes (omarchyTheme.ts). Only here, where the TUI starts: review
+  // and hook have returned by now, and a server or a CI run has
   // no business holding a watch on the desktop's theme. Before the login
   // screen, so a first run is in the theme from its first frame.
   omarchyTheme = followOmarchyTheme({ enabled: () => config.get('followOmarchyTheme') !== false });
@@ -801,9 +691,9 @@ Commands (in chat):
 
   // A SIGINT ends the TUI as /exit does: the terminal restored, the
   // conversation saved, "Goodbye!". Registered here, where the TUI starts, and
-  // not for the whole process: for account, review and hook that cleanup
+  // not for the whole process: for review and hook that cleanup
   // was wrong — it wiped the screen and the scrollback and printed "Goodbye!"
-  // over a `codeep account` waiting for the browser. They end on Ctrl+C as
+  // over a command that was still running. They end on Ctrl+C as
   // any program does now (130, nothing written). Not under Vitest, where main() runs once per launch test and
   // each handler would end the worker.
   if (!process.env.VITEST) {
@@ -813,10 +703,6 @@ Commands (in chat):
   }
 
   await loadAllApiKeys();
-  // Re-announce this device to the dashboard. Cheap, fire-and-forget, and it
-  // repairs a machine whose one registration at link time happened to fail —
-  // which until now left it syncing, unlisted, and impossible to revoke.
-  ensureDeviceRegistered();
   const activeProvider = config.get('provider');
   const choices = setupProviders();
   const target = choices.find(p => p.id === activeProvider)?.target;
@@ -960,8 +846,8 @@ Commands (in chat):
   let accessPending = needsPermissionDialog;
   const currentWelcome = () => {
     // Read from the config each time, not kept from startup: /provider,
-    // /model, /agent, /settings and a profile change these mid-session, and
-    // `codeep account` links the machine from another terminal. Plain reads
+    // /model, /agent, /settings and a profile change these mid-session, or
+    // another terminal does. Plain reads
     // only — getCurrentProvider() repairs an unknown provider by writing the
     // config, and a write here would set off the refresh it runs in.
     const providerId = config.get('provider');
@@ -975,17 +861,14 @@ Commands (in chat):
       accessPending,
       agentMode: config.get('agentMode') || 'off',
       yolo: launch.yolo,
-      // A sync token, as `/account` and `codeep account sync` decide it: a
-      // GitHub id without one (an older link) cannot sync anything.
-      accountLinked: !!getSyncToken(),
       notices: providerLines === null ? notices : [providerLines, ...notices],
     });
   };
   app.addMessage({ role: 'welcome', content: currentWelcome() });
   // Written again whenever what it describes changes: the startup questions
   // answered, /grant, and the config — changed here or by another process
-  // (configWatch.ts). The watch starts here, with the TUI: review, hook
-  // and account have all returned by now.
+  // (configWatch.ts). The watch starts here, with the TUI: review and
+  // hook have returned by now.
   refreshWelcome = () => app.updateWelcome(currentWelcome());
   const refresh = async () => {
     // Do not copy the startup environment notice (it can contain a full address)
@@ -1153,25 +1036,6 @@ Commands (in chat):
   // Clean up on exit
   process.on('exit', () => clearInterval(ollamaHealthInterval));
 
-  // Auto-sync learning preferences from cloud if newer — fire-and-forget
-  (async () => {
-    try {
-      const { getSyncToken } = await import('../config/index.js');
-      if (!getSyncToken()) return;
-      const { pullLearning } = await import('../utils/codeepCloud.js');
-      const { isCloudRefused } = await import('../utils/cloudRequest.js');
-      const { loadGlobalPreferences, saveGlobalPreferences } = await import('../utils/learning.js');
-      const remote = await pullLearning();
-      // silent, as a failure is (step 3.5c4a A3): a refused redirect saves nothing
-      if (!remote || isCloudRefused(remote)) return;
-      const local = loadGlobalPreferences();
-      const remoteTs = new Date(remote.updatedAt).getTime();
-      if (remoteTs > (local.lastUpdated || 0)) {
-        saveGlobalPreferences(remote.preferences as any);
-      }
-    } catch { /* ignore — best effort */ }
-  })();
-
   const showIntroAnimation = process.stdout.rows >= 20;
 
   // The last step of startup, after whichever gates still ran. A launch
@@ -1282,18 +1146,6 @@ async function gracefulShutdown() {
   const messages = app.getMessages();
   autoSaveSession(messages, projectPath, sessionId);
   flushAutoSave();
-
-  const projectId = projectPath ? generateProjectId(projectPath) : undefined;
-  // Successful manual and agent turns report their token deltas immediately.
-  // Re-sending the cumulative session total here would count every token a
-  // second time when the append-only dashboard endpoint stores this event.
-  await syncSessionAsync({
-    sessionId,
-    sessionName: sessionDisplayName || sessionId,
-    projectName: projectContext?.name,
-    projectId,
-    messages,
-  });
 }
 
 // ─── Last-resort crash handlers ───────────────────────────────────────────────
@@ -1303,7 +1155,7 @@ async function gracefulShutdown() {
 // npm bin, the bun-compiled binaries — runs this module as the program.
 if (!process.env.VITEST) {
   // Without these, a stray throw or rejected promise (deep in the agent loop or a
-  // background cloud sync) crashes Node with the terminal still in raw mode +
+  // background task) crashes Node with the terminal still in raw mode +
   // alternate screen — leaving the user's shell garbled — or vanishes silently.
 
   process.on('uncaughtException', (error) => {

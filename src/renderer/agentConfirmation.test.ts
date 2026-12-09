@@ -12,11 +12,6 @@ import { tmpdir } from 'node:os';
 vi.mock('../utils/agent', () => ({ runAgent: vi.fn() }));
 vi.mock('../utils/telegramCredentials', () => ({ loadTelegramCredentials: vi.fn(async () => null) }));
 vi.mock('../utils/telegramInbox', () => ({ takeRunFromPhone: vi.fn(() => false) }));
-vi.mock('../utils/codeepCloud', () => ({
-  reportStats: vi.fn(),
-  syncSession: vi.fn(),
-  generateProjectId: vi.fn(() => 'project-id'),
-}));
 vi.mock('../utils/git', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../utils/git')>()),
   isGitRepository: vi.fn(() => false),

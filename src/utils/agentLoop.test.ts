@@ -87,10 +87,6 @@ vi.mock('./keychain', () => {
   };
 });
 
-vi.mock('./codeepCloud', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./codeepCloud')>();
-  return { ...actual, syncProgress: () => {} };
-});
 
 // The undo history lives under the home directory; keep it out of these runs.
 vi.mock('./history', async (importOriginal) => {

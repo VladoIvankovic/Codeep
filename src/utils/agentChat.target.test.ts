@@ -35,7 +35,6 @@ vi.mock('./projectIntelligence', () => ({
   loadProjectIntelligence: vi.fn(() => null),
   generateContextFromIntelligence: vi.fn(() => ''),
 }));
-vi.mock('./codeepCloud', () => ({ syncProgress: vi.fn(), generateProjectId: vi.fn(() => 'p') }));
 vi.mock('../api/ollamaNative.js', () => ({
   getOllamaContextLength: vi.fn(async () => 8192),
   streamOllamaNativeChat: vi.fn(),

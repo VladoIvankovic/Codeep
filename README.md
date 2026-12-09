@@ -25,7 +25,7 @@
 ## Contents
 
 - [Install](#installation) · [Quick start](#quick-start) · [Upgrading](#upgrading)
-- [One agent, every surface](#one-agent-every-surface) · [Features](#features) · [Dashboard](#codeep-dashboard)
+- [One agent, every surface](#one-agent-every-surface) · [Features](#features) · [Privacy](#privacy)
 - [Commands](#commands) · [Keyboard shortcuts](#keyboard-shortcuts) · [Configuration](#configuration)
 - [Contributing](#contributing)
 
@@ -39,7 +39,6 @@ agent workflow wherever you work:
 
 - **[Terminal / TUI](https://codeep.dev/docs/installation)** — the primary CLI experience, with Plan → Read → Edit → Verify → Summary, live file changes, checks, token cost, and estimated energy and cooling-water impact.
 - **[macOS app](https://codeep.dev/docs/mac)** — a native SwiftUI workbench with project conversations and Run Inspector.
-- **[Web dashboard](https://codeep.dev/dashboard)** — synced sessions, usage, costs, tasks, and project activity.
 
 ## Installation
 
@@ -149,7 +148,6 @@ When started in a project directory, Codeep automatically:
 - **Rename sessions** - Give meaningful names with `/rename`
 - **AI session titles** - Sessions auto-title themselves with an LLM one-liner ("OAuth2 migration for auth module") instead of a truncated first message. This makes one small background API call per session; turn it off with the `autoSessionTitle` setting (`/settings`) if you prefer zero unsolicited calls
 - **Cross-session recall** - `/recall <query>` searches across **all** saved sessions, ranked by relevance + recency. Add `--resume` to load the top match, or `--summarize` for an LLM recap of what you accomplished across matches
-- **Cross-device resume (`/cloud`)** - Sessions you run on one device (CLI, Mac app) sync to `codeep.dev`. `/cloud` lists them and pulls the selected one back locally, so you can start a session on your desktop and continue on your laptop. Run `codeep account` once to link your devices; scoped to the current project when one is open.
 - **Export** - Save to Markdown, JSON, or plain text
 - `/usage` - This session's token usage and estimated cost (per provider/model; a model priced by prompt length, like Claude Haiku 5.5 above 100K tokens, is priced request by request), then what Codeep used across sessions. `/usage --detail` adds the per-model breakdown, prompt-cache figures and the pricing table
 - `/compact [keepN]` - AI-summarize older messages to free up context (keeps last N, default 4)
@@ -396,7 +394,7 @@ Commands:
 - `/me learn project` — one-off learn scoped to this repo
 - `/me forget` — clear the auto-learned profile(s)
 
-Sync your global profile across machines (and edit it on the web) from the [dashboard](https://codeep.dev/dashboard): `/me sync` (or `codeep account sync`, which now carries the profile too).
+Your global profile is a plain Markdown file (`/me` shows where): copy it to another machine to use it there.
 
 ### Sub-agents (delegation)
 The agent can delegate a self-contained sub-task to a specialist **sub-agent** that runs in its own fresh context window and returns only a summary — keeping the main context small and letting each sub-task run with a tuned persona and scoped tools.
@@ -471,7 +469,7 @@ Everything else the 3.x built-ins did — write tests, refactor, fix, explain, m
 
 - **Skills** — JSON files in `~/.codeep/skills/` (below)
 - **Slash commands** — Markdown templates in `.codeep/commands/` ([Custom Slash Commands](#custom-slash-commands))
-- **Skill bundles** — `SKILL.md` packages the agent can invoke (`/skills bundles`, `/skills browse`)
+- **Skill bundles** — `SKILL.md` packages the agent can invoke (`/skills bundles`)
 
 **Skill Chaining:** Run skills in sequence with `+`, for example `/commit+my-skill` (a skill of yours).
 
@@ -670,14 +668,9 @@ every iteration and can invoke any bundle via the `invoke_skill` tool:
 - `/skills bundles` — list installed bundles
 - `/skills create-bundle <name>` — scaffold a new project skill
 - `/skills show <name>` — print the SKILL.md
-- `/skills browse [query]` — search the public marketplace
-- `/skills install <owner>/<slug>` — pull from marketplace
-- `/skills publish <name> [--public]` — share to codeep.dev
-- `/skills unpublish <owner>/<slug>` — remove your published skill
 
-**Web marketplace:** publish skills to [codeep.dev/skills](https://codeep.dev/skills)
-as public (browseable by anyone) or private (only you). Manage your published
-skills at `/dashboard/skills`.
+To share a bundle, share its folder (a git repository, a gist): whoever copies it
+into `.codeep/skills/<name>/` or `~/.codeep/skills/<name>/` has it.
 
 ### Custom Slash Commands
 Drop a Markdown file in `.codeep/commands/<name>.md` (project-scoped) or
@@ -729,8 +722,7 @@ Six built-in presets: `concise`, `verbose`, `security`, `senior-reviewer`,
 `junior-mentor`, `ship-it`. The active one persists across sessions
 (stored in `~/.codeep/config.json` as `activePersonality`).
 
-**Custom bots** — build one in **Dashboard → Agent Studio**, or drop a Markdown
-file in
+**Custom bots** — drop a Markdown file in
 `.codeep/personalities/<name>.md` (project) or
 `~/.codeep/personalities/<name>.md` (global):
 
@@ -890,114 +882,21 @@ If errors are found, the agent tries to fix them automatically (up to 3 attempts
 - Dangerous commands blocked (rm -rf /, sudo, etc.)
 - Configurable confirmation per tool — choose which agent actions require approval via `/settings`
 
-## Codeep Dashboard
+## Privacy
 
-Link your CLI to [codeep.dev](https://codeep.dev/dashboard) for a personal web dashboard with session stats, project tracking, task management, and API key sync.
+Codeep sends nothing to codeep.dev: there is no Codeep account, no telemetry and
+no usage upload. Your prompts and code go only to the provider you chose, and
+your API keys stay in your OS keychain (or, without one, in the config file on
+this machine). Besides your provider, Codeep connects only where you point it:
+`fetch_url` and `@web` to the pages you ask for, the MCP servers and the Telegram bot you configure,
+and, at each start, the npm registry to see whether a new version is out.
 
-```bash
-codeep account   # Opens browser → sign in with GitHub → CLI is linked
-```
-
-### Dashboard features
-
-- **Usage stats** — total sessions, active this week, model/provider breakdown, token usage, estimated cost per model, 30-day trend
-- **Projects** — all projects Codeep was used in, with language tag and git indicator
-- **Project archiving** — hide projects from the list with one click
-- **Tasks** — create/complete bug, feature, and task items from the web or directly from the CLI with `/tasks add` and `/tasks done`
-- **API key sync** — store provider keys securely on codeep.dev, sync to any machine in one command
-- **Personal config sync** — personalities and custom slash commands sync across machines; view and prune them on the dashboard
-- **Connected devices** — see all machines linked to your account (hostname, last seen), revoke access per device
-
-### API key sync
-
-API keys are opt-in: they stay in your OS keychain until you turn on cloud key
-sync, with `/keysync on` or from the shell. Synced keys are stored
-server-readable on codeep.dev — encrypted at rest using AES-256-GCM, with a key
-the server holds. Add keys once on the dashboard, then sync them to any machine:
-
-```bash
-codeep account sync --keys  # Turn on key sync and pull your keys — a new machine's first step
-codeep account sync         # Pull keys (when key sync is on) + config from codeep.dev → local
-codeep account push         # Push this machine's stored keys (when key sync is on) + config → codeep.dev
-```
-
-`--keys` shows the same note as `/keysync on` before turning it on, and key sync
-stays on afterwards. On a terminal, on a machine with no API key yet, `codeep
-account sync` without `--keys` asks first (No by default); a machine that
-already has a key, a script, a pipe and CI are never asked, only told the
-command to run. Keys pressed before a question appears never answer it, and
-Ctrl+C at a question cancels the sync with nothing pulled. After a pull on a
-terminal, or with `--keys`, if the provider Codeep would start on has no key
-(one in the environment counts), it switches to the first of the pulled keys'
-providers in the order `/provider` lists them, so the next `codeep` opens the
-chat rather than the provider picker. Without a system keychain the keys are
-stored in plain text in the config file, and the sync says so. `codeep account`
-offers this sync as soon as it has linked the machine.
-
-With key sync on, `codeep account push` uploads the API keys stored on this
-machine — in the system keychain, or the plain-text fallback — and never a key
-read from an environment variable; it names the providers it left out for that
-reason. `/keysync off` turns key sync off again, `codeep account purge-keys`
-deletes the keys stored on codeep.dev, and `CODEEP_NO_KEY_SYNC=1` keeps it off
-whatever the setting says.
-
-### Personal config sync
-
-`account sync` / `account push` also carry your **personalities** and **custom
-slash commands** between machines — the Markdown files in
-`~/.codeep/personalities/` and `~/.codeep/commands/`:
-
-```bash
-codeep account push   # Upload local personalities + commands to codeep.dev
-codeep account sync   # Download them onto a new machine
-```
-
-A manual `sync` treats the dashboard personality as current. When a changed
-cloud personality replaces a local file, Codeep first saves the local version
-under `~/.codeep/backups/personalities/` and then swaps the new file in
-atomically. Custom commands keep the older **additive** merge and are never
-overwritten by a pull. View and edit custom bots in **Agent Studio**, and prune
-commands under **Custom commands**, on the
-[dashboard](https://codeep.dev/dashboard).
-
-Hooks and MCP server configs are deliberately **not** synced: hooks run
-arbitrary shell, and MCP configs often embed tokens, so both stay local to each
-machine.
-
-### Privacy & telemetry
-
-Once your CLI is linked, Codeep automatically uploads usage stats (model,
-provider, token counts, estimated cost), session transcripts, `progress.md`,
-and project memory notes to power your dashboard. To opt out of **all** of these
-automatic uploads:
-
-```bash
-export CODEEP_NO_TELEMETRY=1   # also honors the cross-tool DO_NOT_TRACK=1
-```
-
-…or set it permanently in `~/.codeep/config.json`:
-
-```json
-{ "telemetry": false }
-```
-
-With telemetry off, nothing is uploaded automatically — the agent still runs
-fully and talks to your LLM provider directly. Explicit `codeep account push` /
-`account sync` commands are always under your control and are never gated by
-this flag.
-
-### Tasks
-
-Create, view, and complete tasks directly from the CLI — or manage them on the codeep.dev dashboard:
-
-```
-> /tasks                    # List pending tasks for current project (numbered)
-> /tasks add Fix login bug  # Create a new task on the dashboard
-> /tasks done 2             # Mark task #2 as done
-> /tasks delete 2           # Delete task #2 permanently
-```
-
-Tasks are loaded into the agent context so the AI sees them automatically on the next message.
+Codeep 4.0 removed the codeep.dev dashboard and everything that talked to it:
+`codeep account`, `/cloud`, `/tasks`, `/sync`, `/keysync`, `/telemetry`, `/me sync`
+and the skill marketplace (`/skills browse|install|publish|unpublish`). The
+environment variables `CODEEP_NO_TELEMETRY`, `DO_NOT_TRACK` and
+`CODEEP_NO_KEY_SYNC` are no longer needed: there is nothing left for them to
+turn off. Usage and cost stay on this machine (`/usage`, `codeep usage`).
 
 ## Commands
 
@@ -1038,7 +937,6 @@ The [provider wizard](docs/PROVIDER-WIZARD.md) edits an **existing** file. An em
 |---------|-------------|
 | `/sessions` | List and load saved sessions |
 | `/sessions delete <name>` | Delete a specific session |
-| `/cloud` | List and resume sessions synced from other devices |
 | `/rename <name>` | Rename current session |
 | `/recall <query>` | Search across all saved sessions (`--resume` loads the top match, `--summarize` recaps) |
 | `/export` | Export chat to MD/JSON/TXT format |
@@ -1130,24 +1028,10 @@ Pushing, pulling, branching, stashing and amending are requests to the agent ("p
 | `/c`, `/d` | Shortcuts (`/c` = `/commit`, `/d` = `/docs`) |
 | `/commit+my-skill` | Skill chaining (run several skills, built-in or your own) |
 
-### Cloud Dashboard
-
-| Command | Description |
-|---------|-------------|
-| `/tasks` | List pending tasks for current project (numbered) |
-| `/tasks add <title>` | Create a new task on the dashboard |
-| `/tasks done <n>` | Mark task #n as done |
-| `/tasks delete <n>` | Delete task #n permanently |
-| `/keysync [on\|off]` | Show or switch syncing API keys to codeep.dev. Off by default: keys stay in your OS keychain, and synced keys are stored server-readable on codeep.dev. When on, `codeep account push` uploads the keys stored on this machine (never ones read from environment variables). From the shell: `codeep account sync --keys` |
-
 **CLI commands (outside chat):**
 
 | Command | Description |
 |---------|-------------|
-| `codeep account` | Link CLI to codeep.dev (GitHub OAuth) |
-| `codeep account sync` | Pull personalities + commands + profile from codeep.dev → local, and API keys when cloud key sync is on (on a terminal, on a machine with no API key yet, it asks to turn it on) |
-| `codeep account sync --keys` | The same, turning cloud key sync on to pull your API keys — on a new machine, the step before the first `codeep` |
-| `codeep account push` | Push local personalities + commands + profile → codeep.dev, and, when cloud key sync is on, the API keys stored on this machine — never ones read from environment variables |
 | `codeep usage [--json] [--days N]` | What Codeep used, from the usage ledger on this machine: a short table, or with `--json` one JSON document (`schemaVersion` 1) for scripts and widgets. No API key, no network. See [`codeep usage`](#codeep-usage) |
 | `codeep review [files…]` | Offline, deterministic code review for CI — markdown or `--json`, `--fail-on <error\|warning\|info\|none>` sets the exit code. No API key needed. |
 | `codeep -- <prompt>` | Start a new session and send `<prompt>` as its first message (also `-p <prompt>` / `--prompt <prompt>`). Everything after `--` is the prompt, so `codeep -- review` asks the model rather than running `codeep review`, and a leading `/` is sent as text, not run as a slash command. Startup's own questions come first: the project and access questions without `--yolo`, and with or without it, trusting a workspace's own MCP servers the first time. |
@@ -1311,7 +1195,6 @@ The rows, in the order `/settings` shows them. The OpenRouter rows are shown onl
 | Auto-Commit on New Branch | Off | Create new branch for agent commits |
 | Agent Max Fix Attempts | 1 | Max attempts to auto-fix errors when Auto-Verify is enabled. More than 1 usually means the agent is stuck — bail and let the user decide. |
 | Agent Interactive Mode | On | A vague task gets clarifying questions before the run |
-| Sync API Keys to Cloud (server-readable) | Off | `On (push/sync to codeep.dev)` also stores your API keys in your Codeep account; `Off (keychain only)` keeps them on this computer |
 | Desktop notifications | Auto | On Linux with `notify-send` installed (the row is not shown elsewhere): a desktop notification when a run ends after 30 seconds, or an approval or a question has waited 10 — see [Desktop notifications](#desktop-notifications). Not set, it is On on [Omarchy](https://omarchy.org) and Off elsewhere; `On` and `Off` are what you chose, and win. |
 | Follow Omarchy theme | On | On [Omarchy](https://omarchy.org) only (the row is not shown elsewhere): paint Codeep's own colours — the brand red, the greys, the code colours — from the current Omarchy theme, and switch with it while Codeep runs. `Off` keeps Codeep's colours. Codeep only reads `~/.local/state/omarchy/current/theme/colors.toml`, and watches it for the next switch. |
 | Show in Omarchy's Agents panel | On | On [Omarchy](https://omarchy.org) only (the row is not shown elsewhere): list Codeep in the bar's Agents panel, from a record of its usage counts — see [Omarchy's Agents panel](#omarchys-agents-panel). `Off` removes the record. |

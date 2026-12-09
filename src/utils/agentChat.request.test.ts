@@ -39,7 +39,6 @@ vi.mock('./projectIntelligence', () => ({
   loadProjectIntelligence: vi.fn(() => null),
   generateContextFromIntelligence: vi.fn(() => ''),
 }));
-vi.mock('./codeepCloud', () => ({ syncProgress: vi.fn(), generateProjectId: vi.fn(() => 'p') }));
 // the opt-in native Ollama transport (step 3.3f K5): the calls are counted, nothing is sent
 vi.mock('../api/ollamaNative', () => ({
   streamOllamaNativeChat: vi.fn(async () => ({ text: 'native', toolCalls: [], promptTokens: 3, completionTokens: 4 })),

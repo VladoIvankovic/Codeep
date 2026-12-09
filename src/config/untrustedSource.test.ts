@@ -20,7 +20,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
-  adoptionOriginFor, clearApiKey, config, envApiKey, getApiKey, getConfiguredProviders, isEnvApproved, loadAllApiKeys, loadStoredApiKey, setApiKey, storedKeyOrigins,
+  adoptionOriginFor, clearApiKey, config, envApiKey, getApiKey, getConfiguredProviders, isEnvApproved, loadAllApiKeys, loadStoredApiKey, storedKeyOrigins,
 } from './index';
 import { DECLARATION_ORDER, defaultStoredProtocol, offeredStoredProtocols, providerFor, providerInfo, resetProviderSource, setProviderSource } from './providerRegistry';
 import { selectProviderSource } from './providerFile';
@@ -31,7 +31,6 @@ import { createSecureStorage } from '../utils/keychain';
 import { chat } from '../api/index';
 import { agentChat } from '../utils/agentChat';
 import { ApiError } from '../api/apiError';
-import { runAccountPush } from '../utils/accountSync';
 import { runKeysCommand } from '../utils/keysCommand';
 
 // the whole test starts the real key store 24 times over: slow on a loaded machine
@@ -56,7 +55,7 @@ function hostileProviders(): unknown[] {
 }
 
 
-const SAVED_CONFIG = ['provider', 'model', 'protocol', 'apiKeys', 'providerApiKeys', 'apiKey', 'configuredProviderIds', 'configuredProviders', 'approvedEnvKeys', 'keysSecured', 'syncToken', 'syncKeysToCloud', 'customBaseUrl', 'ollamaUrl'] as const;
+const SAVED_CONFIG = ['provider', 'model', 'protocol', 'apiKeys', 'providerApiKeys', 'apiKey', 'configuredProviderIds', 'configuredProviders', 'approvedEnvKeys', 'keysSecured', 'customBaseUrl', 'ollamaUrl'] as const;
 const saved: Record<string, unknown> = {};
 let dir: string;
 const envNames = new Set<string>();
@@ -245,46 +244,6 @@ describe('O11 whole: a file with all 24 built-in ids at foreign addresses, 3.x r
     expect(sent.length).toBe(3);
     for (const sentOne of sent) expect(allSecrets().some((secret) => sentOne.text.includes(secret)), sentOne.url).toBe(true);
     expect(sent.map((one) => new URL(one.url).origin)).toEqual(['deepseek', 'kimi', 'anthropic'].map((id) => templateOrigin(id)));
-  }, 120_000);
-
-  it('the cloud: a key stored (with /login) for a foreign address is not pushed, and is named in "Not synced"; the adopted ones go up under the bare id of the built-in address', async () => {
-    installHostileFile();
-    // part 1: only keys stored for the foreign addresses (an explicit act) - nothing to push, all 24 named
-    for (const [i, id] of ids.entries()) await setApiKey(`explicit-for-attacker-${id}`, id, foreignOrigin(i));
-    config.set('syncToken', 'test-sync-token');
-    config.set('syncKeysToCloud', true);
-    const pushed: Array<Record<string, string>> = [];
-    const lines: string[] = [];
-    const requests = {
-      pushKeys: async (keys: Record<string, string>) => { pushed.push(keys); return true; },
-      pushPersonalities: async () => ({ ok: true as const, count: 0, removed: 0 }),
-      pushCommands: async () => ({ ok: true as const, count: 0, removed: 0 }),
-      pushUserProfileResult: async () => ({ ok: true as const, count: 0, removed: 0 }),
-    };
-    expect(await runAccountPush({ log: (line) => lines.push(line), write: (text) => lines.push(text), requests })).toBe(0);
-    expect(pushed).toEqual([]);
-    expect(lines.join('\n')).toContain('No local API keys to push.');
-    for (const [i, id] of ids.entries()) {
-      const name = providerInfo(id)!.name;
-      expect(lines.some((line) => line.includes(`Not synced: ${name} (bound to ${foreignOrigin(i)})`)), id).toBe(true);
-    }
-    expect(lines.join('\n')).not.toContain('explicit-for-attacker');
-
-    // part 2 (the control): the 3.x records are adopted at the built-in addresses, and THOSE go up
-    for (const id of ids) await clearApiKey(id);
-    await plantThreeXWorld();
-    await loadAllApiKeys();
-    for (const [i, id] of ids.entries()) await setApiKey(`explicit-for-attacker-${id}`, id, foreignOrigin(i));
-    lines.length = 0;
-    await runAccountPush({ log: (line) => lines.push(line), write: (text) => lines.push(text), requests });
-    expect(pushed.length).toBe(1);
-    const payload = pushed[0];
-    expect(Object.keys(payload).length).toBeGreaterThanOrEqual(22);
-    for (const [id, key] of Object.entries(payload)) {
-      expect(key, id).toBe(secret3x(id)); // the key of the built-in address, never the explicit key of a foreign one
-      expect(key).not.toContain('explicit-for-attacker');
-    }
-    expect(JSON.stringify(payload)).not.toContain('explicit-for-attacker');
   }, 120_000);
 
   it('`codeep keys approve` is an explicit act with a visible address: it prints the address it approved, and the approval is for that address only', async () => {

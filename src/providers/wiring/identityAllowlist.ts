@@ -18,8 +18,8 @@
  *   12-ollama-placeholder   SCHEMA 21 #12                 the picker model list of Ollama has no placeholder
  *   20q11-key-link          SCHEMA 20 Q11 (spec G4)       a link to get a key has no referral or tracking query (exactly z.ai and minimax)
  *   login-flag-absent       (representation)              `noApiKey` of a login item is false where it was absent
- * Step 3.4. Entry:
- *   34-pull-bound-records     (3.4 spec L6, L13)          a key sync no longer re-writes the 3.x index `configuredProviderIds`, and skips (and counts) a pulled key under an id that is no built-in template
+ * Step 3.4. Entry, RETIRED in 4.0 with `codeep account` (O16):
+ *   34-pull-bound-records     (3.4 spec L6, L13)          a key sync no longer re-wrote the 3.x index `configuredProviderIds`; its cases (kind pick) left identity.json with the command
  * Step 3.3e. Entries:
  *   12-target-stand-in-key  SCHEMA 21 #12 (3.3e spec E4)  the snapshot of Ollama and of the custom endpoint carries no stand-in key (`ollama`) any more
  *   3-target-no-entry-auth  (3.3e spec E3/H3)             the OpenAI-protocol snapshot of `anthropic`, which has no such entry, carries the auth mode of the entry it starts on
@@ -34,6 +34,8 @@
  *   35c1-model-menu-fetched     (3.5c1 O7 (a)-(j), texts) /model over the four providers with `models.endpoint`: one set of texts with the provider's name; a failure shows the listed models
  *                                                       (ModelScope, OpenRouter) or one sentence with the URL, the reason and the two ways out (custom, Ollama); the URLs do not move
  *   35c1-model-menu-unavailable (3.5c1 O7, review F09)  /model for a stored provider the source does not have: a sentence instead of an empty picker
+ * Codeep 4.0 (O16: no codeep.dev account, dashboard or telemetry). Entry:
+ *   o16-status-account-line     (4.0 O16)               /status loses its one Account line (`not linked — run: codeep account`); the rest of the text stays to the character
  * Step 3.5c3b (L1; the fields of one item, as 20q11-key-link and login-flag-absent, with a field pattern of its own so the three never accept the same difference). Entry:
  *   35c3-login-key-origin       (3.5c3b L1, L2)         a /login item gains `keyOrigin` (the written-out origin of each of the 24 built-ins in the two login cells) and, for the
  *                                                       custom endpoint alone, `keyOptional: true`; nothing else of the case moves
@@ -42,8 +44,6 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CellDifference, Cells, ISpec, Kind } from './identity';
-import { KEY_SETS } from './identity';
-import { CATALOGUE as BUILT_IN_IDS } from './addressAllowlist';
 
 export interface Allowance {
   id: string;
@@ -137,38 +137,6 @@ function acceptsKeyLink(d: CellDifference): boolean {
   return at !== null && at[3] === 'subscribeUrl' && loginItemId(d) !== null && isQueryStripped(d.old, d.new);
 }
 
-/**
- * Step 3.4 (L6, L13): `codeep account sync --keys` stores each pulled key through `setApiKey`. Two things differ from 3.14.0, and the WHOLE new case must be the old
- * one with exactly these two applied (the exit code, what was asked, every other line and every other write are the same):
- *   - the 3.x index `configuredProviderIds` is no longer written (the slots go to `configuredProviders`, which is not a key of this corpus);
- *   - a pulled key under an id that is no built-in template (an id this version has no address for) is not stored: the count of "synced" keys drops by those, and one line
- *     says how many were skipped ("Skipped N key(s) for providers this version has no address for."), right after the "synced" line.
- */
-function acceptsPullBoundRecords(d: CellDifference): boolean {
-  // (a prototype-named provider is judged by 15-prototype-providers: its case must equal the unknown provider's, which this entry judges)
-  if (d.spec.kind !== 'pick' || d.spec.cls === 'prototype') return false;
-  const pulled = KEY_SETS[d.spec.scenario];
-  if (!pulled) return false;
-  const before = asRecord(d.oldCells);
-  const after = asRecord(d.newCells);
-  if (!Array.isArray(before.writes) || !Array.isArray(before.lines) || !Array.isArray(after.writes)) return false;
-  const usable = pulled.filter((id) => !PROTOTYPE_NAMES.has(id));
-  const unbound = usable.filter((id) => !BUILT_IN_IDS.includes(id)).length;
-  const writes = before.writes.filter((w) => !(Array.isArray(w) && w[0] === 'configuredProviderIds'));
-  const lines = [...(before.lines as string[])];
-  const at = lines.findIndex((line) => /^ synced \d+ keys?\.$/.test(line));
-  if (at < 0) return false;
-  const total = Number(/\d+/.exec(lines[at])![0]);
-  if (total !== usable.length) return false;
-  const kept = total - unbound;
-  lines[at] = ` synced ${kept} key${kept === 1 ? '' : 's'}.`;
-  if (unbound > 0) lines.splice(at + 1, 0, `  Skipped ${unbound} key${unbound === 1 ? '' : 's'} for providers this version has no address for.`);
-  if (writes.length === before.writes.length && unbound === 0) return false; // nothing to excuse
-  const expected = { ...before, writes, lines };
-  const sorted = (c: Record<string, unknown>): string => JSON.stringify(Object.keys(c).sort().map((k) => [k, c[k]]));
-  return sorted(expected) === sorted(after);
-}
-
 // ---- step 3.5c3b: the two fields a login item gains (L1). A field regex and an item reader of their own: the two entries above keep theirs.
 
 const LOGIN_KEY_FIELD = /^calls\[(\d+)\]\[1\]\[(\d+)\]\.(keyOrigin|keyOptional)$/;
@@ -247,6 +215,17 @@ export function acceptsTargetNoEntryAuth(d: CellDifference): boolean {
   return d.oldCells.apiKey === d.newCells.apiKey && Object.keys(d.newCells).sort().join(',') === 'apiKey,authHeader';
 }
 
+/** The /status line 3.14.0 showed for a machine with no codeep.dev link, as the corpus recorded it (written out, not read from the code). */
+export const STATUS_ACCOUNT_LINE = '\n**Account**    not linked — run: codeep account';
+/** 4.0 (O16): /status has no Account line. The new text is exactly the recorded one with that one line taken out, and nothing else moves. */
+export function acceptsStatusAccountLine(d: CellDifference): boolean {
+  if (d.spec.kind !== 'status' || d.field !== 'calls[0][1]') return false;
+  if (typeof d.old !== 'string' || typeof d.new !== 'string') return false;
+  const at = d.old.indexOf(STATUS_ACCOUNT_LINE);
+  if (at < 0 || d.old.indexOf(STATUS_ACCOUNT_LINE, at + 1) >= 0) return false;
+  return d.old.slice(0, at) + d.old.slice(at + STATUS_ACCOUNT_LINE.length) === d.new;
+}
+
 export const ALLOWANCES: readonly Allowance[] = [
   {
     id: '15-prototype-providers',
@@ -299,14 +278,6 @@ export const ALLOWANCES: readonly Allowance[] = [
     mustHitKinds: ['target'],
   },
   {
-    id: '34-pull-bound-records',
-    schema: '3.4 spec L6, L13',
-    reason: 'A key sync that stores the pulled keys no longer re-writes the 3.x index `configuredProviderIds` (SCHEMA 16.2: the index of slots `configuredProviders` replaces it as the source of truth), and stores a pulled key only for a built-in template, at its origin (SCHEMA 16.2, Q9): a key under an id this version has no address for is skipped and counted on one line. The rest of the case is the same',
-    accepts: (d) => acceptsPullBoundRecords(d),
-    mustHitProviders: ['z.ai'],
-    mustHitKinds: ['pick'],
-  },
-  {
     id: 'login-flag-absent',
     schema: 'representation',
     reason: 'A login item says `noApiKey: false` where 3.14.0 left the field out for a provider that needs a key; every reader tests it for truth (loginFlow.ts, handlers.ts), so nothing a user sees changes',
@@ -355,6 +326,14 @@ export const ALLOWANCES: readonly Allowance[] = [
     accepts: (d) => acceptsUnavailableMenu(d),
     mustHitProviders: ['no-such-provider', '', ' ', 'Z.AI', 'anthropic '],
     mustHitKinds: ['modelmenu'],
+  },
+  {
+    id: 'o16-status-account-line',
+    schema: '4.0 O16 (no codeep.dev account)',
+    reason: '/status has no Account line: there is no codeep.dev account to link, and `codeep account` only says it was removed. The text is exactly the recorded one with that one line taken out',
+    accepts: (d) => acceptsStatusAccountLine(d),
+    mustHitProviders: ['z.ai', 'anthropic', 'ollama', 'custom', 'no-such-provider', ''],
+    mustHitKinds: ['status'],
   },
 ];
 

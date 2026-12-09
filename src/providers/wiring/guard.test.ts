@@ -320,8 +320,8 @@ describe('the tree', () => {
       // 3.3b
       'src/utils/costReport.ts', 'src/utils/agent.ts', 'src/renderer/agentExecution.ts', 'src/renderer/commands/helpers.ts', 'src/config/index.ts',
       'src/utils/personalities.ts', 'src/config/providerRegistry.ts',
-      // 3.3c
-      'src/utils/accountSync.ts', 'src/utils/usageReport.ts', 'src/renderer/omarchyAgents.ts', 'src/api/requestTarget.ts', 'src/utils/mcpIntegration.ts',
+      // 3.3c (accountSync.ts is gone in 4.0, O16)
+      'src/utils/usageReport.ts', 'src/renderer/omarchyAgents.ts', 'src/api/requestTarget.ts', 'src/utils/mcpIntegration.ts',
     ]) {
       expect(scanned, file).toContain(file);
     }

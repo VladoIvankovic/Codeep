@@ -52,10 +52,6 @@ vi.mock('./keychain', () => {
   };
 });
 
-vi.mock('./codeepCloud', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./codeepCloud')>();
-  return { ...actual, syncProgress: () => {} };
-});
 
 vi.mock('./history', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./history')>();

@@ -42,10 +42,6 @@ vi.mock('../../utils/tokenTracker', async (importOriginal) => {
     recordTokenUsage: (...args: unknown[]) => { usageState.calls.push(args); },
   };
 });
-vi.mock('../../utils/codeepCloud', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../utils/codeepCloud')>()),
-  syncProgress: () => {},
-}));
 vi.mock('../../utils/usageLedger', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../utils/usageLedger')>()),
   recordUsageInLedger: () => {},

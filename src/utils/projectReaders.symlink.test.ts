@@ -25,7 +25,6 @@ import { loadMcpServerConfigSplit, removeProjectMcpServer } from './mcpConfig';
 import { loadReviewConfig } from './reviewConfig';
 import { listInstalledHooks, runHook } from './hooks';
 import { createCheckpoint, listCheckpoints, loadCheckpoint } from './checkpoints';
-import { readRawSkillMd } from './skillBundlesCloud';
 import { config, getSessionInfo, listSessionsWithInfo, loadSession, removeProjectPermission, renameSession, saveSession } from '../config/index';
 
 let base: string;
@@ -386,24 +385,6 @@ describe('the legacy .codeep/config.json (read only to remove an old permission 
     symlinkSync(p('real-config.json'), p('.codeep', 'config.json'));
     removeProjectPermission(root);
     expect(readFileSync(p('real-config.json'), 'utf8')).toBe(grant());
-  });
-});
-
-describe('a project skill\'s raw SKILL.md', () => {
-  it('is read when it is a regular file and not when it is a link', () => {
-    mkdirSync(p('.codeep', 'skills', 'helper'), { recursive: true });
-    writeFileSync(p('.codeep', 'skills', 'helper', 'SKILL.md'), 'RAW_SKILL');
-    expect(readRawSkillMd(root, 'helper')).toBe('RAW_SKILL');
-
-    rmSync(p('.codeep', 'skills', 'helper', 'SKILL.md'));
-    writeFileSync(out('SKILL.md'), SECRET);
-    symlinkSync(out('SKILL.md'), p('.codeep', 'skills', 'helper', 'SKILL.md'));
-    expect(readRawSkillMd(root, 'helper')).toBeNull();
-
-    rmSync(p('.codeep', 'skills', 'helper', 'SKILL.md'));
-    writeFileSync(p('inside-skill.md'), 'INSIDE_SKILL');
-    symlinkSync(p('inside-skill.md'), p('.codeep', 'skills', 'helper', 'SKILL.md'));
-    expect(readRawSkillMd(root, 'helper')).toBeNull();
   });
 });
 

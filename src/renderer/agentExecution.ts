@@ -26,8 +26,7 @@ import { alwaysAllowLabel, sessionPermissionMemory } from '../utils/permissionSc
 import { ProjectContext } from '../utils/project';
 import { config, autoSaveSession, getCurrentSessionId } from '../config/index';
 import { agentConfirmationMode, agentInteractiveMode } from './agentConfirmation';
-import { reportStats, syncSession, generateProjectId } from '../utils/codeepCloud';
-import { getGitStatus, isGitRepository } from '../utils/git';
+import { getGitStatus } from '../utils/git';
 import { getRecordCount } from '../utils/tokenTracker';
 import { getCostBreakdown } from '../utils/costReport';
 import { recordPromptInLedger } from '../utils/usageLedger';
@@ -707,43 +706,20 @@ export async function executeAgentTask(
       autoSaveSession(app.getMessages(), ctx.projectPath, ctx.getSessionId!());
     }
 
-    // Report stats to codeep.dev (fire-and-forget, only if github_id is set)
-    const { getCurrentVersion } = await import('../utils/update.js');
-    // Auto-name from the task if no display name is set yet.
-    //
-    // The derived name is kept in a local rather than read back off ctx.
-    // makeCtx() copies sessionDisplayName by value, so setSessionDisplayName
-    // updates the module's variable while this object keeps the undefined it
-    // was built with — and reading it one line after calling the setter always
-    // returned nothing. Everything downstream then fell back to the session id,
-    // so a run reported itself to the dashboard, and announced itself on
-    // Telegram, as "session-2026-09-02-ddc1f13c" instead of its task.
     // What THIS run was asked to do. The session name below is the first task's
     // and stays put, which is right for a session and wrong for one run inside
     // it: the second task in a session would otherwise announce itself on
     // Telegram under the first one's name.
     const runLabel = shortLabel(task) || sessionId;
 
-    let displayName = ctx.sessionDisplayName;
-    if (!displayName) {
-      displayName = shortLabel(task);
-      // Naming the conversation on screen after this run would be wrong
-      // once it is a different one.
-      if (!switched) ctx.setSessionDisplayName?.(displayName);
-    }
-    if (!displayName) displayName = sessionId;
-    if (!switched) {
-      syncSession({
-        sessionId,
-        sessionName: displayName,
-        projectName: ctx.projectContext?.name,
-        projectId:   ctx.projectPath ? generateProjectId(ctx.projectPath) : undefined,
-        messages: app.getMessages(),
-      });
-    }
-    // Report per-model so tokens are attributed to the correct model/provider
-    // even if the user switched model mid-session. Only this run's delta
-    // (since tokenReportStart) is reported; the cumulative store is preserved.
+    // Auto-name the conversation from the task if it has no name yet.
+
+    // Naming the conversation on screen after this run would be wrong once it
+    // is a different one.
+    if (!ctx.sessionDisplayName && !switched) ctx.setSessionDisplayName?.(shortLabel(task));
+    // Per model, so tokens are attributed to the right model and provider even
+    // if the model changed mid-session. Only this run's delta (since
+    // tokenReportStart); the cumulative store is preserved.
     const costBreakdown = getCostBreakdown(tokenReportStart);
 
     // Told once the run is over, and only when it ran long enough that you
@@ -778,39 +754,6 @@ export async function executeAgentTask(
         }
       }
     }
-    const sharedFields = {
-      fromPhone: startedFromPhone,
-      sessionId,
-      sessionName: displayName,
-      messageCount: app.getMessages().length,
-      cliVersion: getCurrentVersion(),
-      projectName: ctx.projectContext?.name,
-      projectId:   ctx.projectPath ? generateProjectId(ctx.projectPath) : undefined,
-      language: ctx.projectContext?.type,
-      isGit: isGitRepository(process.cwd()),
-    };
-    if (costBreakdown.length > 0) {
-      for (const entry of costBreakdown) {
-        reportStats({
-          ...sharedFields,
-          model: entry.model,
-          provider: entry.provider,
-          inputTokens: entry.promptTokens || undefined,
-          outputTokens: entry.completionTokens || undefined,
-          cacheCreationTokens: entry.cacheCreationTokens || undefined,
-          cacheReadTokens: entry.cacheReadTokens || undefined,
-          estimatedCost: entry.estimatedCost || undefined,
-        });
-      }
-    } else {
-      // No token data (e.g. provider doesn't report usage) — fall back to config model
-      reportStats({
-        ...sharedFields,
-        model: config.get('model'),
-        provider: config.get('provider'),
-      });
-    }
-
   } catch (error) {
     const err = error as Error;
     outcome = 'failed';

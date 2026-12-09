@@ -15,16 +15,17 @@
  */
 
 /**
- * The 64 command names removed in 4.0 (`protocol` since step 3.5c1: the protocol is part of the provider, `/provider use <id> <protocol>`; `openrouter` since
- * step 3.5c3a: OpenRouter's routing preferences are rows of /settings while an OpenRouter provider is in use).
+ * The 70 command names removed in 4.0 (`protocol` since step 3.5c1: the protocol is part of the provider, `/provider use <id> <protocol>`; `openrouter` since
+ * step 3.5c3a: OpenRouter's routing preferences are rows of /settings while an OpenRouter provider is in use; `account`, `cloud`, `keysync`, `sync`,
+ * `tasks` and `telemetry` with the codeep.dev account and dashboard, O16/O17).
  */
 export const REMOVED_COMMANDS: readonly string[] = [
-  'add', 'amend', 'api', 'api-docs', 'apply', 'branch', 'build', 'changelog', 'ci',
-  'cleanup', 'commands', 'component', 'context-clear', 'context-load', 'context-save', 'copy', 'cost',
+  'account', 'add', 'amend', 'api', 'api-docs', 'apply', 'branch', 'build', 'changelog', 'ci',
+  'cleanup', 'cloud', 'commands', 'component', 'context-clear', 'context-load', 'context-save', 'copy', 'cost',
   'coverage', 'crud', 'debug', 'deploy', 'docker', 'drop', 'e2e', 'env', 'explain', 'fix', 'form',
-  'git-commit', 'hook', 'insights', 'k8s', 'log', 'migrate', 'mock', 'modernize',
+  'git-commit', 'hook', 'insights', 'k8s', 'keysync', 'log', 'migrate', 'mock', 'modernize',
   'monitor', 'nginx', 'openrouter', 'optimize', 'page', 'paste', 'pr', 'profile', 'protocol', 'publish', 'pull', 'push', 'readme',
-  'refactor', 'release', 'search', 'security', 'service', 'split', 'stash', 'stats', 'terraform', 'test',
+  'refactor', 'release', 'search', 'security', 'service', 'split', 'stash', 'stats', 'sync', 'tasks', 'telemetry', 'terraform', 'test',
   'test-fix', 'translate', 'types', 'unstash', 'web-cache',
 ];
 
@@ -48,6 +49,12 @@ const REDIRECTS: Readonly<Record<string, string>> = {
   add: '/add was removed in Codeep 4.0. Type @path in your message to attach a file.',
   drop: '/drop was removed in Codeep 4.0. Files are attached per message with @path, so there is nothing to drop.',
   protocol: '/protocol was removed in Codeep 4.0: the protocol is part of the provider. Run /provider use <id> <protocol>, for example /provider use z.ai anthropic.',
+  account: '/account was removed in Codeep 4.0: there is no codeep.dev account any more, and Codeep sends nothing to codeep.dev. Your API keys stay in your keychain.',
+  cloud: '/cloud was removed in Codeep 4.0: sessions are no longer synced to codeep.dev. Your sessions on this machine are in /sessions.',
+  keysync: '/keysync was removed in Codeep 4.0: API keys are never sent to codeep.dev. They stay in your keychain.',
+  sync: '/sync was removed in Codeep 4.0: nothing is synced to codeep.dev any more. Learned preferences and profiles stay on this machine.',
+  tasks: '/tasks was removed in Codeep 4.0 with the codeep.dev dashboard.',
+  telemetry: '/telemetry was removed in Codeep 4.0: Codeep sends no telemetry at all, so there is nothing to turn off.',
   openrouter: "/openrouter was removed in Codeep 4.0: OpenRouter's routing preferences are rows of /settings while an OpenRouter provider is in use.",
 };
 
