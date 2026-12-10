@@ -177,6 +177,8 @@ describe('the agent screen while the model is working', () => {
 
     // While the tool runs, its label is the current action.
     expect(line(seen.running, 'Listing:')).toContain('plugins');
+    expect(line(seen.running, 'Deep Bot')).toContain('Working');
+    expect(line(seen.waiting, 'Deep Bot')).toContain('Thinking');
     // Once it has finished, nothing is being listed.
     expect(seen.waiting.join('\n')).not.toContain('Listing:');
     expect(line(seen.waiting, 'Waiting for the model')).not.toBe('');
@@ -348,6 +350,22 @@ describe('the stages of a second request', () => {
   });
 });
 
+describe('the agent outcome on returning to chat', () => {
+  it.each([
+    [done, 'Complete'],
+    [{ ...done, success: false, error: 'failed' }, 'Error'],
+    [{ ...done, success: false, interrupted: 'iteration_limit' }, 'Paused'],
+    [{ ...done, success: false, aborted: true }, 'Ready'],
+  ] as const)('reports the real result, including after final cleanup: %j → %s', async (result, label) => {
+    const app = makeApp();
+    vi.mocked(runAgent).mockResolvedValue(result);
+    await executeAgentTask('inspect the project', false, makeCtx(app));
+    Object.assign((app as unknown as { screen: ScreenBuffer }).screen, { width: 80, height: 24 });
+    App.prototype.render.call(app);
+    expect(rows(app)[21]).toContain(`Deep Bot · ${label}`);
+  });
+});
+
 describe('the spinner is a tile', () => {
   /** The colour a terminal ends up painting a cell in: the last foreground escape of its style. */
   const lastForeground = (style: string): string | undefined => [...style.matchAll(/\x1b\[38;[0-9;]*m/g)].pop()?.[0];
@@ -369,7 +387,7 @@ describe('the spinner is a tile', () => {
     }
   });
 
-  it('paints the glyph of the Thinking line in the tile of its frame, and the message in the brand red', () => {
+  it('paints the Thinking line and its spinner in processing amber', () => {
     const app = makeApp();
     Object.assign(app as unknown as Record<string, unknown>, { isLoading: true, spinnerFrame: 4 });
     const screen = (app as unknown as { screen: { width: number; height: number } }).screen;
@@ -377,8 +395,8 @@ describe('the spinner is a tile', () => {
     (app as unknown as { renderInput: (y: number, w: number) => void }).renderInput(0, 80);
     const row = bufferOf(app)[0];
     expect(row[0].char).toBe(SPINNER_FRAMES[4]);
-    expect(lastForeground(row[0].style)).toBe(palette.tileTeal);
+    expect(lastForeground(row[0].style)).toBe(palette.warning);
     expect(row.slice(2, 10).map(c => c.char).join('')).toBe('Thinking');
-    expect(lastForeground(row[2].style)).toBe(palette.primary);
+    expect(lastForeground(row[2].style)).toBe(palette.warning);
   });
 });

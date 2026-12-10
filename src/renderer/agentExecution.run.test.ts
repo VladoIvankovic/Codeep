@@ -420,7 +420,7 @@ describe('Telegram key wait at agent startup', () => {
     expect(await run).toBe('aborted'); // no timer advancement
     expect(ctx.isAgentRunning()).toBe(false);
     expect(ctx.abortController).toBeNull();
-    expect(display.mock.calls).toEqual([[true], [false]]);
+    expect(display.mock.calls).toEqual([[true], [false, 'ready']]);
     reject(new Error('late credential error'));
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(runAgent).not.toHaveBeenCalled();

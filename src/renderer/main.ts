@@ -7,6 +7,8 @@
  */
 
 import { App, Message } from './App';
+import { compactMark } from './components/mascot';
+import { terminalStyle } from './ansi';
 import { StatusInfo } from './components/Status';
 import { runLoginFlow } from './loginFlow';
 import { firstRunProviders } from './firstRunProviders';
@@ -420,10 +422,10 @@ async function handleSubmit(message: string): Promise<void> {
     app.endStreaming();
     autoSaveSession(app.getMessages(), projectPath, sessionId);
   } catch (error) {
-    app.endStreaming();
     const err = error as Error & { name: string };
+    app.endStreaming(err.name === 'AbortError' ? 'ready' : 'error');
     if (err.name === 'AbortError') return;
-    app.notify(`Error: ${err.message}`, 5000);
+    app.notifyWarn(`Error: ${err.message}`, 5000);
   }
 }
 
@@ -439,10 +441,7 @@ async function handleSubmit(message: string): Promise<void> {
 function submitAsTyped(text: string): void {
   app.addMessage({ role: 'user', content: text });
   app.setLoading(true);
-  void handleSubmit(text).catch(err => {
-    app.notify(`Error: ${err.message}`);
-    app.setLoading(false);
-  });
+  void handleSubmit(text).catch(err => app.submissionFailed(err));
 }
 
 // ─── Command bridge ───────────────────────────────────────────────────────────
@@ -580,8 +579,10 @@ export async function main(): Promise<void> {
     process.exit(0);
   }
   if (launch.kind === 'help') {
+    // Keep redirected help (and machine-readable commands such as --version) plain.
+    const mark = process.stdout.isTTY ? terminalStyle(process.stdout.getColorDepth?.() ?? 4)(compactMark()) + ' ' : '';
     console.log(`
-Codeep - AI-powered coding assistant TUI
+${mark}Codeep - AI-powered coding assistant TUI
 
 Usage:
   codeep              Start interactive chat

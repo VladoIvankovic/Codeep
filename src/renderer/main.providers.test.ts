@@ -338,7 +338,7 @@ describe('the TUI: the source is chosen before any key is loaded', () => {
         writeFileSync(path, JSON.stringify({ ...shared, ...(field === 'provider' ? { provider: 'beta' } : { protocol: 'anthropic' }) }));
         await submit('do not forward this message');
         expect(urls).toHaveLength(1);
-        expect(called('notify').at(-1)?.args[0]).toContain('/provider');
+        expect(called('notifyWarn').at(-1)?.args[0]).toContain('/provider');
       } finally {
         release(); await first;
       }
@@ -381,7 +381,7 @@ describe('the TUI: the source is chosen before any key is loaded', () => {
         await vi.waitFor(() => expect(load).toHaveBeenCalledWith('beta', 'https://beta.example'));
         await submit('not while switching');
         expect(sent).toHaveLength(0);
-        expect(called('notify').at(-1)?.args[0]).toMatch(/update in progress/i);
+        expect(called('notifyWarn').at(-1)?.args[0]).toMatch(/update in progress/i);
       } finally {
         finishRead?.('');
         await switching;

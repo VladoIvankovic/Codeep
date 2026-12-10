@@ -547,7 +547,7 @@ export async function handleCommand(
             undefined,
             ctx.projectContext,
             undefined,
-          ).then(() => ctx.app.endStreaming()).catch(() => ctx.app.endStreaming());
+          ).then(() => ctx.app.endStreaming()).catch(() => ctx.app.endStreaming('error'));
         });
       });
       break;
@@ -665,7 +665,7 @@ Format: use headers per category, only include categories where you found issues
             undefined,
             ctx.projectContext,
             undefined,
-          ).then(() => ctx.app.endStreaming()).catch(() => ctx.app.endStreaming());
+          ).then(() => ctx.app.endStreaming()).catch(() => ctx.app.endStreaming('error'));
         });
       });
       break;

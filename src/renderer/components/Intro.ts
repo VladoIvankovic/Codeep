@@ -1,19 +1,11 @@
 /**
- * Intro animation component - matches Ink version style
+ * The animated and static terminal signatures.
  */
 
 import { Screen } from '../Screen';
-import { style } from '../ansi';
-import { PRIMARY_COLOR, LOGO_LINES as LOGO } from './uiConstants';
-import {
-  MASCOT_FRAMES,
-  layoutLogoWithMascot,
-  introMascotFrame,
-  drawMascot as paintMascot,
-  drawTileStrip,
-  type LogoLayout,
-  type MascotFrame,
-} from './mascot';
+import { palette } from '../palette';
+import { LOGO_LINES as LOGO } from './uiConstants';
+import { BOT_ROWS, drawSignature, type BotState } from './mascot';
 
 const TAGLINE = 'Deep into Code.';
 export const GLITCH_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ@#$%&*<>?/;:[]=';
@@ -22,28 +14,12 @@ export const GLITCH_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ@#$%&*<>?/;:[]=
  * Show intro animation with decrypt effect
  */
 export async function showIntro(screen: Screen, duration: number = 1500): Promise<void> {
-  const { width, height } = screen.getSize();
-  
-  // Mascot + logo centred as one block (logo alone on narrow terminals)
-  const layout = layoutLogoWithMascot(width);
-  const startX = layout.logoX;
-  const startY = Math.floor((height - layout.height) / 2) - 1 + layout.logoDy;
-  const logoHeight = LOGO.length;
-  
   screen.showCursor(false);
   
   // Phase 1: Initial noise (500ms)
   const noiseFrames = 10;
   for (let frame = 0; frame < noiseFrames; frame++) {
-    screen.clear();
-    drawMascot(screen, layout, startY, MASCOT_FRAMES.idle);
-    
-    for (let i = 0; i < LOGO.length; i++) {
-      const noiseLine = generateNoiseLine(LOGO[i]);
-      screen.write(startX, startY + i, noiseLine, PRIMARY_COLOR + style.bold);
-    }
-    
-    screen.fullRender();
+    paintBootFrame(screen, null);
     await sleep(50);
   }
   
@@ -54,38 +30,11 @@ export async function showIntro(screen: Screen, duration: number = 1500): Promis
   while (Date.now() - startTime < decryptDuration) {
     const progress = (Date.now() - startTime) / decryptDuration;
     
-    screen.clear();
-    drawMascot(screen, layout, startY, introMascotFrame(Date.now() - startTime, decryptDuration));
-    
-    for (let i = 0; i < LOGO.length; i++) {
-      const decryptedLine = getDecryptedLine(LOGO[i], progress);
-      screen.write(startX, startY + i, decryptedLine, PRIMARY_COLOR + style.bold);
-    }
-    
-    // Show tagline (and the tile strip under the wordmark) when mostly decrypted
-    if (progress > 0.7) {
-      const taglineX = Math.floor((width - TAGLINE.length) / 2);
-      screen.write(taglineX, startY + logoHeight + 1, TAGLINE, PRIMARY_COLOR);
-      drawTileStrip(screen, startX, startY + logoHeight, LOGO[0].length);
-    }
-    
-    screen.fullRender();
+    paintBootFrame(screen, progress);
     await sleep(16); // ~60 FPS
   }
   
-  // Phase 3: Final state
-  screen.clear();
-  drawMascot(screen, layout, startY, MASCOT_FRAMES.idle);
-  
-  for (let i = 0; i < LOGO.length; i++) {
-    screen.write(startX, startY + i, LOGO[i], PRIMARY_COLOR + style.bold);
-  }
-  
-  const taglineX = Math.floor((width - TAGLINE.length) / 2);
-  screen.write(taglineX, startY + logoHeight + 1, TAGLINE, PRIMARY_COLOR);
-  drawTileStrip(screen, startX, startY + logoHeight, LOGO[0].length);
-  
-  screen.fullRender();
+  paintIntro(screen, LOGO, 'ready', true);
   await sleep(200);
 }
 
@@ -129,13 +78,23 @@ export function getDecryptedLine(original: string, progress: number): string {
   return result;
 }
 
-/**
- * Draw the mascot beside the logo (whose top line is `logoY`), if it fits.
- * Never goes through the noise/decrypt effect.
- */
-function drawMascot(screen: Screen, layout: LogoLayout, logoY: number, frame: MascotFrame): void {
-  if (layout.mascotX === null) return;
-  paintMascot(screen, layout.mascotX, logoY - layout.logoDy, frame);
+/** A null progress is the noise phase; zero is the first decrypt frame. */
+export function paintBootFrame(screen: Screen, progress: number | null): void {
+  const settled = progress !== null && progress > 0.7;
+  const lines = progress === null ? LOGO.map(generateNoiseLine) : LOGO.map(line => getDecryptedLine(line, progress));
+  paintIntro(screen, lines, progress === null ? 'sleeping' : settled ? 'ready' : 'thinking', settled);
+}
+
+function paintIntro(screen: Screen, lines: readonly string[], state: BotState, settled: boolean): void {
+  const { width, height } = screen.getSize();
+  const y = Math.max(0, Math.floor((height - BOT_ROWS - 2) / 2));
+  screen.clear();
+  if (height < BOT_ROWS) screen.write(Math.floor((width - 6) / 2), 1, 'CODEEP', palette.primary);
+  else drawSignature(screen, width, y, lines, state, true);
+  if (settled && y + BOT_ROWS + 1 < height) {
+    screen.write(Math.floor((width - TAGLINE.length) / 2), y + BOT_ROWS + 1, TAGLINE, palette.path);
+  }
+  screen.fullRender();
 }
 
 /**
@@ -149,24 +108,6 @@ function sleep(ms: number): Promise<void> {
  * Quick version without animation (for fast startup)
  */
 export function showLogoStatic(screen: Screen): void {
-  const { width, height } = screen.getSize();
-  
-  const layout = layoutLogoWithMascot(width);
-  const startX = layout.logoX;
-  const startY = Math.floor((height - layout.height) / 2) - 1 + layout.logoDy;
-  const logoHeight = LOGO.length;
-  
-  screen.clear();
-  drawMascot(screen, layout, startY, MASCOT_FRAMES.idle);
-  
-  for (let i = 0; i < LOGO.length; i++) {
-    screen.write(startX, startY + i, LOGO[i], PRIMARY_COLOR + style.bold);
-  }
-  
-  const taglineX = Math.floor((width - TAGLINE.length) / 2);
-  screen.write(taglineX, startY + logoHeight + 1, TAGLINE, PRIMARY_COLOR);
-  drawTileStrip(screen, startX, startY + logoHeight, LOGO[0].length);
-  
   screen.showCursor(false);
-  screen.fullRender();
+  paintIntro(screen, LOGO, 'ready', true);
 }

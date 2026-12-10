@@ -282,6 +282,7 @@ describe('paletteFromOmarchy — odd themes', () => {
 describe('paletteFromOmarchy — the logo tiles are fills', () => {
   it('keeps the theme\'s yellow and cyan as they are, with no contrast floor, where the warning text is lifted', () => {
     const roles = paletteFromOmarchy({ background: '#ffffff', foreground: '#000000', yellow: '#ffffe0', cyan: '#e0ffff' });
+    expect(roles.botFace).toEqual(hex('#000000')); // a dark visor even on a light terminal
     expect(roles.tileAmber).toEqual(hex('#ffffe0'));
     expect(roles.tileTeal).toEqual(hex('#e0ffff'));
     // the same yellow as TEXT is moved up to 4.5:1

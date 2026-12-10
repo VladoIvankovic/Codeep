@@ -242,6 +242,60 @@ describe('a /settings field and one read from the terminal', () => {
   });
 });
 
+describe('Deep Bot in the chat frame', () => {
+  function chat(width: number, height: number) {
+    const { app, internals, send } = startApp();
+    const screen = internals.screen as unknown as { width: number; height: number; buffer: { char: string }[][] };
+    Object.assign(screen, { width, height });
+    const rows = () => {
+      app.render();
+      return screen.buffer.map(row => row.map(c => c.char).join(''));
+    };
+    return { app, rows, send };
+  }
+
+  it('only uses spare space for welcome art; resizing never costs a notice or a shortcut', () => {
+    const { app, rows } = chat(40, 10);
+    app.addMessage({ role: 'welcome', content: 'Codeep v1  ·  A  ·  M\n\n  Project  /repo\n  ⚠  Agent Mode ON\n\n  /help  ·  Esc cancel' });
+    const compact = rows();
+    expect(compact[0]).toContain('Codeep v1');
+    expect(compact[3]).toContain('Agent Mode ON');
+    expect(compact[5]).toContain('/help');
+    expect(compact[7]).toContain('Deep Bot · Ready');
+    expect(compact[8]).toContain('❯');
+    expect(compact[9]).toContain('glm-5.3');
+    const screen = (app as unknown as { screen: object }).screen;
+    Object.assign(screen, { width: 80, height: 24 });
+    const roomy = rows();
+    expect(roomy.slice(2, 7).join('')).toMatch(/[▀▄█]/);
+    expect(roomy.join('\n')).toContain('Agent Mode ON');
+    expect(roomy[21]).toContain('Deep Bot · Ready');
+    expect(app.getChatHistory()).toEqual([]);
+  });
+
+  it('uses the live stream, result and confirmation; Esc is not success', () => {
+    const { app, rows, send } = chat(80, 24);
+    const badge = () => rows().find(row => row.includes('Deep Bot ·'));
+    app.startStreaming();
+    expect(badge()).toContain('Thinking');
+    app.addStreamChunk('Hi!');
+    expect(badge()).toContain('Working');
+    app.endStreaming();
+    expect(badge()).toContain('Complete');
+    app.startStreaming();
+    app.endStreaming('error');
+    expect(badge()).toContain('Error');
+    app.startStreaming();
+    send('\x1b');
+    expect(badge()).toContain('Ready');
+    app.showConfirm({ title: 'Apply changes?', message: ['Review the edit.'], onConfirm: () => {} });
+    expect(badge()).toContain('Paused');
+    expect(rows().join('\n')).toContain('Apply changes?');
+    app.dismissConfirm();
+    expect(badge()).toContain('Ready');
+  });
+});
+
 describe('the welcome block', () => {
   it('is rewritten in place, and only when there is one', () => {
     const { app } = startApp();

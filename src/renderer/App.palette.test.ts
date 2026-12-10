@@ -93,7 +93,7 @@ describe('App and the palette', () => {
     expect(styles.join('')).toContain(TEAL + 'gpt-5.6-terra');
   });
 
-  it('paints the YOLO badge and a warning toast in the current palette, and in 208 orange without a theme', () => {
+  it('paints the YOLO badge and a warning toast in the current palette, with a brand amber warning without a theme', () => {
     const statusBar = () => {
       const { app, internals } = makeApp({ yolo: true });
       const writes: string[] = [];
@@ -104,8 +104,8 @@ describe('App and the palette', () => {
       (app as unknown as { renderStatusBar: (y: number, w: number, s: boolean) => void }).renderStatusBar(0, 80, true);
       return writes.join('');
     };
-    expect(statusBar()).toContain('\x1b[48;5;208m\x1b[30m\x1b[1m YOLO ');
-    expect(statusBar()).toContain('\x1b[38;5;208m Rate limited');
+    expect(statusBar()).toContain('\x1b[48;2;255;178;15m\x1b[38;2;24;24;27m\x1b[1m YOLO ');
+    expect(statusBar()).toContain('\x1b[38;2;255;178;15m Rate limited');
 
     setPalette({ yoloBadge: [223, 142, 29], yoloBadgeText: [0, 0, 0], warningToast: [135, 104, 74] });
     expect(statusBar()).toContain('\x1b[48;2;223;142;29m\x1b[38;2;0;0;0m\x1b[1m YOLO ');
@@ -121,7 +121,7 @@ describe('App and the palette', () => {
     const renderInput = () => (app as unknown as { renderInput: (y: number, w: number) => void }).renderInput(0, 80);
     Object.assign(app, { menuOpen: true, menuItemsAll: [] });
     renderInput();
-    expect(writes.join('')).toContain('\x1b[33mSelect an option below…');
+    expect(writes.join('')).toContain('\x1b[38;2;255;178;15mSelect an option below…');
     setPalette({ attention: [135, 104, 74] });
     renderInput();
     expect(writes.join('')).toContain('\x1b[38;2;135;104;74mSelect an option below…');

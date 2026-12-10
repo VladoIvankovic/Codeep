@@ -33,6 +33,7 @@ describe('the default palette', () => {
     ['primaryBright', '\x1b[38;2;255;80;85m'],
     ['tileAmber', '\x1b[38;2;255;178;15m'],
     ['tileTeal', '\x1b[38;2;0;175;185m'],
+    ['botFace', '\x1b[38;2;24;24;27m'],
     ['separator', '\x1b[38;2;80;80;80m'],
     ['label', '\x1b[38;2;100;100;100m'],
     ['assistantLabel', '\x1b[38;2;120;120;120m'],
@@ -64,18 +65,18 @@ describe('the default palette', () => {
 
   it('has a pinned value for every role', () => {
     // A role added without a line in the table above would go unpinned.
-    expect(PALETTE_ROLES).toHaveLength(29);
+    expect(PALETTE_ROLES).toHaveLength(30);
     expect(TERMINAL_ROLES).toHaveLength(5);
   });
 
   /** The roles that are the terminal's own colours until a theme sets them. */
   it.each([
     ['syntaxPunctuation', '\x1b[90m'],
-    ['attention', '\x1b[33m'],
-    ['warningToast', '\x1b[38;5;208m'],
-    ['yoloBadge', '\x1b[48;5;208m'],
-    ['yoloBadgeText', '\x1b[30m'],
-  ] as const)('%s keeps the terminal colour it has always been', (role, escape) => {
+    ['attention', '\x1b[38;2;255;178;15m'],
+    ['warningToast', '\x1b[38;2;255;178;15m'],
+    ['yoloBadge', '\x1b[48;2;255;178;15m'],
+    ['yoloBadgeText', '\x1b[38;2;24;24;27m'],
+  ] as const)('%s has its unthemed default', (role, escape) => {
     expect(palette[role]).toBe(escape);
   });
 
@@ -131,7 +132,7 @@ describe('setPalette', () => {
     expect(getPalette()).not.toEqual(DEFAULT_PALETTE);
     resetPalette();
     expect(palette.syntaxPunctuation).toBe('\x1b[90m');
-    expect(palette.yoloBadge).toBe('\x1b[48;5;208m');
+    expect(palette.yoloBadge).toBe('\x1b[48;2;255;178;15m');
     expect(getPalette()).toEqual(DEFAULT_PALETTE);
   });
 

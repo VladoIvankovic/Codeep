@@ -5,9 +5,7 @@
  * pixel row is empty, so the last line holds only the bottom row of the
  * letters).
  *
- * The pixels are the same unit as the logo's tiles, so the wordmark sits beside
- * the mascot (28 × 9) on the same grid. It is a single colour, the brand red;
- * the amber and teal tiles are carried by the mascot and the strip under it.
+ * The letters share the square-pixel grid of the prompt mark and Deep Bot.
  */
 
 /** 5×7 bitmaps, `#` = pixel. Only the letters the wordmark needs. */

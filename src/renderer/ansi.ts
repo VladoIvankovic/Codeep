@@ -88,6 +88,45 @@ export const bg = {
   rgb: (r: number, g: number, b: number) => `\x1b[48;2;${r};${g};${b}m`,
 };
 
+// xterm's colour cube and grey ramp are fixed; the first sixteen entries
+// approximate the named colours (their actual appearance belongs to the terminal).
+const levels = [0, 95, 135, 175, 215, 255];
+const xterm = [
+  [0, 0, 0], [128, 0, 0], [0, 128, 0], [128, 128, 0], [0, 0, 128], [128, 0, 128], [0, 128, 128], [192, 192, 192],
+  [128, 128, 128], [255, 0, 0], [0, 255, 0], [255, 255, 0], [0, 0, 255], [255, 0, 255], [0, 255, 255], [255, 255, 255],
+  ...levels.flatMap(r => levels.flatMap(g => levels.map(b => [r, g, b]))),
+  ...Array.from({ length: 24 }, (_, i) => Array(3).fill(8 + i * 10) as number[]),
+];
+
+/** Adapt colour escapes only at output, leaving palette roles and cell measurements intact. */
+export function terminalStyle(depth: number): (s: string) => string {
+  if (depth >= 24) return s => s;
+  const cache = new Map<string, string>();
+  const convert = (escape: string, layer: string, rgb: string, indexed: string) => {
+    if (depth <= 1) return '';
+    if (depth >= 8 && indexed) return escape;
+    const cached = cache.get(escape);
+    if (cached !== undefined) return cached;
+    const color = rgb ? rgb.split(';').map(Number) : xterm[Number(indexed)];
+    if (!color) return '';
+    let best = 0, distance = Infinity;
+    for (let i = depth >= 8 ? 16 : 0; i < (depth >= 8 ? 256 : 16); i++) {
+      const [r, g, b] = xterm[i];
+      const d = (r - color[0]) ** 2 + (g - color[1]) ** 2 + (b - color[2]) ** 2;
+      if (d < distance) { distance = d; best = i; }
+    }
+    const sgr = depth >= 8 ? `${layer};5;${best}` : (layer === '48' ? 40 : 30) + (best >= 8 ? 60 : 0) + best % 8;
+    const result = `\x1b[${sgr}m`;
+    if (cache.size >= 512) cache.clear();
+    cache.set(escape, result);
+    return result;
+  };
+  return s => {
+    const limited = s.replace(/\x1b\[(38|48);(?:2;(\d+;\d+;\d+)|5;(\d+))m/g, convert);
+    return depth <= 1 ? limited.replace(/\x1b\[(?:[34][0-9]|9[0-7]|10[0-7])m/g, '') : limited;
+  };
+}
+
 // Text styles
 export const style = {
   reset: '\x1b[0m',

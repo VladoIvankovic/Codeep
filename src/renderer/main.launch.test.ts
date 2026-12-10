@@ -1197,7 +1197,7 @@ describe('a redirect Codeep does not follow, where the user sees it (step 3.5c2 
       const sent = redirectingProvider();
       await (ui.options?.onSubmit as (text: string) => Promise<void>)('hello there');
       expect(sent).toEqual(['http://redir.example.test/v1/chat/completions']);
-      expect(called('notify').map((c) => c.args)).toContainEqual([
+      expect(called('notifyWarn').map((c) => c.args)).toContainEqual([
         'Error: Name of redir-x answered HTTP 302 with a redirect to http://elsewhere.example.test; Codeep follows a redirect only within the provider\'s address (http://redir.example.test), so nothing was sent there. If the provider moved, change its address with: codeep provider set-url redir-x "<address>"',
         5000,
       ]);

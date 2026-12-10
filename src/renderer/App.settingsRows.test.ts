@@ -339,7 +339,11 @@ describe('a refusal on the status bar (step 3.5c3a review G-1, C-1)', () => {
     return { text: cells.buffer[0].map((c) => c.char).join('').trimEnd(), styles: cells.buffer[0].map((c) => c.style) };
   };
 
-  it('each refusal is drawn whole at 80 columns behind the --yolo badge, in the amber attention role, not the 208 of a warning toast', async () => {
+  // Distinguish the two independently themeable roles that default to amber.
+  beforeEach(() => { setPalette({ warningToast: [255, 135, 0] }); });
+  afterEach(() => { resetPalette(); });
+
+  it('each refusal is drawn whole at 80 columns behind the --yolo badge, in the amber attention role, not the toast role', async () => {
     const { app, send, goTo, internals } = await openSettings('router-x', 'openai', () => {}, true);
     expect(palette.warning).not.toBe(palette.warningToast);
     const twenty = Array.from({ length: 20 }, (_, i) => `p${i + 1}`);
@@ -371,7 +375,7 @@ describe('a refusal on the status bar (step 3.5c3a review G-1, C-1)', () => {
     expect(prefs()).toBeUndefined();
   });
 
-  it('the role is read when the bar is drawn, and a warning toast after a refusal is 208 again', async () => {
+  it('the role is read when the bar is drawn, and a warning toast after a refusal takes its own role again', async () => {
     const { app, send, goTo, internals } = await openSettings('router-x', 'openai', () => {}, true);
     goTo('OpenRouter: Prefer');
     send(ENTER);

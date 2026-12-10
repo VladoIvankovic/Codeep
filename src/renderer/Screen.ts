@@ -3,7 +3,7 @@
  * Only writes changes to terminal - minimizes flickering
  */
 
-import { cursor, screen, style, visibleLength, charWidth } from './ansi';
+import { cursor, screen, style, visibleLength, charWidth, terminalStyle } from './ansi';
 
 /** C0 and C1 control characters (escape sequences are parsed before this). */
 function isControlChar(char: string): boolean {
@@ -27,7 +27,10 @@ export class Screen {
   private resizeCallback: (() => void) | null = null;
   private readonly resizeHandler: () => void;
   
-  constructor() {
+  private readonly outputStyle: (value: string) => string;
+
+  constructor(readonly colorDepth = process.stdout.getColorDepth?.() ?? 24) {
+    this.outputStyle = terminalStyle(colorDepth);
     this.width = process.stdout.columns || 80;
     this.height = process.stdout.rows || 24;
     this.buffer = this.createEmptyBuffer();
@@ -302,7 +305,7 @@ export class Screen {
         output += cursor.to(y + 1, x + 1);
         
         if (cell.style !== lastStyle) {
-          output += style.reset + cell.style;
+          output += style.reset + this.outputStyle(cell.style);
           lastStyle = cell.style;
         }
         
@@ -359,7 +362,7 @@ export class Screen {
         const cell = this.buffer[y][x];
         
         if (cell.style !== lastStyle) {
-          output += style.reset + cell.style;
+          output += style.reset + this.outputStyle(cell.style);
           lastStyle = cell.style;
         }
         

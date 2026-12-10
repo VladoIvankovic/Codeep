@@ -47,6 +47,9 @@ export const DEFAULT_PALETTE = Object.freeze({
   /** The teal tile of the logo: the mascot, the tile strip, the spinner. */
   tileTeal: [0, 175, 185],
 
+  /** The visor only, never the canvas: keep the terminal's background. */
+  botFace: [24, 24, 27],
+
   // ── Neutral greys, faintest first ────────────────────────────────────────
   /** The `·` separators in the welcome banner. */
   separator: [80, 80, 80],
@@ -108,22 +111,20 @@ export const DEFAULT_PALETTE = Object.freeze({
  * they follow already. These are the ones that do not follow well enough to
  * be left there. Bright black (code punctuation) is Omarchy's `muted`, a
  * decoration colour, below 3:1 on 20 of its 22 themes; yellow is 2–2.3:1 on
- * its light themes; and index 208, the warning orange, is set by no theme at
- * all, so it stays #ff8700 everywhere. Only a theme gives these an RGB value; without
- * one they keep the escape they had, so the bytes do not change.
+ * its light themes. Attention text and badges ship in brand amber, but each
+ * stays independently themeable (a badge fill is not a text colour).
  */
 export const TERMINAL_DEFAULTS = Object.freeze({
   /** Code punctuation: `( ) { } ; , . :`. ANSI bright black. */
   syntaxPunctuation: fg.gray,
   /** The confirm modal's border and title, and the input line's "Select …
-   *  below" prompts while a picker is open. ANSI yellow. */
-  attention: fg.yellow,
-  /** Warning toasts on the status bar: errors, retries. xterm 208. */
-  warningToast: fg.color256(208),
-  /** The `--yolo` badge's fill (a BACKGROUND colour), xterm 208… */
-  yoloBadge: bg.color256(208),
-  /** …and its text, ANSI black. */
-  yoloBadgeText: fg.black,
+   *  below" prompts while a picker is open. */
+  attention: fg.rgb(...DEFAULT_PALETTE.warning),
+  /** Warning toasts on the status bar: errors, retries. */
+  warningToast: fg.rgb(...DEFAULT_PALETTE.warning),
+  /** A BACKGROUND colour, with dark text even on a light terminal. */
+  yoloBadge: bg.rgb(...DEFAULT_PALETTE.tileAmber),
+  yoloBadgeText: fg.rgb(...DEFAULT_PALETTE.botFace),
 } satisfies Record<string, string>);
 
 /**

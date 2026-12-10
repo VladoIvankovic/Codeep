@@ -53,8 +53,8 @@ describe('the --yolo badge', () => {
     it(`leads the line over ${name}`, () => {
       const writes = statusBar(width, true, state);
       expect(badge(writes)).toMatchObject({ x: 0 });
-      // In the warning orange, on its own background so it reads as a badge.
-      expect(badge(writes)?.style).toContain('\x1b[48;5;208m');
+      // In warning amber, on its own background so it reads as a badge.
+      expect(badge(writes)?.style).toContain('\x1b[48;2;255;178;15m');
       // Nothing else is drawn over it. (The empty write is the line being
       // cleared first.)
       for (const w of writes) {

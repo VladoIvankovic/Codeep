@@ -9,7 +9,8 @@ import { charWidth, fg, stringWidth, style } from './ansi';
 import { getActionColor, formatActionTarget, getActionLabel } from './components/ActionFormatting';
 import { PRIMARY_COLOR, SPINNER_FRAMES, LOGO_LINES, spinnerTileStyle } from './components/uiConstants';
 import { onPaletteChange, palette } from './palette';
-import { MASCOT_FRAMES, layoutLogoWithMascot, introMascotFrame, drawMascot, drawTileStrip } from './components/mascot';
+import { BOT_ROWS, compactMark, drawBot, drawBotDivider, drawSignature, type BotState, type RestingState } from './components/mascot';
+import { paintBootFrame } from './components/Intro';
 import { bottomPanelHeight, chatLayout, scrollWindow, formatTokenCount, statusBarRightHint, activePanel, computeInputDisplay, agentProgressBar, truncateNotification, shouldShowPasteDialog, buildPasteInfo, LOGIN_FIXED_ROWS, loginWindowRows, cutToCells, drawnProviderName, type LayoutSnapshot } from './layout';
 import {
   buildAgentTimelineModel,
@@ -121,7 +122,7 @@ export interface AppOptions {
   yolo?: () => boolean;
 }
 
-/** The status-bar badge for `--yolo`, in the orange the warning toasts use
+/** The status-bar badge for `--yolo`, in the amber the warning toasts use
  *  (on an Omarchy theme, its yellow). The style is read when painting, so a
  *  theme switch recolours it. */
 const YOLO_BADGE = ' YOLO ';
@@ -177,6 +178,7 @@ export class App {
   private streamingContent = '';
   private isStreaming = false;
   private isLoading = false;
+  private restingState: RestingState = 'ready';
   private options: AppOptions;
   private scrollOffset = 0;
   /** Messages that arrived while the user was scrolled up — drives the
@@ -326,13 +328,9 @@ export class App {
   private loginError = '';
   private loginCallback: ((result: { providerId: string; apiKey: string } | null) => void) | null = null;
   
-  // Glitch characters for intro animation
-  private static readonly GLITCH_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ@#$%&*<>?/;:[]=';
-  // Length of the intro's decrypt phase (the mascot's glances are timed against it)
+  // Length of the intro's decrypt phase.
   private static readonly INTRO_DECRYPT_MS = 1500;
-  /** Share of the decrypt after which the tagline and the tile strip are shown (as in components/Intro.ts). */
-  private static readonly INTRO_SETTLED = 0.7;
-  
+
   // The `/` autocomplete list, derived from COMMAND_DESCRIPTIONS so it IS
   // the registry — a command can no longer ship without a description (a
   // hand-maintained parallel array drifted to 48 blank rows over time).
@@ -427,6 +425,7 @@ export class App {
   }
 
   setMessages(messages: Message[]): void {
+    this.restingState = 'ready';
     this.messages = messages;
     this.messageCache = new Array(messages.length).fill(null);
     this.scrollOffset = 0;
@@ -435,6 +434,7 @@ export class App {
   }
 
   clearMessages(): void {
+    this.restingState = 'ready';
     this.messages = [];
     this.messageCache = [];
     this.scrollOffset = 0;
@@ -480,7 +480,8 @@ export class App {
   /**
    * End streaming
    */
-  endStreaming(): void {
+  endStreaming(result: RestingState = 'success'): void {
+    if (this.isStreaming) this.restingState = result;
     if (this.streamingContent) {
       this.messages.push({
         role: 'assistant',
@@ -500,6 +501,7 @@ export class App {
   setLoading(loading: boolean): void {
     this.isLoading = loading;
     if (loading) {
+      this.restingState = 'ready';
       this.startSpinner();
     } else {
       this.stopSpinner();
@@ -507,6 +509,12 @@ export class App {
     this.scheduleRender();
   }
   
+  submissionFailed(error: Error): void {
+    this.restingState = 'error';
+    this.notifyWarn(`Error: ${error.message}`, 3000);
+    this.setLoading(false);
+  }
+
   /**
    * Start spinner animation
    */
@@ -531,7 +539,7 @@ export class App {
   /**
    * Set agent running state
    */
-  setAgentRunning(running: boolean): void {
+  setAgentRunning(running: boolean, result: RestingState = 'ready'): void {
     const wasRunning = this.isAgentRunning;
     this.isAgentRunning = running;
     if (running) {
@@ -547,6 +555,7 @@ export class App {
       this.isLoading = false; // Clear loading state when agent takes over
       this.startSpinner();
     } else {
+      if (wasRunning) this.restingState = result;
       this.agentStartedAt = null;
       this.isLoading = false; // Ensure loading is cleared when agent finishes
       this.stopSpinner();
@@ -699,10 +708,7 @@ export class App {
         this.scheduleRender();
         this.addMessage({ role: 'user', content: action.text });
         this.setLoading(true);
-        this.options.onSubmit(action.text).catch(err => {
-          this.notify(`Error: ${err.message}`);
-          this.setLoading(false);
-        });
+        this.options.onSubmit(action.text).catch(err => this.submissionFailed(err));
         return;
       }
       case 'none':
@@ -732,7 +738,7 @@ export class App {
   /**
    * Show warning toast — replaces itself if called repeatedly.
    * Used for API errors / retries so they don't pollute the chat: painted
-   * in palette.warningToast (xterm 208 without a theme). A refusal of
+   * in palette.warningToast (brand amber without a theme). A refusal of
    * /settings passes `role` 'warning', the amber attention role (step
    * 3.5c3a review G-1); every call sets the role, so a later warning is
    * painted in its own.
@@ -1128,7 +1134,7 @@ export class App {
         return;
       }
       if (this.isStreaming) {
-        this.endStreaming();
+        this.endStreaming('ready');
       }
       return;
     }
@@ -1263,7 +1269,7 @@ export class App {
         const text = this.editor.getValue().trim();
         if (text) {
           if (this.isStreaming) {
-            this.endStreaming();
+            this.endStreaming('ready');
             setTimeout(() => { this.submitInput(); }, 50);
           } else if (this.options.onStopAgent) {
             this.options.onStopAgent();
@@ -1599,10 +1605,7 @@ export class App {
     } else {
       this.addMessage({ role: 'user', content: value });
       this.setLoading(true);
-      this.options.onSubmit(value).catch(err => {
-        this.notify(`Error: ${err.message}`);
-        this.setLoading(false);
-      });
+      this.options.onSubmit(value).catch(err => this.submissionFailed(err));
     }
   }
 
@@ -1740,7 +1743,17 @@ export class App {
     const messagesHeight = Math.max(1, messagesEnd - messagesStart + 1);
     const messagesToRender = this.getVisibleMessages(messagesHeight, width - 2);
     
+    const state = this.botState();
+    const welcome = this.messages.length === 1 && this.messages[0].role === 'welcome';
+    // Art only uses leftover rows; never reduce the transcript window to fit it.
+    const roomForArt = messagesHeight - messagesToRender.length >= BOT_ROWS + 1;
     let y = messagesStart;
+    if (welcome && roomForArt) {
+      drawSignature(this.screen, width, y, LOGO_LINES, state, false);
+      y += BOT_ROWS + 1;
+    } else if (roomForArt && width >= 60) {
+      drawBot(this.screen, 2, separatorLine - BOT_ROWS, state);
+    }
     for (const line of messagesToRender) {
       if (y > messagesEnd) break;
       if (line.raw) {
@@ -1752,8 +1765,7 @@ export class App {
       y++;
     }
     
-    // Gradient separator
-    this.screen.writeRaw(separatorLine, PRIMARY_COLOR + '─'.repeat(width) + style.reset);
+    drawBotDivider(this.screen, separatorLine, state);
     
     // Input (don't render cursor when menu/settings is open)
     this.renderInput(inputLine, width, this.menuOpen || this.settingsOpen);
@@ -1833,6 +1845,13 @@ export class App {
     this.screen.render();
   }
 
+  private botState(): BotState {
+    if (this.confirmOpen || this.permissionOpen) return 'sleeping';
+    if (this.isAgentRunning) return this.agentWaitingForAI ? 'thinking' : 'coding';
+    if (this.isStreaming) return this.streamingContent ? 'coding' : 'thinking';
+    return this.isLoading ? 'thinking' : this.restingState;
+  }
+
   private shouldRenderAgentTimeline(width: number, height: number): boolean {
     if (!this.isAgentRunning || width < 92 || height < 26) return false;
     return !(
@@ -1892,7 +1911,8 @@ export class App {
         writeSegment('branch: ', truncateMiddle(branch, branchBudget), PRIMARY_COLOR);
       }
     }
-    this.screen.horizontalLine(1, '─', PRIMARY_COLOR);
+    this.screen.horizontalLine(1, '─', palette.separator);
+    this.screen.write(1, 1, compactMark());
   }
 
   private renderAgentTimelineScreen(width: number, height: number): void {
@@ -2000,8 +2020,8 @@ export class App {
           const barWidth = Math.max(8, Math.min(36, leftWidth - 28));
           const bar = agentProgressBar(this.agentIteration, this.agentMaxIterations, barWidth);
           const percent = `${Math.round(timeline.progress * 100)}%`;
-          this.screen.write(13, y, percent.padStart(4), PRIMARY_COLOR);
-          this.screen.write(19, y, bar, PRIMARY_COLOR);
+          this.screen.write(13, y, percent.padStart(4), palette.warning);
+          this.screen.write(19, y, bar, palette.warning);
           y++;
         }
         if (expandedTimeline && y + 3 <= workspaceBottom) {
@@ -2041,7 +2061,7 @@ export class App {
       this.renderAgentContextRail(dividerX, workspaceTop, workspaceBottom, railWidth, timeline);
     }
 
-    this.screen.horizontalLine(inputY - 1, '─', PRIMARY_COLOR);
+    drawBotDivider(this.screen, inputY - 1, this.botState());
     this.renderInput(inputY, width, false);
     this.renderAgentKeyHints(hintsY, width);
     this.screen.horizontalLine(footerDividerY, '─', fg.gray);
@@ -2107,6 +2127,7 @@ export class App {
 
     const status = this.options.getStatus();
     const contextY = Math.max(y + 1, bottom - 3);
+    if (contextY - y >= BOT_ROWS + 2) drawBot(this.screen, x, contextY - BOT_ROWS - 1, this.botState());
     if (contextY <= bottom) {
       this.screen.write(x, contextY, 'CONTEXT', PRIMARY_COLOR + style.bold);
       if (contextY + 1 <= bottom) {
@@ -2133,7 +2154,7 @@ export class App {
 
   private timelineStatusStyle(status: TimelineStageStatus): string {
     if (status === 'done') return palette.success;
-    if (status === 'active') return PRIMARY_COLOR;
+    if (status === 'active') return palette.warning;
     return fg.gray;
   }
 
@@ -2223,7 +2244,7 @@ export class App {
     const cursorPos = this.editor.getCursorPos();
     
     // While a picker is open the input line points at it, in palette.attention:
-    // ANSI yellow, or on an Omarchy theme its yellow made readable as text.
+    // Brand amber, or on an Omarchy theme its yellow made readable as text.
 
     // Session picker open - show different prompt
     if (this.sessionPickerOpen) {
@@ -2327,8 +2348,8 @@ export class App {
         }
       } else {
         const spinner = SPINNER_FRAMES[this.spinnerFrame];
-        const message = this.isStreaming ? 'Writing...' : 'Thinking...';
-        this.screen.write(0, y, PRIMARY_COLOR + spinnerTileStyle(this.spinnerFrame) + spinner + PRIMARY_COLOR + ` ${message} (type to interrupt)` + style.reset);
+        const message = this.isStreaming && this.streamingContent ? 'Writing...' : 'Thinking...';
+        this.screen.write(0, y, `${spinner} ${message} (type to interrupt)`, palette.warning);
         this.screen.showCursor(false);
       }
       return;
@@ -2873,7 +2894,7 @@ export class App {
     if (this.agentMaxIterations > 0) {
       const barWidth = 14;
       const bar = agentProgressBar(this.agentIteration, this.agentMaxIterations, barWidth);
-      const barColored = PRIMARY_COLOR + bar + style.reset;
+      const barColored = palette.warning + bar + style.reset;
       const stepText = `${this.agentIteration}/${this.agentMaxIterations}`;
       const barX = width - barWidth - stepText.length - 3;
       this.screen.write(barX, y, barColored);
@@ -2918,8 +2939,8 @@ export class App {
     }
 
     if (this.notification) {
-      // a warning in the role notifyWarn was given (208 for errors and retries, amber for a refusal; an Omarchy theme recolours both), otherwise primary
-      const notifColor = this.notificationIsWarn ? palette[this.notificationRole] : PRIMARY_COLOR;
+      // Keep warning roles independently themeable; ordinary notices are informational.
+      const notifColor = this.notificationIsWarn ? palette[this.notificationRole] : palette.path;
       const maxLen = width - 2 - left;
       const msg = truncateNotification(this.notification, maxLen);
       this.screen.write(left, y, notifColor + ' ' + msg + style.reset);
@@ -3207,81 +3228,6 @@ export class App {
    * Render intro animation
    */
   private renderIntro(): void {
-    const { width, height } = this.screen.getSize();
-    
-    this.screen.clear();
-    
-    // Get decrypted logo text
-    const logoText = this.getDecryptedLogo();
-    const logoLines = logoText.split('\n');
-    
-    // Mascot + logo centred as one block (logo alone on narrow terminals)
-    const layout = layoutLogoWithMascot(width);
-    const startY = Math.max(0, Math.floor((height - layout.height - 2) / 2));
-    
-    // The mascot skips the decrypt effect: drawn plainly from the first
-    // frame, glancing around while the logo decrypts
-    if (layout.mascotX !== null) {
-      const mascot = this.introPhase === 'decrypt'
-        ? introMascotFrame(this.introProgress * App.INTRO_DECRYPT_MS, App.INTRO_DECRYPT_MS)
-        : MASCOT_FRAMES.idle;
-      drawMascot(this.screen, layout.mascotX, startY, mascot);
-    }
-    
-    for (let i = 0; i < logoLines.length; i++) {
-      this.screen.write(layout.logoX, startY + layout.logoDy + i, logoLines[i], PRIMARY_COLOR + style.bold);
-    }
-    
-    // Tagline and the tile strip under the wordmark, once the wordmark is mostly
-    // decrypted. Not "when done": finishIntro() sets the phase to 'done' and drops
-    // showIntro in the same breath, so this method never runs in that phase.
-    if (this.introPhase === 'decrypt' && this.introProgress > App.INTRO_SETTLED) {
-      const tagline = 'Deep into Code.';
-      const taglineX = Math.floor((width - tagline.length) / 2);
-      this.screen.write(taglineX, startY + layout.height + 1, tagline, PRIMARY_COLOR);
-      drawTileStrip(this.screen, layout.logoX, startY + layout.logoDy + LOGO_LINES.length, LOGO_LINES[0].length);
-    }
-    
-    this.screen.fullRender();
-  }
-  
-  /**
-   * Get decrypted logo for intro animation
-   */
-  private getDecryptedLogo(): string {
-    const lines = LOGO_LINES;
-    
-    return lines.map((line) => {
-      let resultLine = '';
-      
-      for (let charIndex = 0; charIndex < line.length; charIndex++) {
-        const char = line[charIndex];
-        let isDecrypted = false;
-        
-        if (this.introPhase === 'init') {
-          isDecrypted = false;
-        } else if (this.introPhase === 'decrypt' || this.introPhase === 'done') {
-          const threshold = line.length > 0 ? charIndex / line.length : 0;
-          if (this.introProgress >= threshold - 0.1) {
-            isDecrypted = Math.random() > 0.2;
-          }
-        }
-        
-        if (this.introPhase === 'done') isDecrypted = true;
-        
-        if (char === ' ' && this.introPhase !== 'init') {
-          resultLine += ' ';
-        } else if (isDecrypted) {
-          resultLine += char;
-        } else {
-          if (char === ' ' && Math.random() > 0.1) {
-            resultLine += ' ';
-          } else {
-            resultLine += App.GLITCH_CHARS.charAt(Math.floor(Math.random() * App.GLITCH_CHARS.length));
-          }
-        }
-      }
-      return resultLine;
-    }).join('\n');
+    paintBootFrame(this.screen, this.introPhase === 'init' ? null : this.introProgress);
   }
 }

@@ -12,7 +12,7 @@ import { resetProviderSource, setProviderSource, UNUSABLE_RESPONSES_ONLY } from 
 import type { ProviderConfig } from '../providers/index';
 import { emptyRegistrySentence } from '../config/providerFile';
 import { RUN_GOING } from './commands/providerMenu';
-import { palette } from './palette';
+import { palette, setPalette, resetPalette } from './palette';
 
 type Cell = { char: string; style: string };
 type Internals = {
@@ -153,6 +153,9 @@ describe('/login: the address under the title follows the mark, in a window that
 });
 
 describe('/login: what the line says, and in which role it is painted (step 3.5c3b L2, the Izgled rule)', () => {
+  // Both warning roles ship in amber; distinguish them to catch a swapped role.
+  beforeEach(() => { setPalette({ warningToast: [255, 135, 0] }); });
+  afterEach(() => { resetPalette(); });
   const PLAIN = provider('plain-x', 'Plain', 'http://gpu.example.test:9000/v1');
   const LOCAL = provider('local-x', 'Local', 'http://127.0.0.1:9100/v1');
   const SAFE = provider('safe-x', 'Safe', 'https://safe.example.test/v1');
@@ -247,7 +250,7 @@ describe('/login: what the line says, and in which role it is painted (step 3.5c
     expect(config.get('provider')).toBe('safe-x');
   });
 
-  it('a refusal on the status bar (a switch while a run is going) is painted in the amber role, not the 208 of a warning toast', async () => {
+  it('a refusal on the status bar (a switch while a run is going) is painted in the amber role, not the warning-toast role', async () => {
     const { ctx, send, internals } = startApp([SAFE, PLAIN], 'safe-x', { runGoing: true, stubWarn: false });
     await handleCommand('login', [], ctx);
     send(DOWN);

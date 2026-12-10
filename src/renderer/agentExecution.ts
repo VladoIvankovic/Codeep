@@ -609,13 +609,13 @@ export async function executeAgentTask(
     // message area is used when rendering (avoids truncated finalResponse)
     ctx.setAgentRunning(false);
     ctx.setAbortController(null);
-    app.setAgentRunning(false);
-
     outcome = result.success ? 'success'
       : result.aborted ? 'aborted'
       : result.interrupted ? 'interrupted'
       : 'failed';
     finalAnswer = result.finalResponse ?? '';
+    const failed = outcome === 'failed' || isAnthropicRefusalNotice(finalAnswer);
+    app.setAgentRunning(false, failed ? 'error' : outcome === 'success' ? 'success' : outcome === 'interrupted' ? 'sleeping' : 'ready');
     tellDesktop();
 
     if (result.success) {
@@ -758,14 +758,14 @@ export async function executeAgentTask(
     const err = error as Error;
     outcome = 'failed';
     app.addMessage({ role: 'assistant', content: `Agent error: ${err.message}` });
-    app.notify(`Agent error: ${err.message}`, 5000);
+    app.notifyWarn(`Agent error: ${err.message}`, 5000);
   } finally {
     // A run that threw before it had a result.
     tellDesktop();
     // Ensure cleanup even if an exception occurs (may already be false from success path)
     ctx.setAgentRunning(false);
     ctx.setAbortController(null);
-    app.setAgentRunning(false);
+    app.setAgentRunning(false, outcome === 'failed' ? 'error' : 'ready');
     app.render();
   }
   return outcome;
@@ -852,16 +852,16 @@ export async function runSkill(
           const response = await chat(prompt, history, (chunk) => {
             ctx.app.addStreamChunk(chunk);
           }, undefined, ctx.projectContext, undefined);
-          ctx.app.endStreaming();
           // The notice has streamed for the user to read; as this step's
           // output it would become the next step's ${_prev} — a stash skill would
           // stash under "Claude declined this request". Fail the step.
           if (isAnthropicRefusalNotice(response)) throw new Error(response.trim());
+          ctx.app.endStreaming();
           const msgs = ctx.app.getMessages();
           const last = msgs[msgs.length - 1];
           return (last?.role === 'assistant' ? last.content : response || '').trim();
         } catch (err) {
-          ctx.app.endStreaming();
+          ctx.app.endStreaming('error');
           throw err;
         }
       },

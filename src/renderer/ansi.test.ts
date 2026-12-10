@@ -10,6 +10,8 @@ import {
   gradientText,
   style,
   fg,
+  bg,
+  terminalStyle,
 } from './ansi';
 
 // These pure helpers underpin every bit of TUI layout — width math, wrapping,
@@ -40,6 +42,23 @@ describe('stringWidth', () => {
     expect(stringWidth('中文')).toBe(4);
     expect(stringWidth('a中')).toBe(3);
     expect(stringWidth('')).toBe(0);
+  });
+});
+
+describe('terminalStyle', () => {
+  it('quantizes to named colours or the xterm cube without changing text or emphasis', () => {
+    const ink = fg.rgb(240, 42, 48) + bg.rgb(24, 24, 27) + style.bold + '>';
+    expect(terminalStyle(24)(ink)).toBe(ink);
+    expect(terminalStyle(8)(ink)).toMatch(/^\x1b\[38;5;\d+m\x1b\[48;5;\d+m\x1b\[1m>$/);
+    expect(terminalStyle(4)(ink)).toBe(fg.brightRed + bg.black + style.bold + '>');
+    expect(terminalStyle(1)(ink)).toBe(style.bold + '>');
+  });
+
+  it('also handles indexed colours and the terminal’s own colours', () => {
+    const ink = bg.color256(196) + fg.black + ' YOLO ';
+    expect(terminalStyle(8)(ink)).toBe(ink);
+    expect(terminalStyle(4)(ink)).toBe('\x1b[101m' + fg.black + ' YOLO ');
+    expect(terminalStyle(1)(ink)).toBe(' YOLO ');
   });
 });
 

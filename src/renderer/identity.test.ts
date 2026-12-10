@@ -60,10 +60,11 @@ describe('which role each place reads', () => {
    * place is legitimately added, moved or removed, change the table with it.
    */
   const ROLE_USES: Record<string, [success: number, path: number]> = {
-    'App.ts': [12, 10], // step 3.5c3b L2: +1 path, the teal address line under the /login title (renderInlineLogin's drawNotes)
+    'App.ts': [12, 11], // Includes informational toasts.
     'components/ActionFormatting.ts': [1, 2],
     'components/CommandAutocomplete.ts': [1, 0],
     'components/Export.ts': [4, 0],
+    'components/Intro.ts': [0, 1], // Tagline beneath the pixel signature.
     'components/Logout.ts': [2, 3],
     'components/MentionPicker.ts': [0, 1],
     'components/PasteDialog.ts': [1, 1],

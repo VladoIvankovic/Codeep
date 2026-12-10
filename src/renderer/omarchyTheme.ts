@@ -270,6 +270,7 @@ export function paletteFromOmarchy(values: Record<string, string>): PaletteOverr
   // are, like the YOLO badge: they are fills, not text.
   if (yellow) out.tileAmber = yellow;
   if (cyan) out.tileTeal = cyan;
+  if (background && foreground) out.botFace = luminance(background) < luminance(foreground) ? background : foreground;
 
   set('path', cyan);
   set('success', green);
