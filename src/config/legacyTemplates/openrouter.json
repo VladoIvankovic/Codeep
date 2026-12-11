@@ -130,12 +130,14 @@
           {
             "id": "deepseek/deepseek-v4.1-flash",
             "name": "DeepSeek V4.1 Flash",
-            "description": "DeepSeek — current model"
+            "description": "DeepSeek — current model",
+            "contextWindow": 1048576
           },
           {
             "id": "deepseek/deepseek-v4-pro-0813",
             "name": "DeepSeek V4 Pro",
-            "description": "DeepSeek — larger V4 model"
+            "description": "DeepSeek — larger V4 model",
+            "contextWindow": 1048576
           },
           {
             "id": "moonshotai/kimi-k3",
@@ -146,7 +148,8 @@
           {
             "id": "qwen/qwen3.8-max-0902",
             "name": "Qwen 3.8 Max",
-            "description": "Alibaba — latest flagship"
+            "description": "Alibaba — latest flagship",
+            "contextWindow": 1000000
           },
           {
             "id": "x-ai/grok-4.7",

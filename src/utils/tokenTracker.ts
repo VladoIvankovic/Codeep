@@ -167,6 +167,11 @@ const MODEL_CONTEXT_WINDOWS: Record<string, number> = {
   // an overstated window holds the 80% warning back past the real limit.
   // OpenRouter /api/v1/models `context_length`, read 2026-09-29.
   'openai/gpt-5.5':            1_050_000,
+  // OpenRouter's dated or renamed ids that no vendor row reaches through the
+  // canonical id, so they fell to the 128K default. Same source, read 2026-12-11.
+  'deepseek/deepseek-v4.1-flash':  1_048_576,
+  'deepseek/deepseek-v4-pro-0813': 1_048_576,
+  'qwen/qwen3.8-max-0902':         1_000_000,
 };
 
 const DEFAULT_CONTEXT_WINDOW = 128_000;

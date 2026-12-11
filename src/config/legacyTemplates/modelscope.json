@@ -613,6 +613,21 @@
             "id": "openai/gpt-5.5",
             "hidden": true,
             "contextWindow": 1050000
+          },
+          {
+            "id": "deepseek/deepseek-v4.1-flash",
+            "hidden": true,
+            "contextWindow": 1048576
+          },
+          {
+            "id": "deepseek/deepseek-v4-pro-0813",
+            "hidden": true,
+            "contextWindow": 1048576
+          },
+          {
+            "id": "qwen/qwen3.8-max-0902",
+            "hidden": true,
+            "contextWindow": 1000000
           }
         ],
         "endpoint": "/models"

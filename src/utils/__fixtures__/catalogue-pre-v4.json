@@ -1504,7 +1504,7 @@
           "id": "deepseek/deepseek-v4.1-flash",
           "name": "DeepSeek V4.1 Flash",
           "description": "DeepSeek — current model",
-          "context": null,
+          "context": 1048576,
           "pricing": null,
           "effortTiers": [
             "low",
@@ -1517,7 +1517,7 @@
           "id": "deepseek/deepseek-v4-pro-0813",
           "name": "DeepSeek V4 Pro",
           "description": "DeepSeek — larger V4 model",
-          "context": null,
+          "context": 1048576,
           "pricing": null,
           "effortTiers": [
             "low",
@@ -1543,7 +1543,7 @@
           "id": "qwen/qwen3.8-max-0902",
           "name": "Qwen 3.8 Max",
           "description": "Alibaba — latest flagship",
-          "context": null,
+          "context": 1000000,
           "pricing": null,
           "effortTiers": [
             "low",

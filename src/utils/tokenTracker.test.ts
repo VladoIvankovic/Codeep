@@ -152,8 +152,16 @@ describe('getModelContextWindow', () => {
 
   it('leaves dated snapshots and ids with no row at the default', () => {
     expect(getModelContextWindow('openrouter/auto')).toBe(128_000);
-    expect(getModelContextWindow('deepseek/deepseek-v4-pro-0813')).toBe(128_000);
-    expect(getModelContextWindow('qwen/qwen3.8-max-0902')).toBe(128_000);
+    expect(getModelContextWindow('deepseek/deepseek-v4-pro-0901')).toBe(128_000);
+    expect(getModelContextWindow('qwen/qwen3.8-max-1001')).toBe(128_000);
+  });
+
+  // OpenRouter's own ids for the picker's DeepSeek and Qwen models carry a date or a minor no vendor row
+  // reaches through the canonical id; OpenRouter /api/v1/models `context_length`, read 2026-12-11.
+  it('gives the OpenRouter picker ids their own windows', () => {
+    expect(getModelContextWindow('deepseek/deepseek-v4.1-flash')).toBe(1_048_576);
+    expect(getModelContextWindow('deepseek/deepseek-v4-pro-0813')).toBe(1_048_576);
+    expect(getModelContextWindow('qwen/qwen3.8-max-0902')).toBe(1_000_000);
   });
 
   // The rule is inlined (tests mock config/providers wholesale); it must stay

@@ -100,7 +100,7 @@ describe('the read-only seam', () => {
 
   it('holds every row of the old tables: the sizes are pinned, because the ownership list of the allowlist and the generator are built from this same seam', () => {
     // counted independently from the source text of providers.ts and tokenTracker.ts (reviewer of step 3.2, TypeScript AST)
-    expect(Object.keys(tab.contextWindows)).toHaveLength(64);
+    expect(Object.keys(tab.contextWindows)).toHaveLength(67);
     expect(Object.keys(tab.prices)).toHaveLength(62);
     expect(Object.keys(tab.cacheReadByModel)).toHaveLength(14);
     expect(Object.keys(tab.cacheWriteByModel)).toHaveLength(4);
