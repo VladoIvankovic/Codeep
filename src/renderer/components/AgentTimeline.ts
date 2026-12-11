@@ -1,7 +1,7 @@
 import { charWidth, stringWidth } from '../ansi';
 
 export type TimelineStageId = 'PLAN' | 'READ' | 'EDIT' | 'VERIFY' | 'SUMMARY';
-export type TimelineStageStatus = 'done' | 'active' | 'pending';
+export type TimelineStageStatus = 'done' | 'active' | 'pending' | 'failed' | 'incomplete';
 
 export interface TimelineAction {
   type: string;
@@ -24,7 +24,7 @@ export interface TimelineFile {
 
 export interface TimelineCheck {
   target: string;
-  result: string;
+  result: 'passed' | 'failed' | 'not run';
 }
 
 /**
@@ -57,7 +57,7 @@ const EDIT_TYPES = new Set(['write', 'edit', 'delete', 'mkdir']);
 function stageForAction(type: string): TimelineStageId | null {
   if (READ_TYPES.has(type)) return 'READ';
   if (EDIT_TYPES.has(type)) return 'EDIT';
-  if (type === 'command') return 'VERIFY';
+
   return null;
 }
 
@@ -91,11 +91,12 @@ export function buildAgentTimelineModel(args: {
   waitingForAI: boolean;
   /** Auto-verify's checks are running (they are not tool calls). */
   runningChecks?: boolean;
+  checks?: TimelineCheck[];
   iteration: number;
   maxIterations: number;
 }): AgentTimelineModel {
   const thinking = parseThinking(args.thinking);
-  const lastAction = args.actions[args.actions.length - 1];
+  const checks = args.checks ?? [];
   const runningChecks = args.runningChecks === true;
   // `thinking` names the tool last started, and it is left in place after the
   // tool returns; only while no model or check is being waited on is it the
@@ -104,7 +105,7 @@ export function buildAgentTimelineModel(args: {
   const explicitStage = runningChecks ? 'VERIFY'
     : toolRunning ? stageForAction(thinking.type)
     : null;
-  const lastStage = lastAction ? stageForAction(lastAction.type) : null;
+  const lastStage = args.actions.reduce<TimelineStageId | null>((stage, action) => stageForAction(action.type) ?? stage, null);
   // Waiting for the model keeps the stage the run is in: going back to PLAN
   // before every reply would make the stages jump back and forth.
   const currentStage = explicitStage
@@ -121,7 +122,9 @@ export function buildAgentTimelineModel(args: {
     (action): action is TimelineAction & { type: TimelineFile['type'] } =>
       EDIT_TYPES.has(action.type),
   );
-  const commandActions = args.actions.filter(action => action.type === 'command');
+  const verifyStatus = runningChecks ? 'active' : checks.length === 0 ? 'pending'
+    : checks.some(c => c.result === 'failed') ? 'failed'
+    : checks.some(c => c.result === 'not run') ? 'incomplete' : 'done';
 
   const stageStatus = (
     id: TimelineStageId,
@@ -158,11 +161,10 @@ export function buildAgentTimelineModel(args: {
     },
     {
       id: 'VERIFY',
-      status: stageStatus('VERIFY', commandActions.some(action => action.result === 'success')),
-      summary: 'Run commands and confirm the result',
-      detail: commandActions.length > 0
-        ? `${commandActions.length} command${commandActions.length === 1 ? '' : 's'} run`
-        : runningChecks ? 'Auto-verify is checking the change' : 'Checks pending',
+      status: verifyStatus,
+      summary: 'Verify the changes',
+      detail: runningChecks ? 'Auto-verify is checking the change' : checks.length
+        ? checks.map(c => `${c.target}: ${c.result}`).join('; ') : 'No checks recorded',
     },
     {
       id: 'SUMMARY',
@@ -178,10 +180,7 @@ export function buildAgentTimelineModel(args: {
     activity,
     stages,
     files: uniqueByTarget(fileActions) as TimelineFile[],
-    checks: commandActions.slice(-4).map(action => ({
-      target: action.target,
-      result: action.result,
-    })),
+    checks,
     progress: args.maxIterations > 0
       ? Math.min(Math.max(args.iteration / args.maxIterations, 0), 1)
       : 0,

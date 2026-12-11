@@ -1798,7 +1798,9 @@ async function runAgentLoop(
             verified = true;
             const summary = getVerificationSummary(verifyResults);
             if (summary.passed > 0) {
-              appendToResponse(`\n\n✓ Verification passed: ${summary.passed}/${summary.total} checks`);
+              appendToResponse(summary.passed === summary.total
+                ? `\n\n✓ Verification passed: ${summary.passed}/${summary.total} checks`
+                : `\n\nPartial verification: ${summary.passed}/${summary.total} checks passed`);
             }
             const notRun = describeChecksNotRun(verifyResults);
             if (notRun) appendToResponse(`\n\n${notRun}`);

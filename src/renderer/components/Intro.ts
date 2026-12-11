@@ -82,7 +82,7 @@ export function getDecryptedLine(original: string, progress: number): string {
 export function paintBootFrame(screen: Screen, progress: number | null): void {
   const settled = progress !== null && progress > 0.7;
   const lines = progress === null ? LOGO.map(generateNoiseLine) : LOGO.map(line => getDecryptedLine(line, progress));
-  paintIntro(screen, lines, progress === null ? 'sleeping' : settled ? 'ready' : 'thinking', settled);
+  paintIntro(screen, lines, settled ? 'ready' : 'thinking', settled);
 }
 
 function paintIntro(screen: Screen, lines: readonly string[], state: BotState, settled: boolean): void {

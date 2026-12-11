@@ -107,6 +107,7 @@ let sessionDisplayName: string | null = null;
  *  step because the next launch resumes from it, and anything still reading
  *  the global id would otherwise save into the conversation left behind. */
 function setSessionId(id: string): void {
+  if (id !== sessionId && pendingInteractiveContext) setPendingInteractive(null);
   sessionId = id;
   config.set('currentSessionId', id);
 }
@@ -240,6 +241,7 @@ let endQuestionWait: (() => void) | null = null;
  */
 function setPendingInteractive(pending: PendingInteractiveContext | null): void {
   pendingInteractiveContext = pending;
+  app.setAwaitingClarification(!!pending);
   endQuestionWait?.();
   endQuestionWait = pending ? desktopAttention.waiting('question', { task: pending.originalTask }) : null;
 }
@@ -250,6 +252,7 @@ function makeCtx(): AppCommandContext {
   return {
     app,
     refreshProviderFile,
+    setPendingInteractive,
     providerSelected: (providerId, protocol) => { selectedInTui = { providerId, protocol }; },
     projectPath,
     projectContext,
@@ -337,6 +340,7 @@ async function handleSubmit(message: string): Promise<void> {
       const shortTask = enhancedTask.length > 60 ? enhancedTask.slice(0, 57) + '...' : enhancedTask;
       app.showConfirm({
         title: '⚠️  Confirm Agent Task',
+        target: enhancedTask,
         message: ['Run agent with enhanced task?', '', `  "${shortTask}"`],
         // As in runAgentTask: one key, unless the task reads as dangerous.
         quickAnswer: !isDangerousTask(enhancedTask),
@@ -351,6 +355,7 @@ async function handleSubmit(message: string): Promise<void> {
       const shortTask = enhancedTask.length > 60 ? enhancedTask.slice(0, 57) + '...' : enhancedTask;
       app.showConfirm({
         title: '⚠️  Potentially Dangerous Task',
+        target: enhancedTask,
         message: ['This task contains potentially dangerous operations:', '', `  "${shortTask}"`],
         confirmLabel: 'Proceed',
         cancelLabel: 'Cancel',
@@ -968,6 +973,7 @@ Commands (in chat):
         await startupAnswered;
         await new Promise<void>(resolve => app.showConfirm({
           title: 'Trust workspace MCP servers?',
+          target: `MCP servers in ${projectPath}`,
           message: [
             `This workspace defines ${workspaceServers.length} MCP server(s) that run as local processes:`,
             ...preview,
@@ -1085,6 +1091,7 @@ Commands (in chat):
     if (needsPermissionDialog && !isProject && !isManualProject) {
       app.showConfirm({
         title: 'Set as Project?',
+        target: projectPath,
         message: [
           `Current folder: ${projectPath}`,
           '',

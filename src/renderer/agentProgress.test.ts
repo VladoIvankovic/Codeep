@@ -49,6 +49,7 @@ function makeApp(): App {
       messageCount: 0,
     }),
   });
+  process.stdout.removeListener('resize', (app as unknown as { screen: { resizeHandler: () => void } }).screen.resizeHandler);
   // Nothing may reach the real terminal: the spinner and scheduleRender call
   // render(), and the screen's own render() writes escape codes to stdout.
   // Plain overrides rather than spies: afterEach undoes spies, and a render
@@ -267,7 +268,7 @@ describe('the agent screen while auto-verify runs the checks', () => {
       opts?.onVerificationStart?.(1, 3);
       clock.offset += 90_000;
       seen.checks = timeline(app);
-      opts?.onVerification?.([]);
+      opts?.onVerification?.([{ type: 'build', command: 'npm run build', success: false, output: '', errors: [], duration: 80 }]);
       seen.fixing = timeline(app);
       return done;
     });
@@ -280,6 +281,7 @@ describe('the agent screen while auto-verify runs the checks', () => {
     expect(stageState(seen.checks, 'VERIFY')).toBe('active');
     expect(stageState(seen.checks, 'EDIT')).toBe('done');
 
+    expect(seen.fixing.join('\n')).toContain('npm run build: failed');
     expect(line(seen.fixing, 'Waiting for the model')).not.toBe('');
     expect(seen.fixing.join('\n')).not.toContain('Running checks');
     expect(seen.fixing.join('\n')).not.toContain('Verifying the changes');
@@ -351,8 +353,38 @@ describe('the stages of a second request', () => {
 });
 
 describe('the agent outcome on returning to chat', () => {
+  it.each(['passed', 'partial', 'failed', 'not run', 'interrupted'] as const)('shows a lasting receipt for checks: %s', async mode => {
+    const app = makeApp();
+    const check = { type: 'typecheck' as const, command: 'tsc --noEmit', output: '31 tests', errors: [], duration: 5, success: true };
+    const action = { type: 'edit' as const, target: 'main.ts', result: 'success' as const, timestamp: 1 };
+    vi.mocked(runAgent).mockImplementation(async (_task, _context, opts) => {
+      if (mode !== 'not run') {
+        opts?.onVerificationStart?.(1, 2);
+        if (mode !== 'interrupted') opts?.onVerification?.([check, ...(mode === 'passed' ? [] : [{ ...check,
+          command: 'npm test', success: false, notRun: mode === 'partial' ? 'missing dependencies' : undefined }])]);
+      }
+      return { ...done, success: mode !== 'failed' && mode !== 'interrupted', aborted: mode === 'interrupted', actions: [action, action,
+        { ...action, target: 'untouched.ts', result: 'error' }, { ...action, type: 'command', target: 'npm test' }] };
+    });
+    // Advance only the expression timeout, not the async run or its callbacks.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await executeAgentTask('update main', false, makeCtx(app));
+      const badge = () => { App.prototype.render.call(app); return line(rows(app), 'Deep Bot'); };
+      expect(badge()).toContain(mode === 'passed' ? '[^ ^] Deep Bot · Verified' : mode === 'failed' ? 'Error' : 'Ready');
+      vi.advanceTimersByTime(2000);
+      if (mode === 'passed') expect(badge()).toContain('Ready');
+      const receipt = app.getMessages().at(-1)?.content ?? '';
+      expect(receipt).toContain('1 file changed · Auto-verification: ');
+      expect(receipt).not.toContain('31 tests');
+      if (mode === 'passed' || mode === 'partial' || mode === 'failed') expect(receipt).toContain('tsc --noEmit — passed');
+      if (mode === 'partial' || mode === 'failed') expect(receipt).toContain(`npm test — ${mode === 'partial' ? 'not run' : 'failed'}`);
+      if (mode === 'not run') expect(receipt).toContain('Auto-verification: not run');
+      if (mode === 'interrupted') expect(receipt).toContain('interrupted before a verdict');
+    } finally { vi.useRealTimers(); }
+  });
   it.each([
-    [done, 'Complete'],
+    [done, 'Ready'],
     [{ ...done, success: false, error: 'failed' }, 'Error'],
     [{ ...done, success: false, interrupted: 'iteration_limit' }, 'Paused'],
     [{ ...done, success: false, aborted: true }, 'Ready'],

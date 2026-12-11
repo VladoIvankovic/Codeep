@@ -236,7 +236,9 @@ describe('a run whose model wrote no summary', () => {
       '**Files changed:**',
       '  ✓ write: `public/index.php`',
       '',
-      '1 read/search operation(s) performed',
+      '1 other operation(s)',
+            '',
+            '1 file changed · Auto-verification: not run',
     ].join('\n'));
   });
 
@@ -245,7 +247,7 @@ describe('a run whose model wrote no summary', () => {
 
     await executeAgentTask('task', false, makeCtx());
 
-    expect(messages.find(m => m.content.includes('**Agent completed**'))?.content).toBe('done\n\n**Agent completed** in 1 step(s)');
+    expect(messages.find(m => m.content.includes('**Agent completed**'))?.content).toBe('done\n\n**Agent completed** in 1 step(s)\n\nAuto-verification: not run');
   });
 });
 

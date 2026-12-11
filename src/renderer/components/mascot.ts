@@ -89,16 +89,16 @@ const BADGES = {
   ready: ['[▪ ▪]', 'tileAmber', 'Ready', 'path'],
   thinking: ['[▮ ·]', 'tileAmber', 'Thinking', 'warning'],
   coding: ['[>_]', 'tileTeal', 'Working', 'warning'],
-  success: ['[^ ^]', 'tileAmber', 'Complete', 'success'],
+  success: ['[^ ^]', 'tileAmber', 'Verified', 'success'],
   error: ['[X X]', 'primary', 'Error', 'primary'],
   sleeping: ['[- -]', 'tileAmber', 'Paused', 'hint'],
 } satisfies Record<BotState, [string, PaletteRole, string, PaletteRole]>;
 
 /** Always one existing divider row; never competes with the editor, toast or safety badge. */
-export function drawBotDivider(screen: Pick<Screen, 'write' | 'horizontalLine'>, y: number, state: BotState): void {
-  const [eyes, eyeRole, label, role] = BADGES[state];
+export function drawBotDivider(screen: Pick<Screen, 'write' | 'horizontalLine'>, y: number, state: BotState, yourTurn = false): void {
+  const [eyes, eyeRole, label, role] = BADGES[yourTurn ? 'ready' : state];
   screen.horizontalLine(y, '─', palette.separator);
   screen.write(1, y, ` ${eyes.padEnd(5)} `, palette[eyeRole]);
   screen.write(8, y, 'Deep Bot', palette.providerName + style.bold);
-  screen.write(16, y, ` · ${label} `, palette[role]);
+  screen.write(16, y, ` · ${yourTurn ? 'Your turn' : label} `, yourTurn ? palette.attention : palette[role]);
 }

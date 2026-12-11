@@ -89,7 +89,7 @@ describe('buildAgentTimelineModel', () => {
     expect(model.progress).toBe(0.5);
   });
 
-  it('surfaces command actions as verification checks', () => {
+  it('does not turn a command or its name into verification', () => {
     const model = buildAgentTimelineModel({
       actions: [
         { type: 'command', target: 'npm run typecheck', result: 'success' },
@@ -99,10 +99,10 @@ describe('buildAgentTimelineModel', () => {
       iteration: 4,
       maxIterations: 8,
     });
-    expect(model.currentStage).toBe('VERIFY');
-    expect(model.checks).toEqual([
-      { target: 'npm run typecheck', result: 'success' },
-    ]);
+    expect(model.currentStage).not.toBe('VERIFY');
+    expect(model.activity).toEqual({ kind: 'tool', type: 'command', target: 'npm test' });
+    expect(model.checks).toEqual([]);
+    expect(model.stages.find(s => s.id === 'VERIFY')?.status).toBe('pending');
   });
 });
 

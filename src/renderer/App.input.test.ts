@@ -273,6 +273,49 @@ describe('Deep Bot in the chat frame', () => {
     expect(app.getChatHistory()).toEqual([]);
   });
 
+  it.each([[40, 10], [140, 40]])('keeps the action, its safe target and the keys visible over a run at %ix%i', (w, h) => {
+    const { app, rows } = chat(w, h);
+    app.setAgentRunning(true);
+    app.showConfirm({ title: 'Confirm Action', target: 'echo 界\x1b[8m\nend',
+      message: ['Review the command', '', '  execute_command', '  echo 界', '', 'Allow this action?'],
+      confirmLabel: 'Allow', cancelLabel: 'Deny', onConfirm: vi.fn() });
+    const confirm = rows().join('\n');
+    expect(confirm).toContain('[▪ ▪] Deep Bot · Your turn');
+    expect(confirm).toContain('Review: echo 界\\x1b[8m\\x0aend');
+    expect(confirm).toContain('► Deny');
+    expect(confirm).toContain('Esc cancel');
+    expect(confirm).not.toContain('Reply to agent');
+    app.dismissConfirm();
+    app.showPermission('/tmp/界\u202efile', true, vi.fn());
+    const permission = rows().join('\n');
+    expect(permission).toContain('Your turn');
+    expect(permission).toContain('Choose access: /tmp/界\\u202efile');
+    expect(permission).toContain('No Access');
+    expect(permission).toContain('Esc skip');
+  });
+
+  it('does not keep Node alive or overwrite a later outcome with the success timeout', () => {
+    const { app, rows } = chat(80, 24);
+    const state = app as unknown as { successTimeout?: NodeJS.Timeout };
+    app.setAgentRunning(true);
+    app.setAgentRunning(false, 'success');
+    expect(state.successTimeout?.hasRef()).toBe(false);
+    app.setAgentRunning(true);
+    app.setAgentRunning(false, 'error');
+    expect(state.successTimeout).toBeUndefined();
+    expect(rows()[21]).toContain('Error');
+  });
+
+  it('leaves the composer available for a clarification', () => {
+    const { app, rows } = chat(40, 10);
+    app.setLoading(true);
+    app.setAwaitingClarification(true);
+    expect(rows().join('\n')).toContain('Answer above or type "proceed"');
+    expect(rows()[7]).toContain('Your turn');
+    app.setAwaitingClarification(false);
+    expect(rows()[7]).toContain('Ready');
+  });
+
   it('uses the live stream, result and confirmation; Esc is not success', () => {
     const { app, rows, send } = chat(80, 24);
     const badge = () => rows().find(row => row.includes('Deep Bot ·'));
@@ -281,7 +324,7 @@ describe('Deep Bot in the chat frame', () => {
     app.addStreamChunk('Hi!');
     expect(badge()).toContain('Working');
     app.endStreaming();
-    expect(badge()).toContain('Complete');
+    expect(badge()).toContain('Ready');
     app.startStreaming();
     app.endStreaming('error');
     expect(badge()).toContain('Error');
@@ -289,7 +332,7 @@ describe('Deep Bot in the chat frame', () => {
     send('\x1b');
     expect(badge()).toContain('Ready');
     app.showConfirm({ title: 'Apply changes?', message: ['Review the edit.'], onConfirm: () => {} });
-    expect(badge()).toContain('Paused');
+    expect(badge()).toContain('[▪ ▪] Deep Bot · Your turn');
     expect(rows().join('\n')).toContain('Apply changes?');
     app.dismissConfirm();
     expect(badge()).toContain('Ready');

@@ -4,6 +4,7 @@
  */
 
 import { Screen } from './Screen';
+import { showControlsInline } from '../utils/controlChars';
 import { Input, LineEditor, KeyEvent } from './Input';
 import { charWidth, fg, stringWidth, style } from './ansi';
 import { getActionColor, formatActionTarget, getActionLabel } from './components/ActionFormatting';
@@ -11,12 +12,13 @@ import { PRIMARY_COLOR, SPINNER_FRAMES, LOGO_LINES, spinnerTileStyle } from './c
 import { onPaletteChange, palette } from './palette';
 import { BOT_ROWS, compactMark, drawBot, drawBotDivider, drawSignature, type BotState, type RestingState } from './components/mascot';
 import { paintBootFrame } from './components/Intro';
-import { bottomPanelHeight, chatLayout, scrollWindow, formatTokenCount, statusBarRightHint, activePanel, computeInputDisplay, agentProgressBar, truncateNotification, shouldShowPasteDialog, buildPasteInfo, LOGIN_FIXED_ROWS, loginWindowRows, cutToCells, drawnProviderName, type LayoutSnapshot } from './layout';
+import { bottomPanelHeight, chatLayout, scrollWindow, formatTokenCount, statusBarRightHint, activePanel, computeInputDisplay, agentProgressBar, truncateNotification, shouldShowPasteDialog, buildPasteInfo, LOGIN_FIXED_ROWS, loginWindowRows, cutToCells, wrapCells, drawnProviderName, type LayoutSnapshot } from './layout';
 import {
   buildAgentTimelineModel,
   formatElapsed,
   truncateMiddle,
   type TimelineActivity,
+  type TimelineCheck,
   type TimelineStageStatus,
 } from './components/AgentTimeline';
 import { parseCommandInput } from './inputParsing';
@@ -90,6 +92,8 @@ export interface Message {
 export interface ConfirmOptions {
   title: string;
   message: string[];
+  /** The subject of this decision on the one-line prompt (raw display text, never an action). */
+  target?: string;
   confirmLabel?: string;
   cancelLabel?: string;
   extraOption?: { label: string; onSelect: () => void };
@@ -179,6 +183,8 @@ export class App {
   private isStreaming = false;
   private isLoading = false;
   private restingState: RestingState = 'ready';
+  private successTimeout?: ReturnType<typeof setTimeout>;
+  private awaitingClarification = false;
   private options: AppOptions;
   private scrollOffset = 0;
   /** Messages that arrived while the user was scrolled up — drives the
@@ -212,6 +218,7 @@ export class App {
   private agentWaitingForAI = false;
   /** Auto-verify's build/test checks are running. */
   private agentRunningChecks = false;
+  private agentChecks: TimelineCheck[] = [];
   /** When the model was last asked, or the checks started: the wait shown on
    *  screen counts from here. Retry notices do not move it; it is the same
    *  wait for the same answer. */
@@ -262,6 +269,7 @@ export class App {
   // Inline confirmation dialog state
   private confirmOpen = false;
   private confirmOptions: ConfirmOptions | null = null;
+  private confirmPage = 0;
   private confirmSelection: 'yes' | 'no' | 'extra' = 'no';
 
   // Inline menu state (renders below input/status)
@@ -383,6 +391,7 @@ export class App {
    * Stop the application
    */
   stop(): void {
+    this.setRestingState('ready');
     this.unsubscribePalette?.();
     this.unsubscribePalette = null;
     this.stopSpinner();
@@ -425,7 +434,7 @@ export class App {
   }
 
   setMessages(messages: Message[]): void {
-    this.restingState = 'ready';
+    this.setRestingState('ready');
     this.messages = messages;
     this.messageCache = new Array(messages.length).fill(null);
     this.scrollOffset = 0;
@@ -434,7 +443,7 @@ export class App {
   }
 
   clearMessages(): void {
-    this.restingState = 'ready';
+    this.setRestingState('ready');
     this.messages = [];
     this.messageCache = [];
     this.scrollOffset = 0;
@@ -462,6 +471,7 @@ export class App {
    * Start streaming
    */
   startStreaming(): void {
+    this.setRestingState('ready');
     this.isStreaming = true;
     this.isLoading = false;
     this.streamingContent = '';
@@ -480,8 +490,8 @@ export class App {
   /**
    * End streaming
    */
-  endStreaming(result: RestingState = 'success'): void {
-    if (this.isStreaming) this.restingState = result;
+  endStreaming(result: 'ready' | 'error' = 'ready'): void {
+    if (this.isStreaming) this.setRestingState(result);
     if (this.streamingContent) {
       this.messages.push({
         role: 'assistant',
@@ -501,7 +511,7 @@ export class App {
   setLoading(loading: boolean): void {
     this.isLoading = loading;
     if (loading) {
-      this.restingState = 'ready';
+      this.setRestingState('ready');
       this.startSpinner();
     } else {
       this.stopSpinner();
@@ -510,7 +520,7 @@ export class App {
   }
   
   submissionFailed(error: Error): void {
-    this.restingState = 'error';
+    this.setRestingState('error');
     this.notifyWarn(`Error: ${error.message}`, 3000);
     this.setLoading(false);
   }
@@ -543,6 +553,7 @@ export class App {
     const wasRunning = this.isAgentRunning;
     this.isAgentRunning = running;
     if (running) {
+      this.setRestingState('ready');
       if (!wasRunning) this.agentStartedAt = Date.now();
       this.agentIteration = 0;
       this.agentMaxIterations = 0;
@@ -550,12 +561,13 @@ export class App {
       this.agentThinking = '';
       this.agentWaitingForAI = true;
       this.agentRunningChecks = false;
+      this.agentChecks = [];
       this.agentPhaseStartedAt = Date.now();
       this.agentLog = [];
       this.isLoading = false; // Clear loading state when agent takes over
       this.startSpinner();
     } else {
-      if (wasRunning) this.restingState = result;
+      if (wasRunning) this.setRestingState(result);
       this.agentStartedAt = null;
       this.isLoading = false; // Ensure loading is cleared when agent finishes
       this.stopSpinner();
@@ -609,10 +621,16 @@ export class App {
 
   /** Auto-verify started its checks; they run until the next phase is set. */
   setAgentRunningChecks(): void {
+    this.agentChecks = [];
     this.agentRunningChecks = true;
     this.agentWaitingForAI = false;
     this.agentPhaseStartedAt = Date.now();
     this.scheduleRender();
+  }
+
+  recordAgentChecks(checks: TimelineCheck[]): void {
+    this.agentChecks = checks;
+    this.setAgentWaitingForAI(true);
   }
 
   addAgentLog(entry: string): void {
@@ -793,7 +811,9 @@ export class App {
    * Show confirmation dialog
    */
   showConfirm(options: ConfirmOptions): void {
+    if (this.isLoading && !this.isStreaming && !this.isAgentRunning) this.setLoading(false);
     this.confirmOptions = options;
+    this.confirmPage = 0;
     this.confirmSelection = 'no'; // Default to No for safety
     this.screen.invalidate();
     this.confirmOpen = true;
@@ -1089,6 +1109,10 @@ export class App {
       && Date.now() - this.questionShownAt < QUESTION_ARM_MS) {
       this.questionShownAt = Date.now();
       return;
+    }
+    if ((panel === 'permission' || panel === 'confirm') && event.key !== 'escape') {
+      const { width, height } = this.screen.getSize();
+      if (width < 40 || height < 10) return; // the resize notice hides the decision
     }
     switch (panel) {
       case 'pasteInfo':      this.handlePasteInfoKey(event); return;
@@ -1574,6 +1598,11 @@ export class App {
       this.scheduleRender();
       return;
     }
+    if (!event.isPaste && (event.key === 'up' || event.key === 'down')) {
+      this.confirmPage = Math.max(0, this.confirmPage + (event.key === 'up' ? -1 : 1));
+      this.scheduleRender();
+      return;
+    }
     handleInlineConfirmKey(event, {
       options: this.confirmOptions,
       selection: this.confirmSelection,
@@ -1727,7 +1756,8 @@ export class App {
       mentionPickerOpen: this.mention.open,
       mentionItemCount: this.mention.items.length,
     } satisfies LayoutSnapshot);
-    const layout = chatLayout(height, panelHeight);
+    // A question always keeps distinct rows for its badge, prompt and safety status.
+    const layout = chatLayout(height, this.yourTurn ? Math.min(height - 3, panelHeight) : panelHeight);
     const headerHeight = width >= 60 && height >= 16 ? 2 : 0;
     const messagesStart = Math.min(layout.messagesEnd, headerHeight);
     const messagesEnd = layout.messagesEnd;
@@ -1765,7 +1795,7 @@ export class App {
       y++;
     }
     
-    drawBotDivider(this.screen, separatorLine, state);
+    drawBotDivider(this.screen, separatorLine, state, this.yourTurn);
     
     // Input (don't render cursor when menu/settings is open)
     this.renderInput(inputLine, width, this.menuOpen || this.settingsOpen);
@@ -1828,12 +1858,12 @@ export class App {
     }
     
     // Inline session picker renders BELOW status bar
-    if (this.sessionPickerOpen) {
+    if (this.sessionPickerOpen && !this.permissionOpen) {
       this.renderInlineSessionPicker(statusLine + 1, width);
     }
     
-    // Inline agent progress renders BELOW status bar (but not when confirm dialog is active)
-    if (this.isAgentRunning && !(this.confirmOpen && this.confirmOptions)) {
+    // An approval owns these rows while the agent is waiting.
+    if (this.isAgentRunning && !this.permissionOpen && !this.confirmOpen && !this.pasteDialog.open) {
       this.renderInlineAgentProgress(statusLine + 1, width);
     }
     
@@ -1845,8 +1875,31 @@ export class App {
     this.screen.render();
   }
 
+  private setRestingState(state: RestingState): void {
+    clearTimeout(this.successTimeout);
+    this.successTimeout = undefined;
+    this.restingState = state;
+    if (state === 'success') {
+      this.successTimeout = setTimeout(() => {
+        this.setRestingState('ready');
+        this.scheduleRender();
+      }, 1800);
+      this.successTimeout.unref();
+    }
+  }
+
+  setAwaitingClarification(waiting: boolean): void {
+    this.awaitingClarification = waiting;
+    if (waiting) this.setLoading(false);
+    this.scheduleRender();
+  }
+
+  private get yourTurn(): boolean {
+    return this.confirmOpen || this.permissionOpen || this.pasteDialog.open || this.awaitingClarification;
+  }
+
   private botState(): BotState {
-    if (this.confirmOpen || this.permissionOpen) return 'sleeping';
+    if (this.yourTurn) return 'ready';
     if (this.isAgentRunning) return this.agentWaitingForAI ? 'thinking' : 'coding';
     if (this.isStreaming) return this.streamingContent ? 'coding' : 'thinking';
     return this.isLoading ? 'thinking' : this.restingState;
@@ -1934,6 +1987,7 @@ export class App {
       thinking: this.agentThinking,
       waitingForAI: this.agentWaitingForAI,
       runningChecks: this.agentRunningChecks,
+      checks: this.agentChecks,
       iteration: this.agentIteration,
       maxIterations: this.agentMaxIterations,
     });
@@ -1990,7 +2044,7 @@ export class App {
         truncateMiddle(stage.summary, Math.max(8, leftWidth - 24)),
         stage.status === 'pending' ? fg.gray : fg.white,
       );
-      const stateLabel = stage.status === 'done' ? 'done' : stage.status === 'active' ? 'active' : 'pending';
+      const stateLabel = stage.status;
       if (leftWidth > 50) {
         this.screen.write(leftWidth - stateLabel.length - 1, y, stateLabel, markerStyle);
       }
@@ -2108,19 +2162,15 @@ export class App {
     if (y <= bottom - 5) {
       this.screen.write(x, y++, 'CHECKS', PRIMARY_COLOR + style.bold);
       if (timeline.checks.length === 0) {
-        const activeCheck = timeline.activity?.kind === 'checks'
-          ? 'Running checks'
-          : timeline.currentStage === 'VERIFY' && timeline.currentTarget
-            ? formatActionTarget(timeline.currentTarget, contentWidth)
-            : 'Pending';
+        const activeCheck = timeline.activity?.kind === 'checks' ? 'Running checks' : 'No checks recorded';
         this.screen.write(x, y++, activeCheck, timeline.currentStage === 'VERIFY' ? fg.yellow : fg.gray);
       } else {
         for (const check of timeline.checks.slice(-3)) {
           if (y > bottom - 3) break;
-          const symbol = check.result === 'success' ? '✓' : '!';
-          const color = check.result === 'success' ? palette.success : fg.red;
+          const symbol = check.result === 'passed' ? '✓' : check.result === 'failed' ? '!' : '·';
+          const color = check.result === 'passed' ? palette.success : check.result === 'failed' ? fg.red : palette.warning;
           this.screen.write(x, y, symbol, color + style.bold);
-          this.screen.write(x + 2, y++, formatActionTarget(check.target, contentWidth - 2), fg.white);
+          this.screen.write(x + 2, y++, truncateMiddle(`${check.target}: ${check.result}`, contentWidth - 2), fg.white);
         }
       }
     }
@@ -2154,7 +2204,8 @@ export class App {
 
   private timelineStatusStyle(status: TimelineStageStatus): string {
     if (status === 'done') return palette.success;
-    if (status === 'active') return palette.warning;
+    if (status === 'failed') return fg.red;
+    if (status === 'active' || status === 'incomplete') return palette.warning;
     return fg.gray;
   }
 
@@ -2198,22 +2249,25 @@ export class App {
     
     let y = startY;
     
-    // Separator line
-    this.screen.horizontalLine(y++, '─', PRIMARY_COLOR);
-    
-    // Title
-    this.screen.writeLine(y++, this.confirmOptions.title, PRIMARY_COLOR + style.bold);
-    
-    // Message lines
-    for (const line of this.confirmOptions.message) {
+    const available = this.screen.getSize().height - startY;
+    const lines = this.confirmOptions.message.flatMap(line => wrapCells(showControlsInline(line), width));
+    const compact = available < lines.length + 5;
+    const body = compact ? lines.filter(line => line !== '') : lines;
+    // Keep the decision and keys visible. Long details can be paged without
+    // changing the selected answer; resizing clamps back onto a real page.
+    const pageRows = Math.max(1, available - 3);
+    const pages = Math.max(1, Math.ceil(body.length / pageRows));
+    this.confirmPage = Math.min(this.confirmPage, pages - 1);
+    if (!compact) this.screen.horizontalLine(y++, '─', PRIMARY_COLOR);
+    const pageHint = pages > 1 ? ` · ↑↓ ${this.confirmPage + 1}/${pages}` : '';
+    this.screen.writeLine(y++, truncateMiddle(showControlsInline(this.confirmOptions.title), width - stringWidth(pageHint)) + pageHint, PRIMARY_COLOR + style.bold);
+    for (const line of body.slice(this.confirmPage * pageRows, (this.confirmPage + 1) * pageRows)) {
       this.screen.writeLine(y++, line, fg.white);
     }
-    
-    // Buttons
-    y++;
-    const yesLabel = this.confirmOptions.confirmLabel || 'Yes';
-    const noLabel = this.confirmOptions.cancelLabel || 'No';
-    const extraLabel = this.confirmOptions.extraOption?.label;
+    if (!compact) y++;
+    const yesLabel = showControlsInline(this.confirmOptions.confirmLabel || 'Yes');
+    const noLabel = showControlsInline(this.confirmOptions.cancelLabel || 'No');
+    const extraLabel = showControlsInline(this.confirmOptions.extraOption?.label || '');
 
     const yesStyle   = this.confirmSelection === 'yes'   ? PRIMARY_COLOR + style.bold : fg.gray;
     const noStyle    = this.confirmSelection === 'no'    ? PRIMARY_COLOR + style.bold : fg.gray;
@@ -2225,15 +2279,23 @@ export class App {
       ? (this.confirmSelection === 'extra' ? `► ${extraLabel}` : `  ${extraLabel}`)
       : null;
 
-    this.screen.write(2, y, yesButton, yesStyle);
-    this.screen.write(2 + yesButton.length + 4, y, noButton, noStyle);
-    if (extraButton) {
-      this.screen.write(2 + yesButton.length + 4 + noButton.length + 4, y, extraButton, extraStyle);
+    const noX = 2 + stringWidth(yesButton) + 4;
+    const extraX = noX + stringWidth(noButton) + 4;
+    if ((extraButton ? extraX + stringWidth(extraButton) : noX + stringWidth(noButton)) > width) {
+      const selected = this.confirmSelection === 'yes' ? yesButton : this.confirmSelection === 'extra' && extraButton ? extraButton : noButton;
+      this.screen.write(2, y, truncateMiddle(selected, width - 2), PRIMARY_COLOR + style.bold);
+    } else {
+      this.screen.write(2, y, yesButton, yesStyle);
+      this.screen.write(noX, y, noButton, noStyle);
+      if (extraButton) this.screen.write(extraX, y, extraButton, extraStyle);
     }
     y++;
 
     // Footer
-    this.screen.writeLine(y, confirmFooter(this.confirmOptions), fg.gray);
+    const footer = confirmFooter(this.confirmOptions);
+    this.screen.writeLine(y, footer.length <= width ? footer
+      : this.confirmOptions.quickAnswer ? '←→ select · y/n quick · Enter · Esc'
+      : '←→ select · Enter confirm · Esc cancel', fg.gray);
   }
 
   /**
@@ -2246,6 +2308,15 @@ export class App {
     // While a picker is open the input line points at it, in palette.attention:
     // Brand amber, or on an Omarchy theme its yellow made readable as text.
 
+    if (this.pasteDialog.open || this.permissionOpen || (this.confirmOpen && !this.sessionPickerOpen)) {
+      const prompt = this.pasteDialog.open ? 'Enter: add paste · S: send · Esc: cancel'
+        : this.permissionOpen ? `Choose access: ${showControlsInline(this.permissionPath)}`
+        : `Review: ${showControlsInline(this.confirmOptions?.target || this.confirmOptions?.title || '')}`;
+      this.screen.write(0, y, truncateMiddle(prompt, width), palette.attention);
+      this.screen.showCursor(false);
+      return;
+    }
+
     // Session picker open - show different prompt
     if (this.sessionPickerOpen) {
       this.screen.write(0, y, '> ', fg.gray);
@@ -2253,23 +2324,7 @@ export class App {
       this.screen.showCursor(false);
       return;
     }
-    
-    // Permission dialog open
-    if (this.permissionOpen) {
-      this.screen.write(0, y, '> ', fg.gray);
-      this.screen.write(2, y, 'Select access level below...', palette.attention);
-      this.screen.showCursor(false);
-      return;
-    }
-    
-    // Paste info open
-    if (this.pasteDialog.open) {
-      this.screen.write(0, y, '> ', fg.gray);
-      this.screen.write(2, y, 'Confirm paste action below...', palette.attention);
-      this.screen.showCursor(false);
-      return;
-    }
-    
+
     // Menu open (provider, model, lang, etc.)
     if (this.menuOpen) {
       this.screen.write(0, y, '> ', fg.gray);
@@ -2366,7 +2421,7 @@ export class App {
     // Show placeholder when input is empty
     if (display.isEmpty) {
       this.screen.write(0, y, display.promptSymbol, PRIMARY_COLOR);
-      this.screen.write(display.promptSymbol.length, y, display.placeholder, fg.gray);
+      this.screen.write(display.promptSymbol.length, y, this.awaitingClarification ? 'Answer above or type "proceed"' : display.placeholder, this.awaitingClarification ? palette.attention : fg.gray);
 
       if (!hideCursor) {
         this.screen.setCursor(display.promptSymbol.length, y);
@@ -2671,15 +2726,15 @@ export class App {
     this.screen.writeLine(y++, 'Folder Access', PRIMARY_COLOR + style.bold);
     
     // Project path
-    const displayPath = this.permissionPath.length > width - 12 
-      ? '...' + this.permissionPath.slice(-(width - 15))
-      : this.permissionPath;
+    const displayPath = truncateMiddle(showControlsInline(this.permissionPath), width - 9);
     this.screen.writeLine(y++, `Project: ${displayPath}`, palette.path);
     
     // Description
     const desc = this.permissionIsProject ? 'This looks like a project folder.' : 'Grant access to enable AI assistance.';
-    this.screen.writeLine(y++, desc, fg.white);
-    y++;
+    if (this.screen.getSize().height - startY >= 9) {
+      this.screen.writeLine(y++, desc, fg.white);
+      y++;
+    }
     
     // Options
     for (let i = 0; i < options.length; i++) {

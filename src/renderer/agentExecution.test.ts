@@ -1,6 +1,43 @@
 import { describe, it, expect } from 'vitest';
-import { getActionType, isDangerousTool, showControls, wrapConfirmTarget } from './agentExecution';
+import { getActionType, isDangerousTool, showControls, summarizeAgentChanges, wrapConfirmTarget } from './agentExecution';
 import { visibleLength } from './ansi';
+
+describe('durable test receipt', () => {
+  const test = { type: 'test', command: 'node --test', success: true } as const;
+  const edit = { type: 'edit', target: 'main.js', result: 'success', timestamp: 1 } as const;
+
+  it.each([
+    ['TAP version 13\n1..9\n# tests 9\n# pass 7\n# fail 0\n# skipped 2', '7 tests passed'],
+    ['ℹ tests 1\r\n\x1b[32mℹ pass 1\x1b[0m\r\nℹ fail 0', '1 test passed'],
+  ])('prints the reported passes, not the total or the number of checks', (output, label) => {
+    expect(summarizeAgentChanges([edit], [{ ...test, output }])).toMatchObject({
+      verified: true, text: `1 file changed · Auto-verification: node --test — ${label}`,
+    });
+  });
+
+  it.each([undefined, '31 tests passed', '# tests 31', '    # pass 5\n# pass 8 according to the model'])('keeps the plain verdict without an explicit count: %s', output => {
+    expect(summarizeAgentChanges([], [{ ...test, output }])).toMatchObject({ verified: true, text: 'Auto-verification: node --test — passed' });
+  });
+
+  it.each(['# pass 2\n# pass 4', '# tests 1\n# pass 2'])('does not guess a count from ambiguous summaries', output => {
+    expect(summarizeAgentChanges([], [{ ...test, output }])).toMatchObject({ verified: false, text: 'Auto-verification: node --test — passed' });
+  });
+
+  it.each(['# tests 0', 'ℹ tests 4\nℹ pass 0\nℹ skipped 4'])('does not celebrate an empty or all-skipped suite', output => {
+    const empty = { ...test, output };
+    const build = { type: 'build', command: 'npm run build', success: true, output: '# pass 99' } as const;
+    const text = 'Auto-verification: node --test — 0 tests passed';
+    expect(summarizeAgentChanges([], [empty])).toMatchObject({ verified: false, text });
+    expect(summarizeAgentChanges([], [empty, build])).toMatchObject({ verified: true, text: `${text}; npm run build — passed` });
+  });
+
+  it('keeps failed and not-run verdicts even when the command printed a pass line', () => {
+    const check = { ...test, output: '# pass 2' };
+    expect(summarizeAgentChanges([], [check, { ...check, success: false }, { ...check, success: false, notRun: 'timeout' }])).toMatchObject({
+      verified: false, text: 'Auto-verification: node --test — 2 tests passed; node --test — failed; node --test — not run',
+    });
+  });
+});
 
 describe('getActionType', () => {
   it.each([

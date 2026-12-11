@@ -79,7 +79,7 @@ export function bottomPanelHeight(s: LayoutSnapshot): number {
     const previewLines = Math.min(s.pasteInfoPreviewLines, 5);
     return previewLines + 6; // title + preview + extra line indicator + options
   }
-  if (s.isAgentRunning && !s.confirmOpen) {
+  if (s.isAgentRunning && !s.confirmOpen && !s.permissionOpen) {
     return 9; // Agent progress box: top + 5 log lines + stats + bottom + 1 margin
   }
   if (s.permissionOpen) {
@@ -231,6 +231,23 @@ function fitCells(text: string, room: number, mark: string): string {
 /** Truncate `text` to `maxLen` cells, appending an ellipsis (U+2026, one cell) if it doesn't fit (step 3.5c4b B1: cells, not UTF-16 units). */
 export function truncateNotification(text: string, maxLen: number): string {
   return fitCells(text, maxLen, '…');
+}
+
+/** Wrap one plain-text line without changing command whitespace or splitting a code point. */
+export function wrapCells(text: string, width: number): string[] {
+  const lines: string[] = [];
+  let line = '', cols = 0;
+  for (const ch of text) {
+    const cw = charWidth(ch);
+    if (cols + cw > width && line) {
+      lines.push(line);
+      line = '';
+      cols = 0;
+    }
+    line += ch;
+    cols += cw;
+  }
+  return [...lines, line];
 }
 
 /** `text` cut to `room` cells with the three dots safeText uses ("..."), between code points (step 3.5c4b B4, B6). */

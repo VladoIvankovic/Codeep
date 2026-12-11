@@ -885,7 +885,7 @@ describe('verification outcome', () => {
     const result = await runAgent('x', ctx(), { autoVerify: 'all', maxFixAttempts: 1, maxIterations: 10 });
 
     expect(result.success).toBe(true);
-    expect(result.finalResponse).toContain('✓ Verification passed: 1/2 checks');
+    expect(result.finalResponse).toContain('Partial verification: 1/2 checks passed');
     expect(result.finalResponse).toContain('⚠ Verification could not run: 1/2 checks');
   });
 

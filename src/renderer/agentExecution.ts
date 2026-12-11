@@ -20,8 +20,11 @@ import { raceApproval, type RaceParticipant } from '../utils/approvalRace';
 import { describeAuditTarget } from '../utils/auditLog';
 import { trustBearingWrite, forgetHooksDirectory, type TrustBearingWrite } from '../utils/toolExecution';
 import { shellCommandEnv } from '../utils/shell';
-import { charWidth } from './ansi';
-import { showControls } from '../utils/controlChars';
+import { wrapCells } from './layout';
+import { stripAnsi } from './ansi';
+import { showControls, showControlsInline } from '../utils/controlChars';
+import type { VerifyResult } from '../utils/verify';
+import type { TimelineCheck } from './components/AgentTimeline';
 import { alwaysAllowLabel, sessionPermissionMemory } from '../utils/permissionScope';
 import { ProjectContext } from '../utils/project';
 import { config, autoSaveSession, getCurrentSessionId } from '../config/index';
@@ -86,20 +89,16 @@ export function requestToolConfirmation(
   onConfirm: () => void,
   onCancel: () => void,
 ): void {
-  const target = (parameters.path as string) ||
-    (parameters.command as string) ||
-    (parameters.pattern as string) ||
-    'unknown';
-  const safeTarget = showControls(target);
-  const shortTarget = safeTarget.length > 50 ? '...' + safeTarget.slice(-47) : safeTarget;
+  const target = describeAuditTarget({ tool, parameters });
   // No quickAnswer: approving an agent's action takes Enter.
   app.showConfirm({
     title: '⚠️  Confirm Action',
+    target,
     message: [
       `The agent wants to execute:`,
       '',
-      `  ${tool}`,
-      `  ${shortTarget}`,
+      `  ${showControlsInline(tool)}`,
+      ...wrapConfirmTarget(target, (process.stdout.columns || 80) - 4).map(line => `  ${line}`),
       '',
       'Allow this action?',
     ],
@@ -122,27 +121,7 @@ export { showControls };
  */
 export function wrapConfirmTarget(target: string, width: number, maxLines = 6): string[] {
   const w = Math.max(20, Math.floor(width));
-  const lines: string[] = [];
-  for (const part of target.split(/\r?\n/)) {
-    const text = showControls(part);
-    if (text.length === 0) { lines.push(''); continue; }
-    // By columns, not UTF-16 units: the screen drops what passes the edge, so
-    // a line of wide characters cut by length would lose its end unmarked.
-    // Iterating code points also keeps a surrogate pair whole.
-    let line = '';
-    let cols = 0;
-    for (const ch of text) {
-      const cw = charWidth(ch);
-      if (cols + cw > w && line) {
-        lines.push(line);
-        line = '';
-        cols = 0;
-      }
-      line += ch;
-      cols += cw;
-    }
-    lines.push(line);
-  }
+  const lines = target.split(/\r?\n/).flatMap(part => wrapCells(showControls(part), w));
   const max = Math.max(3, maxLines);
   if (lines.length <= max) return lines;
   const hidden = lines.length - (max - 1);
@@ -222,6 +201,7 @@ export async function runAgentTask(
     const shortTask = task.length > 60 ? task.slice(0, 57) + '...' : task;
     app.showConfirm({
       title: '⚠️  Confirm Agent Task',
+      target: task,
       // One key starts a task you just typed: 'always' still asks, with
       // Enter, before each change the run makes. Not one that reads as
       // dangerous — 'always' shows it here instead of "Potentially
@@ -248,6 +228,7 @@ export async function runAgentTask(
     const shortTask = task.length > 60 ? task.slice(0, 57) + '...' : task;
     app.showConfirm({
       title: '⚠️  Potentially Dangerous Task',
+      target: task,
       message: [
         'This task contains potentially dangerous operations:',
         '',
@@ -274,6 +255,45 @@ const DANGEROUS_TASK_KEYWORDS = ['delete', 'remove', 'drop', 'reset', 'force', '
 export function isDangerousTask(task: string): boolean {
   const lower = task.toLowerCase();
   return DANGEROUS_TASK_KEYWORDS.some(k => lower.includes(k));
+}
+
+type CheckRecord = Pick<VerifyResult, 'command' | 'type' | 'success' | 'notRun'> & { output?: string };
+
+/** A top-level Node TAP/spec summary, not an assertion, subtest or log line.
+ * Undefined: no count reported. Null: conflicting summaries (no aggregate verdict). */
+function nodePassCount(output: string): number | undefined | null {
+  const text = stripAnsi(output);
+  const passes = [...text.matchAll(/^(?:#|ℹ) pass (\d+)[ \t]*$/gm)];
+  const totals = [...text.matchAll(/^(?:#|ℹ) tests (\d+)[ \t]*$/gm)];
+  if (passes.length > 1 || totals.length > 1) return null;
+  const total = totals.length ? Number(totals[0][1]) : undefined;
+  // A total includes skipped tests. Only an empty suite tells us its pass count.
+  if (!passes.length) return total === 0 ? 0 : undefined;
+  const passed = Number(passes[0][1]);
+  return Number.isSafeInteger(passed) && (total === undefined || passed <= total) ? passed : null;
+}
+
+function displayCheck(c: CheckRecord): TimelineCheck {
+  return { target: showControlsInline(c.command || c.type), result: c.notRun ? 'not run' : c.success ? 'passed' : 'failed' };
+}
+
+/** The CLI receipt uses recorded tool outcomes and the final verifier attempt, never model prose.
+ * `[]` means no checks ran; `null` is an attempt stopped before it reported results. */
+export function summarizeAgentChanges(actions: AgentResult['actions'], checks: readonly CheckRecord[] | null, dryRun = false) {
+  const fileActions = actions.filter(a => a.type === 'write' || a.type === 'edit' || a.type === 'delete');
+  const fileChanges = fileActions.filter(a => a.result === 'success');
+  const count = new Set(fileChanges.map(a => a.target)).size;
+  const files = count ? `${count} file${count === 1 ? '' : 's'} ${dryRun ? 'previewed' : 'changed'} · ` : '';
+  const verdicts = checks?.map(check => {
+    const { target, result } = displayCheck(check);
+    const passed = result === 'passed' && check.type === 'test' && check.output
+      ? nodePassCount(check.output) : undefined;
+    const label = typeof passed === 'number' ? `${passed} test${passed === 1 ? '' : 's'} passed` : result;
+    return { result, text: `${target} — ${label}`, countsForSuccess: passed === undefined || (passed !== null && passed > 0) };
+  });
+  const verification = verdicts ? verdicts.map(v => v.text).join('; ') || 'not run' : 'interrupted before a verdict';
+  const verified = !dryRun && !!verdicts?.some(v => v.countsForSuccess) && verdicts.every(v => v.result === 'passed');
+  return { fileActions, fileChanges, verified, text: `${files}Auto-verification: ${verification}` };
 }
 
 export interface ExecuteAgentTaskOptions {
@@ -407,6 +427,7 @@ export async function executeAgentTask(
         answer: new Promise<PermissionOutcome | null>((resolve) => {
           app.showConfirm({
             title: '⚠️  Confirm Action',
+            target,
             message: [
               'The agent wants to execute:',
               '',
@@ -491,6 +512,9 @@ export async function executeAgentTask(
     // step. What the run asks the model on its own ("Continue.", a fix after
     // a failed check) is part of this prompt, not another one.
     recordPromptInLedger(sessionId, 'tui');
+    // Only the last verification attempt describes the final edit. A stopped
+    // retry has no verdict, and a successful shell action isn't a check.
+    let checks: VerifyResult[] | null = [];
     const result: AgentResult = await runAgent(task, context, {
       dryRun,
       onRequestPermission,
@@ -600,8 +624,14 @@ export async function executeAgentTask(
       // Auto-verify's build and tests, which are not tool calls: without these
       // the screen said the model was being waited on while they ran. The
       // results mean the model is next (a fix request), or the run is ending.
-      onVerificationStart: () => app.setAgentRunningChecks(),
-      onVerification: () => app.setAgentWaitingForAI(true),
+      onVerificationStart: () => {
+        checks = null;
+        app.setAgentRunningChecks();
+      },
+      onVerification: results => {
+        checks = results;
+        app.recordAgentChecks(results.map(displayCheck));
+      },
       abortSignal: abortController.signal,
     });
 
@@ -615,12 +645,14 @@ export async function executeAgentTask(
       : 'failed';
     finalAnswer = result.finalResponse ?? '';
     const failed = outcome === 'failed' || isAnthropicRefusalNotice(finalAnswer);
-    app.setAgentRunning(false, failed ? 'error' : outcome === 'success' ? 'success' : outcome === 'interrupted' ? 'sleeping' : 'ready');
+    const { fileActions, fileChanges, verified, text: receipt } = summarizeAgentChanges(result.actions, checks, dryRun);
+    app.setAgentRunning(false, failed ? 'error' : outcome === 'interrupted' ? 'sleeping'
+      : outcome === 'success' && verified ? 'success' : 'ready');
     tellDesktop();
 
-    if (result.success) {
-      const fileChanges = result.actions.filter(a => a.type === 'write' || a.type === 'edit' || a.type === 'delete');
-      const otherActions = result.actions.filter(a => a.type !== 'write' && a.type !== 'edit' && a.type !== 'delete');
+
+    if (result.success && !failed) {
+      const otherActions = result.actions.length - fileActions.length;
       const completionLines: string[] = [];
       if (result.finalResponse) {
         completionLines.push(result.finalResponse);
@@ -635,16 +667,16 @@ export async function executeAgentTask(
       completionLines.push(`**Agent completed** in ${result.iterations} step(s)`);
       if (fileChanges.length > 0) {
         completionLines.push('');
-        completionLines.push('**Files changed:**');
+        completionLines.push(dryRun ? '**Files previewed:**' : '**Files changed:**');
         for (const a of fileChanges) {
-          const icon = a.type === 'delete' ? '✗' : '✓';
-          completionLines.push(`  ${icon} ${a.type}: \`${a.target}\``);
+          completionLines.push(`  ${dryRun ? '·' : '✓'} ${a.type}: \`${showControlsInline(a.target)}\``);
         }
       }
-      if (otherActions.length > 0) {
-        completionLines.push('');
-        completionLines.push(`${otherActions.length} read/search operation(s) performed`);
+      for (const a of fileActions.filter(a => a.result === 'error')) {
+        completionLines.push(`  ✗ ${a.type} failed: \`${showControlsInline(a.target)}\``);
       }
+      if (otherActions > 0) completionLines.push('', `${otherActions} other operation(s)`);
+      completionLines.push('', receipt);
       const summary = completionLines.join('\n');
       app.addMessage({ role: 'assistant', content: summary });
       app.notify(`Agent completed: ${result.actions.length} actions`);
@@ -689,6 +721,10 @@ export async function executeAgentTask(
       } else {
         app.addMessage({ role: 'assistant', content: `Agent could not complete the task: ${result.error || 'Unknown error'}` });
       }
+    }
+
+    if ((failed || !result.success) && (fileActions.length || checks === null || checks.length)) {
+      app.addMessage({ role: 'system', content: receipt });
     }
 
     // The messages on screen belong to whatever conversation is on screen.
@@ -895,6 +931,7 @@ export async function runSkill(
           // one with the model's text in it (skills.ts, approvesCommand).
           ctx.app.showConfirm({
             title: 'Confirm',
+            target: message,
             message: [message],
             confirmLabel: 'Yes',
             cancelLabel: 'No',

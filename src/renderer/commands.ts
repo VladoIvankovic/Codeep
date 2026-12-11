@@ -38,7 +38,7 @@ import { agentTurnReasoningNoteFor } from '../config/providerWire';
 import { defaultStoredProtocol, protocolIdOf, providerInfo, providerKind, replacementFor, resolveFor, type StoredProtocol } from '../config/providerRegistry';
 import { availableTiers, displayTier, reasoningFields, selectableTiers } from '../providers/index';
 import { setProjectContext } from '../api/index';
-import { AppExecutionContext, runSkill, runCommandChain } from './agentExecution';
+import { AppExecutionContext, type PendingInteractiveContext, runSkill, runCommandChain } from './agentExecution';
 import { loadProjectIntelligence, saveProjectIntelligence, INTELLIGENCE_NOT_SAVED } from '../utils/projectIntelligence';
 import { ollamaSubcommand, showModelMenu } from './commands/modelMenu';
 import { providerCommand } from './commands/providerMenu';
@@ -63,6 +63,7 @@ function applyProfileForThisRun(profile: Parameters<typeof applyProfile>[0]): vo
 // ─── Extended context for command handlers ────────────────────────────────────
 
 export interface AppCommandContext extends AppExecutionContext {
+  setPendingInteractive?: (pending: PendingInteractiveContext | null) => void;
   /** Records the provider and protocol chosen in this TUI, never a pair merely observed in shared config. */
   providerSelected?: (id: string, protocol: StoredProtocol) => void;
   /** Re-read the interactive session's provider definitions at a command boundary. */
@@ -245,7 +246,7 @@ export async function handleCommand(
       if (!args.length) { ctx.app.notify('Usage: /agent <task>'); return; }
       if (ctx.isAgentRunning()) { ctx.app.notify('Agent already running. Use /stop to cancel.'); return; }
       const { runAgentTask } = await import('./agentExecution');
-      runAgentTask(args.join(' '), false, ctx, () => null, () => {});
+      runAgentTask(args.join(' '), false, ctx, () => null, ctx.setPendingInteractive ?? (() => {}));
       break;
     }
 
@@ -253,7 +254,7 @@ export async function handleCommand(
       if (!args.length) { ctx.app.notify('Usage: /agent-dry <task>'); return; }
       if (ctx.isAgentRunning()) { ctx.app.notify('Agent already running. Use /stop to cancel.'); return; }
       const { runAgentTask } = await import('./agentExecution');
-      runAgentTask(args.join(' '), true, ctx, () => null, () => {});
+      runAgentTask(args.join(' '), true, ctx, () => null, ctx.setPendingInteractive ?? (() => {}));
       break;
     }
 
@@ -465,7 +466,7 @@ export async function handleCommand(
       const { runAgentTask } = await import('./agentExecution');
       // The plan stays pending until it has run: a failed, stopped or
       // declined run can be started again with /go.
-      runAgentTask(prompt, false, ctx, () => null, () => {}, {
+      runAgentTask(prompt, false, ctx, () => null, ctx.setPendingInteractive ?? (() => {}), {
         onFinished: (outcome) => {
           // A /plan issued meanwhile replaced it; that one has not run.
           if (outcome === 'success' && getPendingPlan() === cur) clearPendingPlan();
@@ -1623,7 +1624,7 @@ Describe what this skill does. The agent reads this body verbatim when it invoke
         ctx.app.notify(`Running custom command /${command} (${custom.scope})`);
         ctx.app.addMessage({ role: 'user', content: expandedPrompt });
         const { runAgentTask } = await import('./agentExecution');
-        runAgentTask(expandedPrompt, false, ctx, () => null, () => {});
+        runAgentTask(expandedPrompt, false, ctx, () => null, ctx.setPendingInteractive ?? (() => {}));
         break;
       }
       // 2. Fall through to skill registry.
