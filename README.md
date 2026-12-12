@@ -119,7 +119,7 @@ over. Breaking changes are listed at the top of each release in
 [CHANGELOG.md](CHANGELOG.md).
 
 **From 3.x to 4.0** (a breaking release; the
-[4.0.0 notes](CHANGELOG.md#400--unreleased) have the full list):
+[4.0.0 notes](CHANGELOG.md) at the top of the CHANGELOG have the full list):
 
 - Providers move into `~/.codeep/providers.json`, created at the first start
   with the addresses your 3.x settings used (`OPENAI_BASE_URL`, `customBaseUrl`,

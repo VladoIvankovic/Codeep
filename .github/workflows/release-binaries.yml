@@ -12,7 +12,9 @@ name: Release Binaries
 # released states). All credentials come from repository secrets:
 #
 #   GITHUB_TOKEN        (provided by Actions)
-#   NPM_TOKEN           (npm Automation token)
+#   (npm needs no secret: publish-npm uses npm Trusted Publishing, an OIDC
+#   token for this repository and this workflow file, set up on npmjs.com
+#   under the codeep package's Settings -> Trusted publisher)
 #   HOMEBREW_TAP_TOKEN  (PAT with write access to VladoIvankovic/homebrew-codeep)
 
 on:
@@ -121,16 +123,23 @@ jobs:
     name: Publish to npm
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # npm Trusted Publishing: the OIDC token replaces NPM_TOKEN
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Setup Node + npm registry
+      # No registry-url: with it, setup-node writes an auth token line that wins
+      # over the OIDC exchange and the publish fails as unauthenticated.
+      - name: Setup Node
         uses: actions/setup-node@v5
         with:
           node-version: '24'
-          registry-url: 'https://registry.npmjs.org'
           cache: 'npm'
+
+      - name: npm with Trusted Publishing (11.5.1 or later)
+        run: npm install -g npm@11
 
       - name: Install dependencies
         run: npm ci
@@ -151,8 +160,6 @@ jobs:
 
       - name: Publish
         run: npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   update-homebrew:
     name: Update Homebrew formula

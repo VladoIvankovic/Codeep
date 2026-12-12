@@ -11,7 +11,7 @@ For releases before v1.3.35, see [GitHub Releases](https://github.com/VladoIvank
 > as the social-share summary (IFTTT → X/Bluesky), capped at 220 chars.
 > If omitted, the feed falls back to the first paragraph.
 
-## [4.0.0] — unreleased
+## [4.0.0] — 2026-12-19
 
 > TL;DR — Codeep 4.0: your providers live in your own providers.json, every key is bound to the address it goes to, no account or telemetry, 51 commands instead of 121, and a new look.
 
