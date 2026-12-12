@@ -14,7 +14,7 @@ import {
   type UsageReportJson,
 } from './usageReport';
 import { readUsageReport } from './usageLedger';
-import { PROVIDERS } from '../config/providers';
+import { PROVIDERS } from '../providers/__fixtures__/legacyCatalogue';
 import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from '../config/providerRegistry';
 
 const savedTZ = process.env.TZ;

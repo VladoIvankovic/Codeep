@@ -11,7 +11,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { config, getCurrentProvider } from './index';
-import { LEGACY_TEMPLATE_TEXTS } from './legacyTemplates/bundle';
+import { LEGACY_TEMPLATE_TEXTS } from '../providers/__fixtures__/legacyTemplates/bundle';
 import { providerFileState } from './providerFile';
 import { reloadProviders } from './providerReload';
 import { declaredProviders, listProviders, providerIds, providerInfo, resetProviderSource } from './providerRegistry';

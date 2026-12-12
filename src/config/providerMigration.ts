@@ -1,44 +1,28 @@
 /**
- * The migration of a Codeep 3.x setup into providers.json (Codeep 4.0, phase 3, step 3.6a; SCHEMA 1 "Missing file", 16.3, 19, 19.1).
+ * The move of a Codeep 3.x setup to Codeep 4 (SCHEMA 1 "Missing file", 16.3, 19, 19.1).
  *
- * A 3.x user has no providers.json. The first 4.0 launch that asks the registry (main.ts: the TUI, `review`, `usage`, `keys`, `account`, `provider`; never `hook`, `--version`,
- * `--help`, an error or `acp`) calls the runner below BEFORE the source is chosen, and only when the file is MISSING (`loadProvidersFileWithDigest` says `missing`; a link to nothing,
- * an unreadable file, `"providers": []` and a read-only file are never migrated over: SCHEMA 1). The file it writes holds the 24 built-in templates with the addresses 3.x really
- * used, so that a clean 3.14.0 setup with a key works in 4.0 without any input:
+ * Codeep 4 ships no provider list: the user sets up the providers in providers.json. Only the two providers of 3.x whose address was the user's own come along: `ollama` and
+ * `custom`, each only when the 3.x setup used it (it was the chosen provider, or its address setting was set), with the address 3.x really sent to:
  *
- *   OPENAI_BASE_URL (trimmed, no trailing `/`)          -> `baseUrl` of the `openai-chat` entry of `openai` ONLY (the `openai-responses` entry keeps api.openai.com: SCHEMA 19.1)
- *   customBaseUrl  (trimmed, no trailing `/`; empty = the template)  -> `baseUrl` of the entry of `custom`
+ *   customBaseUrl  (trimmed, no trailing `/`; empty = the starter's)  -> `baseUrl` of the entry of `custom`
  *   ollamaUrl      (no trailing `/`; empty = http://localhost:11434) + `/v1` -> `baseUrl` of the entry of `ollama` (3.x stored it without `/v1`; it was never trimmed)
  *
- * These are exactly the rules of 3.x's `resolveBaseUrl`, so the address of each request is the one 3.14.0 sent to. A value the 4.0 loader refuses (no http(s) scheme, a user name,
- * a query, spaces, a value that does not parse) is NOT written: every element goes through a dry run (`applyOperation` over an empty root) first, and a refused one keeps the
- * template's address; the outcome says `rejected` for that id, and the notice names the SETTING, never its value. A value the loader takes but that has no origin (a control
- * character in its path) is refused too: it could hold no key (review I-3).
+ * A value the 4.0 loader refuses is NOT written: every element goes through a dry run first, and a refused one keeps the starter's address; the outcome says `rejected` for that
+ * id, and the notice names the SETTING, never its value. Every other 3.x provider is left behind on purpose: the user adds it again (the recipes on codeep.dev), and the 3.x
+ * configuration and keys are left as they were.
  *
- * One function makes the elements (`migratedElements`): the runner uses it, and so does `codeep provider` when it has to create the file itself (step 3.5b2's create path; review
- * C-CV7 of 3.5b2). The order of the file is the order of the 3.x menus (`DISPLAY_ORDER`, decision O3).
+ * The runner below runs at the launches that ask the registry (main.ts), only when providers.json is MISSING. With nothing to carry it writes nothing (`empty`): the start then
+ * asks for a provider. After a successful write, `afterMigrationCreated` records `migratedAddresses`, which the reading of a 3.x `custom` key uses (config/index.ts). A write that
+ * fails, or a throw-away configuration, keeps the same elements for this session only (config/providerFile.ts `installUnwrittenMigration`).
  *
- * AFTER A SUCCESSFUL WRITE (and only then), `afterMigrationCreated`:
- *   - the configuration gets `migratedAddresses` = what was applied (`{ openai?, custom?, ollama?, at }`, each an address or `'rejected'`): the adoption of a 3.x key reads THESE
- *     values from then on, never the live setting or the environment (config/index.ts `adoptionOriginFor`, decision O4), so the key and the address can never part (a process that
- *     migrated with OPENAI_BASE_URL set, and a later one that adopts without it, agree);
- *   - when OPENAI_BASE_URL was applied and its origin is not the template's, the triple (openai, origin of the proxy, OPENAI_API_KEY) is approved (decision O5: 3.x sent that
- *     variable there whenever it was set). In a throw-away configuration (`ephemeral`) for this session only. `custom` and `ollama` have no `envKey`: nothing.
- * ANOTHER PROCESS WAS FIRST (`conflict`): its file is the file; nothing is recorded or approved here (it did both). A WRITE THAT FAILS (a read-only folder, a file system without
- * hard links), or A THROW-AWAY CONFIGURATION (`ephemeral`: its settings are the defaults, not the user's; review C-CV2): the same elements are the source for this session only
- * (config/providerFile.ts `installUnwrittenMigration`), the record and the approval live in memory, one notice says so, and the next launch tries again.
- *
- * Imports: src/providers, the registry, the templates and the trust helpers. Nothing that opens the configuration store or the key store: the caller hands in what to record and
- * approve (config/providerReload.ts `migrateProviders`), so the compiled package can run all of this in a bare directory.
+ * Imports: src/providers, the starters and the trust helpers. Nothing that opens the configuration store or the key store.
  */
 import { applyOperation, loadProvidersFileWithDigest, safeText, updateProvidersFile } from '../providers/index';
 import type { FsOps, JsonRoot, StoreFailure } from '../providers/index';
 import type { ApprovedTriple } from './keyApproval';
-import { templateOrigin } from './keyApproval';
 import { originOf } from './keyOrigin';
 import { installUnwrittenMigration } from './providerFile';
-import { BUILT_IN_SOURCE, DISPLAY_ORDER } from './providerRegistry';
-import { templateElement } from './providerSeed';
+import { STARTER_IDS, templateElement } from './providerSeed';
 
 /** The three providers whose address a 3.x setting decided, and that setting. */
 export const MIGRATED_IDS = ['openai', 'custom', 'ollama'] as const;
@@ -56,7 +40,7 @@ const ENV_ADDRESSES: ReadonlyArray<readonly [MigratedId, string]> = [['openai', 
 export function envAddressPairing(id: string): { readonly setting: string; readonly variables: readonly string[] } | null {
   const pair = ENV_ADDRESSES.find(([known]) => known === id);
   if (pair === undefined) return null;
-  return { setting: pair[1], variables: BUILT_IN_SOURCE.get(pair[0])?.envKey ?? [] };
+  return { setting: pair[1], variables: ['OPENAI_API_KEY'] };
 }
 
 /** What 3.x read, as the configuration and the environment hold it (raw: anything that is not a string counts as not set). */
@@ -67,6 +51,8 @@ export interface MigrationInputs {
   readonly customBaseUrl?: unknown;
   /** The setting `ollamaUrl`. */
   readonly ollamaUrl?: unknown;
+  /** The saved provider of the configuration: a 3.x setup has one (Codeep 4 starts with none). */
+  readonly provider?: unknown;
 }
 
 /** The address written for an id, or `'rejected'`: the setting held a value the 4.0 loader refuses, and the id kept its template's address. */
@@ -86,7 +72,7 @@ export interface MigratedAddresses extends AppliedAddresses {
 }
 
 export interface MigratedElements {
-  /** The 24 raw elements of the new file, in `DISPLAY_ORDER`; fresh objects on every call. */
+  /** The raw elements of the new file (`ollama`, `custom`, only those the 3.x setup used); fresh objects on every call. */
   readonly elements: unknown[];
   readonly applied: AppliedAddresses;
 }
@@ -101,6 +87,19 @@ function wantedAddress(id: MigratedId, inputs: MigrationInputs): string | null {
   // ollama: never trimmed in 3.x (`(ollamaUrl || 'http://localhost:11434').replace(/\/+$/, '') + '/v1'`)
   const configured = typeof inputs.ollamaUrl === 'string' && inputs.ollamaUrl !== '' ? inputs.ollamaUrl : OLLAMA_DEFAULT;
   return `${configured.replace(/\/+$/, '')}/v1`;
+}
+
+/** Whether the 3.x setup used `id`: it was the chosen provider, or its address setting held something other than the 3.x default. */
+function usedBy(id: MigratedId, inputs: MigrationInputs): boolean {
+  if (inputs.provider === id) return true;
+  if (id === 'custom') return trimmedBase(inputs.customBaseUrl) !== '';
+  if (id === 'ollama') return typeof inputs.ollamaUrl === 'string' && inputs.ollamaUrl.trim().replace(/\/+$/, '') !== '' && inputs.ollamaUrl.trim().replace(/\/+$/, '') !== OLLAMA_DEFAULT;
+  return false;
+}
+
+/** Whether these inputs come from a Codeep 3 setup: it has a saved provider (a Codeep 4 configuration starts with none). */
+export function isCodeep3Setup(inputs: MigrationInputs): boolean {
+  return typeof inputs.provider === 'string' && inputs.provider !== '';
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -135,7 +134,8 @@ function chatAddressOf(element: unknown): string | null {
 export function migratedElements(inputs: MigrationInputs = {}): MigratedElements {
   const elements: unknown[] = [];
   const applied: { -readonly [K in MigratedId]?: AppliedAddress } = {};
-  for (const id of DISPLAY_ORDER) {
+  for (const id of STARTER_IDS) {
+    if (!usedBy(id as MigratedId, inputs)) continue;
     const template = templateElement(id);
     if (template === undefined) continue;
     let element: unknown = template;
@@ -224,10 +224,17 @@ export function appliedParts(applied: AppliedAddresses): { parts: string[]; refu
   return { parts, refused };
 }
 
+/** What every Codeep 3 user is told once at the first Codeep 4 start (with or without a carried provider). */
+export const CODEEP3_NOTICE = [
+  'Codeep 4 no longer ships a list of providers: you choose your own provider and model, and they live in providers.json.',
+  'Your Codeep 3 settings and keys were left as they were. Set up a provider with /provider add (recipes: https://codeep.dev/docs/providers/).',
+  'To stay on Codeep 3: npm install -g codeep@3',
+].join('\n');
+
 /** The notice of a file the migration created (once, at the launch that created it). */
-export function createdNotice(path: string, count: number, applied: AppliedAddresses): string {
+export function createdNotice(path: string, applied: AppliedAddresses, ids: readonly string[] = []): string {
   const { parts, refused } = appliedParts(applied);
-  const first = `Codeep 4 created ${shownPath(path)} with the ${count} built-in providers${parts.length > 0 ? `; from your Codeep 3 settings: ${parts.join(', ')}` : ''}.`;
+  const first = `Codeep 4 created ${shownPath(path)} with your Codeep 3 ${ids.length === 1 ? 'provider' : 'providers'} ${ids.join(' and ')}${parts.length > 0 ? ` (${parts.join(', ')})` : ''}.`;
   return [first, ...refused].join('\n');
 }
 
@@ -244,7 +251,7 @@ export function failureReason(failure: StoreFailure): string {
  */
 export function ephemeralNotice(path: string, applied: AppliedAddresses): string {
   const { parts } = appliedParts(applied);
-  return `Codeep did not create ${shownPath(path)}: this session cannot save settings, so it cannot read your Codeep 3 settings either; it uses the built-in providers${parts.length > 0 ? ` (${parts.join(', ')})` : ''} until a launch that can save settings creates the file.`;
+  return `Codeep did not create ${shownPath(path)}: this session cannot save settings, so it cannot read your Codeep 3 settings either; it uses ollama and custom from memory${parts.length > 0 ? ` (${parts.join(', ')})` : ''} until a launch that can save settings creates the file.`;
 }
 
 /** The notice of a migration that could not be written (once per launch, every launch until it can). */
@@ -279,6 +286,8 @@ export interface MigrationDeps {
 export type MigrationOutcome =
   /** The file is there (or is a link to nothing, unreadable, empty on purpose, read only): nothing was done. */
   | { readonly status: 'not-missing'; readonly notice: null }
+  /** The file is missing and there is nothing to carry over: nothing was written (the start asks for a provider). `codeep3` says whether the inputs came from a 3.x setup. */
+  | { readonly status: 'empty'; readonly codeep3: boolean; readonly notice: null }
   /** This launch created the file; the record and the approvals are written. */
   | { readonly status: 'created'; readonly path: string; readonly applied: AppliedAddresses; readonly notice: string }
   /** Another process created the file first: it is the file; nothing was recorded or approved here. */
@@ -286,14 +295,9 @@ export type MigrationOutcome =
   /** The file could not be written, or was not written from a throw-away configuration: this session uses the same providers from memory, with the record and the approval for this session only. */
   | { readonly status: 'unwritten'; readonly reason: string; readonly applied: AppliedAddresses; readonly notice: string };
 
-/** The approvals the applied addresses carry (decision O5): (openai, origin of OPENAI_BASE_URL, each `envKey` of the openai template) when that origin is not the template's. */
-export function migrationApprovals(applied: AppliedAddresses): ApprovedTriple[] {
-  const address = applied.openai;
-  if (address === undefined || address === REJECTED) return [];
-  const origin = originOf(address);
-  if (origin === null || origin === templateOrigin('openai')) return [];
-  const variables = BUILT_IN_SOURCE.get('openai')?.envKey ?? [];
-  return variables.map((variable) => ({ id: 'openai', origin, variable }));
+/** The approvals the applied addresses carry: none. Only `ollama` and `custom` are carried, and neither reads an environment variable. */
+export function migrationApprovals(_applied: AppliedAddresses): ApprovedTriple[] {
+  return [];
 }
 
 /**
@@ -326,6 +330,7 @@ export function runProviderMigration(deps: MigrationDeps): MigrationOutcome {
     const load = loadProvidersFileWithDigest(deps.file, { client: 'cli', ...(deps.fs ? { fs: deps.fs } : {}) });
     if (load.status !== 'missing') return { status: 'not-missing', notice: null };
     const { elements, applied } = migratedElements(deps.inputs);
+    if (elements.length === 0) return { status: 'empty', codeep3: isCodeep3Setup(deps.inputs), notice: null };
     // A throw-away configuration (`ephemeral`: the settings folder cannot be written) holds the DEFAULTS, not the user's customBaseUrl and ollamaUrl: a file written from them would
     // freeze the wrong addresses for good (no later launch migrates over an existing file). So nothing is written: this session uses the elements from memory, and the first
     // launch with the real configuration migrates (review C-CV2).
@@ -337,7 +342,7 @@ export function runProviderMigration(deps: MigrationDeps): MigrationOutcome {
     );
     if (result.ok) {
       afterMigrationCreated(applied, deps);
-      return { status: 'created', path: deps.file, applied, notice: createdNotice(deps.file, elements.length, applied) };
+      return { status: 'created', path: deps.file, applied, notice: createdNotice(deps.file, applied, elementIds(elements)) };
     }
     // another process created the file first (or changed it right after it was created): theirs is the file, and they recorded and approved
     if (result.code === 'conflict') return { status: 'conflict', notice: null };
@@ -345,6 +350,11 @@ export function runProviderMigration(deps: MigrationDeps): MigrationOutcome {
   } catch {
     return { status: 'not-missing', notice: null };
   }
+}
+
+/** The ids of raw elements, in order. */
+export function elementIds(elements: readonly unknown[]): string[] {
+  return elements.flatMap((e) => (isObject(e) && typeof e.id === 'string' ? [e.id] : []));
 }
 
 /** Why a throw-away configuration writes no file (see the runner). */

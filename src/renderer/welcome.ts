@@ -25,7 +25,9 @@ export interface WelcomeState {
 }
 
 export function welcomeContent(state: WelcomeState): string {
-  const lines: string[] = [`Codeep v${state.version}  ·  ${state.providerName}  ·  ${state.model}`, ''];
+  // Codeep 4 ships no providers: before the first one is added the line says so instead of showing two empty fields
+  const choice = state.providerName === '' ? ['no provider yet'] : [state.providerName, state.model].filter((part) => part !== '');
+  const lines: string[] = [[`Codeep v${state.version}`, ...choice].join('  ·  '), ''];
   if (state.accessPending) {
     lines.push(`  Project  ${state.projectPath}`);
     lines.push('  Mode     Waiting for folder access  ·  answer below');

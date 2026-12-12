@@ -118,6 +118,8 @@ async function launch(agentMode: 'on' | 'off') {
   vi.resetModules();
   const { config } = await import('../config/index');
   config.set('agentMode', agentMode);
+  // Codeep 4 has no default provider: the launch runs on one of the 3.14.0 fixtures, as a user who picked it
+  config.set('provider', 'z.ai'); config.set('model', 'glm-5.3'); config.set('protocol', 'openai');
   const before = config.get('currentSessionId');
   const { main } = await import('./main');
   const { chat } = await import('../api/index');

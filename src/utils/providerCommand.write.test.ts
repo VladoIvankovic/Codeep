@@ -13,12 +13,11 @@ vi.mock('../config/configStore', async (importOriginal) => ({
   configStoreKind: vi.fn(() => store.kind),
 }));
 
-import { clearApiKey, config, getApiKey, isEnvApproved, listApprovedEnvKeys, loadAllApiKeys, setApiKey, storedKeyOrigins } from '../config/index';
+import { clearApiKey, config, getApiKey, isEnvApproved, listApprovedEnvKeys, setApiKey, storedKeyOrigins } from '../config/index';
 import { defaultProvidersPath } from '../config/providerFile';
 import { reloadProviders } from '../config/providerReload';
-import { DISPLAY_ORDER, resetProviderSource } from '../config/providerRegistry';
+import { resetProviderSource, setBuiltInProvidersForTests } from '../config/providerRegistry';
 import { templateElement } from '../config/providerSeed';
-import { migratedElements } from '../config/providerMigration';
 import { parse } from '../providers/index';
 import { runProviderCommand } from './providerCommand';
 import type { ProviderIO } from './providerCommand';
@@ -79,6 +78,7 @@ beforeEach(() => {
   resetProviderSource();
 });
 afterEach(async () => {
+  setBuiltInProvidersForTests((globalThis as Record<string, unknown>).__codeepTestBuiltInProviders as Parameters<typeof setBuiltInProvidersForTests>[0]);
   config.delete('migratedAddresses');
   config.set('customBaseUrl', '');
   config.set('ollamaUrl', 'http://localhost:11434');
@@ -90,17 +90,18 @@ afterEach(async () => {
 });
 
 describe('add from flags (O6)', () => {
-  it('no file yet: created with the 24 built-in providers and the new one; the preview on stderr, the confirmations on stdout; exactly the typed triple is approved', async () => {
+  it('no file yet: created with the new one alone (Codeep 4 ships no providers); the preview on stderr, the confirmations on stdout; exactly the typed triple is approved', async () => {
+    setBuiltInProvidersForTests(null);
     const r = await run(['add', 'acme', '--name', 'Acme Corp', '--url', 'https://api.acme.example/v1', '--model', 'acme-large', '--env-key', 'ACME_API_KEY', '--yes'], { env: { ACME_API_KEY: ENV_VALUE } });
     expect(r.code).toBe(0);
-    expect(ids()).toEqual([...DISPLAY_ORDER, 'acme']);
-    expect(JSON.parse(text()).providers[24]).toEqual({ id: 'acme', name: 'Acme Corp', kind: 'generic', envKey: ['ACME_API_KEY'], protocols: [{ protocol: 'openai-chat', baseUrl: 'https://api.acme.example/v1' }], defaultModel: 'acme-large' });
+    expect(ids()).toEqual(['acme']);
+    expect(JSON.parse(text()).providers[0]).toEqual({ id: 'acme', name: 'Acme Corp', kind: 'generic', envKey: ['ACME_API_KEY'], protocols: [{ protocol: 'openai-chat', baseUrl: 'https://api.acme.example/v1' }], defaultModel: 'acme-large', models: { list: [], endpoint: '/models' } });
     expect(r.err).toContain(`Add to ${file()} (it does not exist yet):`);
     expect(r.err).toContain('  address (openai-chat): https://api.acme.example/v1');
     expect(r.err).toContain('  will approve (what you typed, for the address you typed): acme https://api.acme.example ACME_API_KEY');
-    expect(r.err).toContain(`  ${file()} is created with the 24 built-in providers and this one.`);
+    expect(r.err).toContain(`  ${file()} is created with this provider.`);
     expect(r.out).toEqual([
-      `Created ${file()} with the 24 built-in providers and your change.`,
+      `Created ${file()}.`,
       `Added acme to ${file()}.`,
       'Codeep does not watch providers.json. The TUI rereads it before a run starts from idle; open /provider to review changes.',
       'Approved: acme https://api.acme.example ACME_API_KEY',
@@ -227,12 +228,6 @@ describe('add from flags (O6)', () => {
     expect(listApprovedEnvKeys()).toEqual([]);
   });
 
-  it('no file yet: a built-in id is refused (it is in the file the command would create)', async () => {
-    const r = await run(['add', 'deepseek', '--name', 'x', '--url', 'https://x.example', '--yes']);
-    expect(r).toMatchObject({ code: 1 });
-    expect(r.all).toContain('deepseek is one of the built-in providers the file starts with');
-    expect(existsSync(file())).toBe(false);
-  });
 
   it('a session that cannot save settings: refused BEFORE writing when an approval would be written; without --env-key it writes', async () => {
     const before = await withFile(provider('beta'));
@@ -268,42 +263,6 @@ describe('add from flags (O6)', () => {
   });
 });
 
-describe('add --template (O6, SCHEMA 16.3)', () => {
-  it('under a NEW id: the template under that id, and the template\'s variables approved for the template\'s address (said in the preview)', async () => {
-    await withFile(provider('beta'));
-    const r = await run(['add', '--template', 'deepseek', 'my-deepseek', '--yes']);
-    expect(r.code).toBe(0);
-    const added = JSON.parse(text()).providers[1];
-    expect(added).toEqual({ ...(templateElement('deepseek') as Record<string, unknown>), id: 'my-deepseek' });
-    expect(r.err).toContain('  will approve (the template\'s variables for the template\'s address): my-deepseek https://api.deepseek.com DEEPSEEK_API_KEY');
-    expect(listApprovedEnvKeys()).toEqual([{ id: 'my-deepseek', origin: 'https://api.deepseek.com', variable: 'DEEPSEEK_API_KEY' }]);
-    expect(isEnvApproved('my-deepseek', 'https://evil.example', 'DEEPSEEK_API_KEY')).toBe(false);
-  });
-
-  it('under its OWN id (the way back for a built-in provider somebody removed): nothing to approve, it is approved at its own address already', async () => {
-    await withFile(provider('beta'));
-    const r = await run(['add', '--template', 'deepseek', '--yes']);
-    expect(r.code).toBe(0);
-    expect(JSON.parse(text()).providers[1]).toEqual(templateElement('deepseek'));
-    expect(r.err).toContain('  its variables need no approval at the built-in address');
-    expect(listApprovedEnvKeys()).toEqual([]);
-    expect(isEnvApproved('deepseek', 'https://api.deepseek.com', 'DEEPSEEK_API_KEY')).toBe(true);
-  });
-
-  // Re-pinned in step 3.6a: `add --template openai` under its own id was refused (OPENAI_BASE_URL still decided its address); it is the way back for a removed openai now.
-  it('refused: a template that is no built-in, an id already there, flags mixed in; openai under its own id is the way back since the migration', async () => {
-    const before = await withFile(provider('beta'));
-    expect((await run(['add', '--template', 'acme', '--yes'])).code).toBe(1);
-    expect((await run(['add', '--template', 'deepseek', 'beta', '--yes'])).all).toMatch(/beta is already in/);
-    expect((await run(['add', '--template', 'deepseek', '--name', 'x', '--yes'])).code).toBe(2);
-    expect(text()).toBe(before);
-    const own = await run(['add', '--template', 'openai', '--yes']);
-    expect(own.code).toBe(0);
-    expect(JSON.parse(text()).providers[1]).toEqual(templateElement('openai'));
-    expect(listApprovedEnvKeys()).toEqual([]);
-    expect((await run(['add', '--template', 'openai', 'my-openai', '--yes'])).code).toBe(0);
-  });
-});
 
 describe('remove (O9)', () => {
   it('removes one provider; its keys and approvals stay, and the preview says how to remove them', async () => {
@@ -357,13 +316,6 @@ describe('remove (O9)', () => {
     expect(JSON.parse(text()).providers).toEqual([]);
   });
 
-  it('no file yet: removing a built-in provider creates the file with the other 23', async () => {
-    config.set('provider', 'z.ai');
-    const r = await run(['remove', 'deepseek', '--yes']);
-    expect(r.code).toBe(0);
-    expect(ids()).toEqual(DISPLAY_ORDER.filter((id) => id !== 'deepseek'));
-    expect(r.out[0]).toBe(`Created ${file()} with the 24 built-in providers and your change.`);
-  });
 
   it('without a terminal and without --yes nothing is removed; an id that is not there is said so', async () => {
     const before = await withFile(provider('acme'), provider('beta'));
@@ -484,36 +436,8 @@ describe('set-url (O8, O12)', () => {
     expect(storedKeyOrigins('acme')).toEqual(['https://acme.example']);
   });
 
-  it('a key of Codeep 3 (not adopted yet) is seen: the keys are loaded BEFORE the records are looked at (O12), and the move does not come back at the next start', async () => {
-    await withFile(templateElement('kimi'));
-    config.set('provider', 'z.ai');
-    config.set('configuredProviderIds', ['kimi']);
-    config.set('apiKeys', { ...(config.get('apiKeys') as Record<string, string>), kimi: KEY }); // the 3.x plaintext record apiKeys[<id>]
-    expect(storedKeyOrigins('kimi')).toEqual([]);
-    const r = await run(['set-url', 'kimi', 'https://proxy.example', '--yes', '--move-key']);
-    expect(r.code).toBe(0);
-    expect(r.out).toContain('Moved the stored key of kimi from https://api.kimi.com to https://proxy.example.');
-    expect(storedKeyOrigins('kimi')).toEqual(['https://proxy.example']);
-    await loadAllApiKeys();
-    expect(storedKeyOrigins('kimi')).toEqual(['https://proxy.example']);
-    expect(getApiKey('kimi', 'https://api.kimi.com')).toBe('');
-  });
 
   // Re-pinned in step 3.6a: `set-url custom|openai` were refused here (a setting of Codeep 3 decided the address); they are allowed now (the next test).
-  it('set-url on custom and openai works since the migration; the key and the approvals do NOT follow the address (3.5b2 O8 still holds)', async () => {
-    await withFile(provider('acme'), templateElement('custom'), templateElement('openai'));
-    const r = await run(['set-url', 'custom', 'http://gpu.example:9000/v1', '--yes']);
-    expect(r.code).toBe(0);
-    expect(r.all).not.toMatch(/setting of Codeep 3/);
-    const o = await run(['set-url', 'openai', '--protocol', 'openai-chat', 'https://proxy.example/v1', '--yes'], { env: { OPENAI_API_KEY: ENV_VALUE } });
-    expect(o.code).toBe(0);
-    expect(listApprovedEnvKeys()).toEqual([]);
-    expect(o.all).toContain('codeep keys approve openai https://proxy.example OPENAI_API_KEY');
-    expect(o.all).not.toContain(ENV_VALUE);
-    const raw = JSON.parse(text()).providers as Array<{ id: string; protocols: Array<{ protocol: string; baseUrl: string }> }>;
-    expect(raw.find((p) => p.id === 'custom')!.protocols[0].baseUrl).toBe('http://gpu.example:9000/v1');
-    expect(raw.find((p) => p.id === 'openai')!.protocols.map((e) => e.baseUrl)).toEqual(['https://proxy.example/v1', 'https://api.openai.com/v1']);
-  });
 
   it('refused: a disabled provider, the same address, a bad address (not repeated), an id that is not there', async () => {
     const before = await withFile(provider('acme'), { id: 'dead', name: 'D', protocols: [entry('quantum', 'https://q.example')] }, templateElement('custom'));
@@ -571,14 +495,6 @@ describe('review of 3.5b2: the writing commands', () => {
   });
 
   // Re-pinned in step 3.6a: C-CV2 of 3.5b2 said that a removed openai/ollama/custom could not be added back before the migration; after it, it can, and nothing says otherwise.
-  it('C-CV2 after the migration: removing ollama says no such note, and the template adds it back', async () => {
-    await withFile(provider('beta'), provider('ollama'));
-    const r = await run(['remove', 'ollama', '--yes']);
-    expect(r.code).toBe(0);
-    expect(r.all).not.toMatch(/cannot be added back|setting of Codeep 3/);
-    expect((await run(['add', '--template', 'ollama', '--yes'])).code).toBe(0);
-    expect(ids()).toEqual(['beta', 'ollama']);
-  });
 
   it('C-CV4: set-url on a provider this client disables for an identifier names THAT reason, not the typed address', async () => {
     const body = await withFile(provider('bad', { defaultModel: 'm\u001b[2J' }));
@@ -630,42 +546,13 @@ describe('review of 3.5b2: the writing commands', () => {
 
 // Re-pinned in step 3.6a: the seed was allTemplateElements() in DECLARATION_ORDER (3.5b2 O4e). It is now the migration's own output (O2: one function makes a new file), in the order of
 // the 3.x menus (O3), with the addresses of the 3.x settings, and a command that creates the file records and approves exactly as the migration does.
-describe('the seed of a file the command creates is the migration (step 3.6a O2)', () => {
-  it('without a 3.x setting: the 24 templates, in DISPLAY_ORDER, each equal to its template', async () => {
-    await run(['add', 'acme', '--name', 'Acme', '--url', 'https://acme.example', '--yes']);
-    const providers = JSON.parse(text()).providers as unknown[];
-    expect(providers.slice(0, 24)).toEqual(migratedElements({}).elements);
-    expect(providers.slice(0, 24).map((p) => (p as { id: string }).id)).toEqual([...DISPLAY_ORDER]);
-    expect(providers.slice(0, 24).every((p) => JSON.stringify(p) === JSON.stringify(templateElement((p as { id: string }).id)))).toBe(true);
-  });
+describe('a file the command would create', () => {
 
-  it('with OPENAI_BASE_URL, customBaseUrl and ollamaUrl: the created file carries them, the record is written and the proxy is approved; the sentence names the settings', async () => {
-    config.set('customBaseUrl', 'http://gpu.example:8000/v1');
-    config.set('ollamaUrl', 'http://o.example:11434');
-    const env = { OPENAI_BASE_URL: 'https://proxy.example:8443/v1' };
-    const r = await run(['add', 'acme', '--name', 'Acme', '--url', 'https://acme.example', '--yes'], { env });
-    expect(r.code).toBe(0);
-    const providers = JSON.parse(text()).providers as unknown[];
-    expect(providers.slice(0, 24)).toEqual(migratedElements({ openaiBaseUrl: env.OPENAI_BASE_URL, customBaseUrl: 'http://gpu.example:8000/v1', ollamaUrl: 'http://o.example:11434' }).elements);
-    const chat = (id: string): string => ((providers.find((p) => (p as { id: string }).id === id) as { protocols: Array<{ protocol: string; baseUrl: string }> }).protocols.find((e) => e.protocol === 'openai-chat')!.baseUrl);
-    expect([chat('openai'), chat('custom'), chat('ollama')]).toEqual(['https://proxy.example:8443/v1', 'http://gpu.example:8000/v1', 'http://o.example:11434/v1']);
-    expect(config.get('migratedAddresses')).toMatchObject({ openai: 'https://proxy.example:8443/v1', custom: 'http://gpu.example:8000/v1', ollama: 'http://o.example:11434/v1' });
-    expect(isEnvApproved('openai', 'https://proxy.example:8443', 'OPENAI_API_KEY')).toBe(true);
-    expect(r.out[0]).toBe(`Created ${file()} with the 24 built-in providers (from your Codeep 3 settings: OPENAI_BASE_URL \u2192 openai (https://proxy.example:8443), customBaseUrl \u2192 custom (http://gpu.example:8000), ollamaUrl \u2192 ollama (http://o.example:11434)) and your change.`);
-  });
 
-  it('a refused setting is said after the create, except for the id the command itself just set (verification VC-2)', async () => {
-    config.set('customBaseUrl', 'gpu-box:8000');
-    const env = { OPENAI_BASE_URL: 'https://proxy.example:8443/v1?api-version=1' };
-    const setOpenai = await run(['set-url', 'openai', '--protocol', 'openai-chat', 'https://proxy2.example/v1', '--yes'], { env });
-    expect(setOpenai.code).toBe(0);
-    expect(setOpenai.err.join('\n')).not.toContain('OPENAI_BASE_URL is not an address Codeep 4 accepts');
-    expect(setOpenai.err.join('\n')).toContain('customBaseUrl is not an address Codeep 4 accepts: custom keeps http://localhost:8000/v1;');
-  });
 
   it('a command that writes nothing (a refused add) records and approves nothing', async () => {
     const env = { OPENAI_BASE_URL: 'https://proxy.example:8443/v1' };
-    const r = await run(['add', 'z.ai', '--name', 'Dup', '--url', 'https://dup.example', '--yes'], { env });
+    const r = await run(['add', 'acme', '--name', 'Dup', '--url', 'ftp://dup.example', '--yes'], { env });
     expect(r.code).toBe(1);
     expect(existsSync(file())).toBe(false);
     expect(config.get('migratedAddresses')).toBeUndefined();

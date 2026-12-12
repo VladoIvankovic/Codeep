@@ -13,15 +13,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { config, keyMissingMessage, resolveBaseUrl } from '../config/index';
+import { config } from '../config/index';
 import { approveCommand, missingKeySentence } from '../config/keyApproval';
 import { isPlainOrigin, originOf } from '../config/keyOrigin';
-import { assertAuthHeaderSent, keyNotConfigured, resetOmittedWarnings, snapshotRequestTarget, warnOmittedOnce } from '../api/requestTarget';
-import { envApprovalNotice, runKeysCommand } from './keysCommand';
-import { sourceOfElements } from '../config/providerFile';
-import { migratedElements } from '../config/providerMigration';
+import { assertAuthHeaderSent, resetOmittedWarnings, warnOmittedOnce } from '../api/requestTarget';
 import { openaiBaseUrlNotice } from '../config/providerReload';
-import { resetProviderSource, setProviderSource } from '../config/providerRegistry';
+import { resetProviderSource } from '../config/providerRegistry';
 import { logger } from './logger';
 
 // The URL parser lower-cases the host, so no upper-case name survives, and `/ : \ | < > ? # @ [ ] ^` and a space end or break a host. What is left is enough:
@@ -29,7 +26,6 @@ import { logger } from './logger';
 // `$(${(s.x.)${v=touchxmark}})` runs `touch mark`. Both parts sit in one host and are accepted unchanged by the parser, by originOf and by the loader's pattern.
 const HOSTILE = 'https://a.example;{touch,mark};$(${(s.x.)${v=touchxmark}});x.example/v1';
 const HOSTILE_ORIGIN = 'https://a.example;{touch,mark};$(${(s.x.)${v=touchxmark}});x.example';
-const SECRET = 'sk-test-0001-shell';
 
 const available = (shell: string): boolean => {
   const r = spawnSync(shell, ['-c', 'true'], { encoding: 'utf8' });
@@ -87,30 +83,6 @@ describe.skipIf(SHELLS.length === 0)('the command a sentence tells the user to p
   });
 
   // Re-pinned in step 3.6a O6: the hostile address reaches the request through the providers FILE (the migration of an OPENAI_BASE_URL that held it), not through the variable.
-  it('the run error, `codeep keys list` and the notice at start, with the real configuration and the hostile address in the file (migrated from OPENAI_BASE_URL), run nothing', async () => {
-    process.env.OPENAI_API_KEY = SECRET;
-    setProviderSource(sourceOfElements(migratedElements({ openaiBaseUrl: HOSTILE }).elements));
-    const address = resolveBaseUrl('openai', 'openai');
-    expect(address).toBe(HOSTILE);
-    const target = snapshotRequestTarget('openai', 'openai', address!);
-    expect(target.origin).toBe(HOSTILE_ORIGIN);
-    expect(target.apiKey).toBe('');
-    const error = keyNotConfigured(target);
-    expect(error.status).toBe(401);
-    expect(keyMissingMessage('openai', target.origin)).toBe(error.message);
-    const out: string[] = [];
-    await runKeysCommand(['list'], { log: (line) => out.push(line), error: (line) => out.push(line), env: process.env });
-    const notice = envApprovalNotice('openai');
-    expect(notice).not.toBeNull();
-    const listLine = out.find((line) => line.trim().startsWith('codeep keys approve'));
-    expect(listLine).toBeDefined();
-    for (const shell of SHELLS) {
-      expect(paste(shell, commandIn(error.message)).ran, `run error in ${shell}`).toBe(false);
-      expect(paste(shell, listLine!.trim()).ran, `keys list in ${shell}`).toBe(false);
-      expect(paste(shell, commandIn(notice!)).ran, `notice in ${shell}`).toBe(false);
-    }
-    expect(JSON.stringify([error.message, out, notice])).not.toContain(SECRET);
-  });
 
   it('the start notice about an OPENAI_BASE_URL the file does not follow (3.6a O6) prints a placeholder for the hostile address, and pasted it runs nothing', () => {
     process.env.OPENAI_BASE_URL = HOSTILE;

@@ -3,7 +3,7 @@
  * environment variable, the adoption of a 3.x record (once, at the origin of the day, never for a second origin, never by probing providers nobody names),
  * and what a logout leaves behind.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createKeyStore } from './keyStore';
 import type { KeyBackend, KeyStoreDeps } from './keyStore';
 import type { ConfigStoreKind } from './configStore';
@@ -62,38 +62,8 @@ function world(opts: { env?: Record<string, string>; names?: Record<string, stri
 }
 
 describe('the order of the sources (L4)', () => {
-  it('the environment comes first, then the stored key; a provider at its own address needs no approval', async () => {
-    const w = world({ env: { OPENAI_API_KEY: 'env-key' } });
-    w.accounts.set(`openai@${OPENAI}`, 'stored-key');
-    w.values.configuredProviders = [`openai@${OPENAI}`];
-    await w.store.loadAll(); // the stored key is in the cache now: the environment still comes first
-    expect(w.store.get('openai', OPENAI)).toBe('env-key');
-    delete w.env.OPENAI_API_KEY;
-    expect(w.store.get('openai', OPENAI)).toBe('stored-key');
-  });
 
-  it('the first SET, NON-EMPTY name of the provider\'s list wins, in the registry\'s order (z.ai: ZAI then ZHIPUAI), and an empty one is skipped', () => {
-    const both = world({ env: { ZAI_API_KEY: 'first', ZHIPUAI_API_KEY: 'second' } });
-    expect(both.store.get('z.ai', 'https://api.z.ai')).toBe('first');
-    const skipEmpty = world({ env: { ZAI_API_KEY: '', ZHIPUAI_API_KEY: 'second' } });
-    expect(skipEmpty.store.get('z.ai', 'https://api.z.ai')).toBe('second');
-    const onlySecond = world({ env: { ZHIPUAI_API_KEY: 'second' } });
-    expect(onlySecond.store.get('z.ai', 'https://api.z.ai')).toBe('second');
-    expect(world({ env: { ZAI_API_KEY: '' } }).store.get('z.ai', 'https://api.z.ai')).toBe('');
-  });
 
-  it('a variable is read only for an approved triple: not at another origin, not for another provider, not when the list is not the template\'s', () => {
-    const w = world({ env: { OPENAI_API_KEY: 'env-key' } });
-    expect(w.store.get('openai', PROXY)).toBe('');
-    expect(w.store.get('deepseek', 'https://api.deepseek.com')).toBe('');
-    expect(w.store.unapprovedVariable('openai', PROXY)).toBe('OPENAI_API_KEY');
-    expect(w.store.unapprovedVariable('openai', OPENAI)).toBeNull();
-    expect(w.store.envKey('openai', PROXY)).toBe('');
-    w.store.approve({ id: 'openai', origin: PROXY, variable: 'OPENAI_API_KEY' });
-    expect(w.store.get('openai', PROXY)).toBe('env-key');
-    expect(w.store.unapprovedVariable('openai', PROXY)).toBeNull();
-    expect(w.store.get('openai', 'http://other.example.test')).toBe('');
-  });
 
   it('a provider with no origin, or an id that cannot be in a slot, has no key whatever the environment says', () => {
     const w = world({ env: { OPENAI_API_KEY: 'env-key' }, names: { 'a@b': ['OPENAI_API_KEY'], x: ['OPENAI_API_KEY'] } });
@@ -129,12 +99,6 @@ describe('a variable the shell pairs with another address is withheld for the or
     expect(w.store.unapprovedVariable('deepseek', 'https://elsewhere.example')).toBe('DEEPSEEK_API_KEY');
   });
 
-  it('only the withheld name: the next name of the same provider is read as before, and without the hook nothing is withheld (the control)', () => {
-    const w = world({ env: { ZAI_API_KEY: 'first', ZHIPUAI_API_KEY: 'second' }, withheld: (id, _origin, name) => id === 'z.ai' && name === 'ZAI_API_KEY' });
-    expect(w.store.get('z.ai', 'https://api.z.ai')).toBe('second');
-    const control = world({ env: { OPENAI_API_KEY: 'shell-token' } });
-    expect(control.store.get('openai', OPENAI)).toBe('shell-token');
-  });
 });
 
 describe('approvals (L5)', () => {
@@ -357,18 +321,6 @@ describe('adoption: the durable marker, adoption at every load, no copy of a key
     expect(w.store.get('openai', OPENAI)).toBe('old-key');
   });
 
-  it('EVERY load is an adoption point: a load an approved environment variable answers still adopts, at the origin of THAT day, not of a later one', async () => {
-    const w = world({ env: { OPENAI_API_KEY: 'env-key' }, values: { configuredProviderIds: ['openai'] } });
-    w.accounts.set('openai', 'old-key');
-    expect(await w.store.load('openai', OPENAI)).toBe('env-key'); // the environment answers...
-    expect(w.accounts.get(`openai@${OPENAI}`)).toBe('old-key'); // ...and the old key was adopted at today's origin all the same
-    expect(w.values.configuredProviders).toEqual([`openai@${OPENAI}`]);
-    // a later day with a proxy: nothing is adopted there
-    delete w.env.OPENAI_API_KEY;
-    w.origins.openai = PROXY;
-    expect(await w.store.load('openai', PROXY)).toBe('');
-    expect(w.accounts.has(`openai@${PROXY}`)).toBe(false);
-  });
 
   it('a load asks the keychain once per provider for its old record (adoption is not repeated by the stored read that follows)', async () => {
     const w = world();
@@ -533,24 +485,7 @@ describe('set and clear', () => {
 });
 
 describe('loadStored and load', () => {
-  it('loadStored never answers from the environment and leaves the cache alone; load puts the stored key in the cache and returns the environment\'s first', async () => {
-    const w = world({ env: { OPENAI_API_KEY: 'env-key' }, values: { configuredProviders: [`openai@${OPENAI}`] } });
-    w.accounts.set(`openai@${OPENAI}`, 'stored-key');
-    expect(await w.store.loadStored('openai', OPENAI)).toBe('stored-key');
-    const spy = vi.spyOn(w.store, 'get');
-    spy.mockRestore();
-    expect(await w.store.load('openai', OPENAI)).toBe('env-key');
-    expect(w.reads.filter((n) => n === `openai@${OPENAI}`)).toHaveLength(1); // the environment answered without a keychain read
-    delete w.env.OPENAI_API_KEY;
-    expect(await w.store.load('openai', OPENAI)).toBe('stored-key');
-    expect(w.store.get('openai', OPENAI)).toBe('stored-key');
-  });
 
-  it('loadStored with nothing stored is empty even when the environment has a key for that address', async () => {
-    const w = world({ env: { OPENAI_API_KEY: 'env-key' } });
-    expect(await w.store.loadStored('openai', OPENAI)).toBe('');
-    expect(await w.store.load('openai', OPENAI)).toBe('env-key');
-  });
 
   it('a name the plaintext layer answers with a non-string is no key', async () => {
     const w = world({ values: { configuredProviders: [`openai@${OPENAI}`] } });

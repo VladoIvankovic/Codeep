@@ -2,12 +2,10 @@
  * Agent tools - definitions, interfaces, and re-exports.
  *
  * Heavy implementation is split into:
- *   mcpIntegration.ts  — Z.AI and MiniMax MCP API helpers
  *   toolParsing.ts     — parseToolCalls, parseOpenAIToolCalls, parseAnthropicToolCalls
  *   toolExecution.ts   — executeTool, validatePath, createActionLog
  */
 
-import { hasZaiMcpAccess, hasMinimaxMcpAccess, hasZaiVisionAccess, ZAI_MCP_TOOLS, ZAI_VISION_TOOLS, MINIMAX_MCP_TOOLS } from './mcpIntegration';
 
 // Tool parameter info shape (used in formatToolDefinitions)
 interface ToolParamInfo { type: string; required?: boolean; description: string }
@@ -146,72 +144,14 @@ export const AGENT_TOOLS = {
       url: { type: 'string', description: 'The URL to fetch content from', required: true },
     },
   },
-  web_search: {
-    name: 'web_search',
-    description: 'Search the web for real-time information. Returns titles, URLs, and summaries. Requires a Z.AI API key.',
-    parameters: {
-      query: { type: 'string', description: 'Search query', required: true },
-      domain_filter: { type: 'string', description: 'Limit results to specific domain (e.g. github.com)', required: false },
-      recency: { type: 'string', description: 'Time filter: oneDay, oneWeek, oneMonth, oneYear, noLimit', required: false },
-    },
-  },
-  web_read: {
-    name: 'web_read',
-    description: 'Fetch and parse a web page into clean readable text/markdown. Better than fetch_url for documentation and articles. Requires a Z.AI API key.',
-    parameters: {
-      url: { type: 'string', description: 'The URL to read', required: true },
-      format: { type: 'string', description: 'Output format: markdown or text (default: markdown)', required: false },
-    },
-  },
-  github_read: {
-    name: 'github_read',
-    description: 'Search documentation/code or read files from a public GitHub repository. Requires a Z.AI API key.',
-    parameters: {
-      repo: { type: 'string', description: 'GitHub repository in owner/repo format (e.g. facebook/react)', required: true },
-      action: { type: 'string', description: 'Action: search, tree, or read_file', required: true },
-      query: { type: 'string', description: 'Search query (for action=search)', required: false },
-      path: { type: 'string', description: 'File path (for action=read_file) or directory path (for action=tree)', required: false },
-    },
-  },
-  minimax_web_search: {
-    name: 'minimax_web_search',
-    description: 'Search the web using MiniMax search engine. Returns relevant results with summaries. Requires a MiniMax API key.',
-    parameters: {
-      query: { type: 'string', description: 'Search query', required: true },
-    },
-  },
-  zai_analyze_image: {
-    name: 'zai_analyze_image',
-    description: 'Analyze and understand an image using Z.AI vision model (GLM-4V). Can describe images, read text from screenshots, understand diagrams, and answer questions about visual content. Requires a Z.AI API key.',
-    parameters: {
-      prompt: { type: 'string', description: 'Question or instruction about the image (e.g. "Describe this image", "What text is in this screenshot?")', required: true },
-      image_url: { type: 'string', description: 'URL of the image or base64-encoded image data (prefix base64 with data:image/png;base64,...)', required: true },
-    },
-  },
-  minimax_understand_image: {
-    name: 'minimax_understand_image',
-    description: 'Analyze and understand an image using MiniMax vision model. Can describe images, read text from screenshots, understand diagrams, and answer questions about visual content. Requires a MiniMax API key.',
-    parameters: {
-      prompt: { type: 'string', description: 'Question or instruction about the image (e.g. "Describe this image", "What text is in this screenshot?")', required: true },
-      image_url: { type: 'string', description: 'URL of the image or base64-encoded image data', required: true },
-    },
-  },
 };
 
 /**
- * Get filtered tool entries (excludes provider-specific tools when API key not available)
+ * The built-in tools, limited to `allowedToolNames` when given. Web search and image tools are not built in:
+ * add the MCP server of the service you use to mcp_servers.json (Codeep 4.0 ships no provider-specific tools).
  */
 function getFilteredToolEntries(allowedToolNames?: ReadonlySet<string>): [string, typeof AGENT_TOOLS[keyof typeof AGENT_TOOLS]][] {
-  const hasMcp = hasZaiMcpAccess();
-  const hasZaiVision = hasZaiVisionAccess();
-  const hasMinimaxMcp = hasMinimaxMcpAccess();
-  return Object.entries(AGENT_TOOLS).filter(([name]) => {
-    if (allowedToolNames && !allowedToolNames.has(name)) return false;
-    if (ZAI_MCP_TOOLS.includes(name)) return hasMcp;
-    if (ZAI_VISION_TOOLS.includes(name)) return hasZaiVision;
-    if (MINIMAX_MCP_TOOLS.includes(name)) return hasMinimaxMcp;
-    return true;
-  });
+  return Object.entries(AGENT_TOOLS).filter(([name]) => !allowedToolNames || allowedToolNames.has(name));
 }
 
 /**

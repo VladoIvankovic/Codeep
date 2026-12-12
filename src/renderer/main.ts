@@ -17,7 +17,6 @@ import { admitRoute, hasQueuedProviderChange, routeChanged } from './commands/pr
 import { resetModelListCache } from '../config/modelList';
 import { chat, setProjectContext } from '../api/index';
 import { ApiError } from '../api/apiError';
-import { getZaiVisionConfig, getMinimaxMcpConfig, callZaiVisionApi, callMinimaxApi } from '../utils/mcpIntegration';
 import {
   config,
 
@@ -45,7 +44,7 @@ import {
   ProjectContext,
 } from '../utils/project';
 import { getCurrentVersion, checkForUpdates, getUpdateInstructions } from '../utils/update';
-import { providerInfo, resolveFor } from '../config/providerRegistry';
+import { listProviders, providerInfo, resolveFor } from '../config/providerRegistry';
 import { OLLAMA_HEALTH_INTERVAL_MS, shouldCheckOllamaHealth, shouldOfferOllama } from './ollamaWatch';
 import { onLearnedNotice } from '../api/selfCorrection';
 import { displayTier } from '../providers/index';
@@ -517,19 +516,20 @@ export async function main(): Promise<void> {
   if (configNotice !== null && launch.kind !== 'chat') process.stderr.write(`${configNotice}\n`);
 
   // THE SOURCE OF THE PROVIDERS is chosen here, once, before the command is told apart and before any key is loaded (step 3.5b1 O1, O12): `~/.codeep/providers.json` when it exists,
-  // else the built-in set (config/providerReload.ts). Every command that asks the registry which providers exist or where one sends its requests needs it, and the key of a provider is asked
+  // else no providers at all (Codeep 4 ships none; config/providerReload.ts). Every command that asks the registry which providers exist or where one sends its requests needs it, and the key of a provider is asked
   // for at the address the file gives it. `hook`, `--version`, `--help`, a command line that is an error, `acp` and `account` (which only print that they were removed) never ask, and read no file.
   // `provider` (step 3.5b2) reads it here like `keys` (the notice once, on stderr) and reads it AGAIN itself before a change: what it shows and writes is its own read.
   // The saved provider, model and protocol are put right against the new source only for a launch that SENDS a request with them: the TUI, and `review --ai` / `--fix`. `usage`, `keys`
   // and `review` without an AI pass read the file and leave the shared configuration alone (review F-2). The notice about the file goes to stderr for a command without a TUI
   // (stdout stays what the command prints: `usage --json`, `review --json`), once; the TUI shows it itself below.
-  // FIRST, for the same launches and only for them (step 3.6a O1): a MISSING providers.json is created from the 24 templates with the addresses Codeep 3 used (OPENAI_BASE_URL,
-  // customBaseUrl, ollamaUrl), before the source is chosen and before `provider` can write the file itself (3.5b2 review C-CV7). Its notice joins the one about the file, on the same channel.
+  // FIRST, for the same launches and only for them (step 3.6a O1): a MISSING providers.json is created with the Ollama and custom endpoints a Codeep 3 setup used (ollamaUrl,
+  // customBaseUrl), and nothing when it used neither, before the source is chosen and before `provider` can write the file itself (3.5b2 review C-CV7). Its notice joins the one about
+  // the file, on the same channel; the TUI also tells a Codeep 3 setup once that Codeep 4 has no provider list (`announce`).
   let providerNotice: string | null = null;
   let providerNoticeShown = false;
   if (launch.kind === 'chat' || launch.kind === 'review' || launch.kind === 'usage' || launch.kind === 'keys' || launch.kind === 'provider') {
     const usesSelection = launch.kind === 'chat' || (launch.kind === 'review' && (launch.args.includes('--ai') || launch.args.includes('--fix')));
-    const migration = migrateProviders();
+    const migration = migrateProviders(undefined, undefined, { announce: launch.kind === 'chat' });
     const migrationNotice = migration.notice;
     try {
       // a migration that refused OPENAI_BASE_URL has said so with the command: the start does not say it a second time (review I-2)
@@ -716,8 +716,12 @@ Commands (in chat):
   // A variable of the provider that is set but not approved for the address it sends to (SCHEMA 16.3): said once, with the command that approves it (step 3.4 L8, L16)
   const envNotice = envApprovalNotice(activeProvider);
 
-  if (!choices.some(p => p.target)) {
+  // Codeep 4 ships no providers: with none in providers.json the TUI opens and asks for one (`/provider add`'s questions) once the start is done
+  const needsProvider = !choices.some(p => p.target);
+  if (needsProvider && listProviders().length > 0) {
     providerNotice ??= 'No usable provider. Use /provider add or fix providers.json and reopen /provider.';
+  } else if (needsProvider) {
+    // nothing to say: the questions below are the start
   } else if (!target || (target.keyMode === 'required' && !hasKey)) {
     if (configNotice !== null) console.log(`\n${configNotice}`);
     if (envNotice !== null) console.log(`\n${envNotice}`);
@@ -766,21 +770,8 @@ Commands (in chat):
         app.notify('Stopping agent...');
       }
     },
-    onImagePaste: async (imageData: string) => {
-      const prompt = 'Describe this image in detail.';
-      const zaiConfig = getZaiVisionConfig();
-      const mmConfig = getMinimaxMcpConfig();
-      let result: string;
-      if (zaiConfig) {
-        result = await callZaiVisionApi(zaiConfig.baseUrl, zaiConfig.apiKey, prompt, imageData);
-      } else if (mmConfig) {
-        result = await callMinimaxApi(mmConfig.host, '/v1/coding_plan/vlm', { prompt, image_url: imageData }, mmConfig.apiKey);
-      } else {
-        app.notify('Image paste requires Z.AI or MiniMax API key');
-        return;
-      }
-      app.addMessage({ role: 'user', content: '[Image pasted from clipboard]' } as Message);
-      app.addMessage({ role: 'assistant', content: result } as Message);
+    onImagePaste: async () => {
+      app.notify('Codeep does not read pasted images. Describe the image, or add an MCP server that can read images.');
     },
     getStatus,
     hasWriteAccess: () => hasWriteAccess,
@@ -905,9 +896,7 @@ Commands (in chat):
   // "learned: this model does not accept temperature; ..." after a 400 made chat() or an agent turn retry once
   // (src/api/selfCorrection.ts). Shown as a warning: the user is told what the CLI changed on its own.
   // The text (prescribed by SCHEMA 14.1) ends with "add supports.temperature: false to providers.json to make it permanent".
-  // Since step 3.5b1 the CLI READS providers.json (reloadProviders, at the top of main), but a user who has none gets the built-in set and
-  // nothing in it to edit: the file is made for them by the migration of step 3.6 (and by `codeep provider add`, 3.5b2). So the sentence
-  // still points at a file that may not exist; that is acceptable only because no release is planned before 3.6; if one is, reword it first.
+  // The sentence points at providers.json: a request needs a provider, and in Codeep 4 every provider is an entry of that file.
   // Only this TUI listens: headless review and `codeep acp` retry silently (3.3a review, R-2 and R-3).
   onLearnedNotice((text) => app.notifyWarn(text));
 
@@ -1053,6 +1042,11 @@ Commands (in chat):
     accessPending = false;
     refreshWelcome();
     settleStartupAnswered();
+    if (needsProvider && listProviders().length === 0) {
+      sessionId = startNewSession();
+      void handleCommand('provider', ['add']);
+      return;
+    }
     if (launchPrompt === null && !launch.yolo) {
       showSessionPickerInline();
       return;

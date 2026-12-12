@@ -40,7 +40,6 @@ import { _clearOllamaContextCache, getOllamaContextLength } from './ollamaNative
 import { snapshotRequestTarget } from './requestTarget';
 import { runAgent } from '../utils/agent';
 import { planTasks } from '../utils/taskPlanner';
-import { callMinimaxApi, callZaiMcp, callZaiVisionApi } from '../utils/mcpIntegration';
 import * as configIndex from '../config/index';
 import { clearApiKey, config, fetchOllamaModels, resolveBaseUrl, setApiKey } from '../config/index';
 import { resetProviderSource, setProviderSource } from '../config/providerRegistry';
@@ -616,27 +615,6 @@ describe('R5 the key check, R10 the planner, R11 the start-up offer, R13 the hos
       expect(p.atB).toEqual([]);
       p.script.a = (s) => (s.url === '/api/tags' ? { status: 307, headers: { location: '/moved/api/tags' } } : null);
       expect(await fetchOllamaModels(p.a)).toEqual([{ id: 'm-1', name: 'm-1', description: 'local model' }]);
-    });
-  });
-
-  it('R13 the hosted tools (Z.AI vision, MiniMax, Z.AI MCP): a redirect to B rejects naming the service, no way out; a 307 within A keeps the body', async () => {
-    await withPair(async (p) => {
-      p.script.a = (s) => (s.url.startsWith('/steal') ? null : { status: 302, headers: { location: `${p.b}/steal` } });
-      const vision = await refusal(callZaiVisionApi(`${p.a}/api/paas/v4`, FAKE_KEY, 'describe', 'data:image/png;base64,AAAA'));
-      expect(vision.message).toBe(foreignSentence('Z.AI', 302, p.b, p.a, null));
-      const minimax = await refusal(callMinimaxApi(p.a, '/v1/coding_plan/vlm', { prompt: 'describe', image_url: 'data:image/png;base64,AAAA' }, FAKE_KEY));
-      expect(minimax.message).toBe(foreignSentence('MiniMax', 302, p.b, p.a, null));
-      const mcp = await refusal(callZaiMcp(`${p.a}/mcp`, 'webSearchPrime', { search_query: 'q' }, FAKE_KEY));
-      expect(mcp.message).toBe(foreignSentence('Z.AI', 302, p.b, p.a, null));
-      expect(p.atA).toHaveLength(3);
-      expect(p.atB).toEqual([]);
-      p.atA.length = 0;
-      p.script.a = (s) => (s.url === '/v1/coding_plan/vlm' ? { status: 307, headers: { location: '/v1/coding_plan/vlm2' } } : null);
-      p.script.a = ((first) => (s: Seen) => (s.url === '/v1/coding_plan/vlm' ? first(s) : { status: 200, body: '{"content":[{"text":"seen"}]}' }))(p.script.a);
-      expect(await callMinimaxApi(p.a, '/v1/coding_plan/vlm', { prompt: 'describe' }, FAKE_KEY)).toBe('seen');
-      expect(p.atA.map((s) => [s.url, s.authorization, s.body])).toEqual([
-        ['/v1/coding_plan/vlm', `Bearer ${FAKE_KEY}`, '{"prompt":"describe"}'], ['/v1/coding_plan/vlm2', `Bearer ${FAKE_KEY}`, '{"prompt":"describe"}'],
-      ]);
     });
   });
 });

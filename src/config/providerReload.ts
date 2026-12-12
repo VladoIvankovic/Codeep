@@ -22,7 +22,7 @@ import { applyRetiredModelReplacement, approveEnvKey, approveEnvKeyForSession, c
 import { isPlainOrigin, originOf } from './keyOrigin';
 import { safeText } from '../providers/index';
 import { configStoreKind } from './configStore';
-import { REJECTED, runProviderMigration } from './providerMigration';
+import { CODEEP3_NOTICE, isCodeep3Setup, REJECTED, runProviderMigration } from './providerMigration';
 import type { MigrationDeps, MigrationOutcome } from './providerMigration';
 import { applyProviderSourceWhenIdle, defaultProvidersPath, providerFileNotice, providerFileState, recordProviderFileState, registryIsOurs, selectChangedProviderSource, selectProviderSource, selectionSwitchNotice } from './providerFile';
 import type { ProviderFileState, SelectionSwitch } from './providerFile';
@@ -103,15 +103,26 @@ export function migrationDeps(file: string = defaultProvidersPath(), env: Readon
 }
 
 /**
- * Migrates a 3.x setup into providers.json when the file is MISSING (config/providerMigration.ts). main.ts calls it first, before `reloadProviders`, for every launch that asks the
- * registry (decision O1). Touches no key store: what it writes is the file, the configuration's `migratedAddresses` and `approvedEnvKeys`. Never throws.
+ * Moves a 3.x setup to providers.json when the file is MISSING (config/providerMigration.ts). main.ts calls it first, before `reloadProviders`, for every launch that asks the
+ * registry (decision O1). Touches no key store: what it writes is the file and the configuration's `migratedAddresses`. Never throws.
+ *
+ * `announce` (the TUI only): a Codeep 3 setup is told ONCE that Codeep 4 has no provider list (`CODEEP3_NOTICE`), and `codeep4NoticeShown` remembers it. Only the TUI, where
+ * a person reads it: `codeep usage --json` runs from a status bar every few seconds and would use the one time up on stderr nobody reads.
  */
-export function migrateProviders(file: string = defaultProvidersPath(), env: Readonly<Record<string, string | undefined>> = process.env): MigrationOutcome {
+export function migrateProviders(file: string = defaultProvidersPath(), env: Readonly<Record<string, string | undefined>> = process.env, options: { readonly announce?: boolean } = {}): MigrationOutcome {
+  let outcome: MigrationOutcome;
+  const deps = migrationDeps(file, env);
   try {
-    return runProviderMigration(migrationDeps(file, env));
+    outcome = runProviderMigration(deps);
   } catch {
     return { status: 'not-missing', notice: null };
   }
+  if (!options.announce || config.get('codeep4NoticeShown') === true) return outcome;
+  const codeep3 = outcome.status === 'created' || outcome.status === 'unwritten' || (outcome.status === 'empty' && isCodeep3Setup(deps.inputs));
+  if (!codeep3) return outcome;
+  try { config.set('codeep4NoticeShown', true); } catch { /* shown again next time: better than never */ }
+  const notice = outcome.notice === null ? CODEEP3_NOTICE : `${outcome.notice}\n${CODEEP3_NOTICE}`;
+  return { ...outcome, notice } as MigrationOutcome;
 }
 
 /** Whether this migration's notice already said that OPENAI_BASE_URL was refused (it created the file, or holds it in memory, with `openai: 'rejected'`): see `envNotice`. */

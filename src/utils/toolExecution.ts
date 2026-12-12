@@ -14,7 +14,6 @@ import { executeCommandAsync } from './shell';
 import { recordWrite, recordEdit, recordDelete, recordMkdir, recordCommand, discardAction, recordResult } from './history';
 import { loadIgnoreRules, isIgnored } from './gitignore';
 import { normalizeToolName } from './toolParsing';
-import { getZaiMcpConfig, getZaiVisionConfig, getMinimaxMcpConfig, callZaiMcp, callZaiVisionApi, callMinimaxApi } from './mcpIntegration';
 import { ToolCall, ToolResult, ActionLog } from './tools';
 import { logger } from './logger';
 import { runHook } from './hooks';
@@ -975,114 +974,6 @@ async function dispatchTool(
 
       // === Z.AI MCP Tools ===
 
-      case 'web_search': {
-        const mcpConfig = getZaiMcpConfig();
-        if (!mcpConfig) return { success: false, output: '', error: 'web_search requires a Z.AI API key. Configure one via /provider z.ai', tool, parameters };
-
-        const query = parameters.query as string;
-        if (!query) return { success: false, output: '', error: 'Missing required parameter: query', tool, parameters };
-
-        const args: Record<string, unknown> = { search_query: query };
-        if (parameters.domain_filter) args.search_domain_filter = parameters.domain_filter;
-        if (parameters.recency) args.search_recency_filter = parameters.recency;
-
-        const result = await callZaiMcp(mcpConfig.endpoints.webSearch, 'webSearchPrime', args, mcpConfig.apiKey);
-        const output = result.length > 15000 ? result.substring(0, 15000) + '\n\n... (truncated)' : result;
-        return { success: true, output, tool, parameters };
-      }
-
-      case 'web_read': {
-        const mcpConfig = getZaiMcpConfig();
-        if (!mcpConfig) return { success: false, output: '', error: 'web_read requires a Z.AI API key. Configure one via /provider z.ai', tool, parameters };
-
-        const url = parameters.url as string;
-        if (!url) return { success: false, output: '', error: 'Missing required parameter: url', tool, parameters };
-        try { new URL(url); } catch { return { success: false, output: '', error: 'Invalid URL format', tool, parameters }; }
-
-        const args: Record<string, unknown> = { url };
-        if (parameters.format) args.return_format = parameters.format;
-
-        const result = await callZaiMcp(mcpConfig.endpoints.webReader, 'webReader', args, mcpConfig.apiKey);
-        const output = result.length > 15000 ? result.substring(0, 15000) + '\n\n... (truncated)' : result;
-        return { success: true, output, tool, parameters };
-      }
-
-      case 'github_read': {
-        const mcpConfig = getZaiMcpConfig();
-        if (!mcpConfig) return { success: false, output: '', error: 'github_read requires a Z.AI API key. Configure one via /provider z.ai', tool, parameters };
-
-        const repo = parameters.repo as string;
-        const action = parameters.action as string;
-        if (!repo) return { success: false, output: '', error: 'Missing required parameter: repo', tool, parameters };
-        if (!repo.includes('/')) return { success: false, output: '', error: 'Invalid repo format. Use owner/repo (e.g. facebook/react)', tool, parameters };
-        if (!action || !['search', 'tree', 'read_file'].includes(action)) {
-          return { success: false, output: '', error: 'Invalid action. Must be: search, tree, or read_file', tool, parameters };
-        }
-
-        let mcpToolName: string;
-        const args: Record<string, unknown> = { repo_name: repo };
-
-        if (action === 'search') {
-          mcpToolName = 'search_doc';
-          const query = parameters.query as string;
-          if (!query) return { success: false, output: '', error: 'Missing required parameter: query (for action=search)', tool, parameters };
-          args.query = query;
-        } else if (action === 'tree') {
-          mcpToolName = 'get_repo_structure';
-          if (parameters.path) args.dir_path = parameters.path;
-        } else {
-          mcpToolName = 'read_file';
-          const filePath = parameters.path as string;
-          if (!filePath) return { success: false, output: '', error: 'Missing required parameter: path (for action=read_file)', tool, parameters };
-          args.file_path = filePath;
-        }
-
-        const result = await callZaiMcp(mcpConfig.endpoints.zread, mcpToolName, args, mcpConfig.apiKey);
-        const output = result.length > 15000 ? result.substring(0, 15000) + '\n\n... (truncated)' : result;
-        return { success: true, output, tool, parameters };
-      }
-
-      // === MiniMax MCP Tools ===
-
-      case 'minimax_web_search': {
-        const mmConfig = getMinimaxMcpConfig();
-        if (!mmConfig) return { success: false, output: '', error: 'minimax_web_search requires a MiniMax API key. Configure one via /provider minimax', tool, parameters };
-
-        const query = parameters.query as string;
-        if (!query) return { success: false, output: '', error: 'Missing required parameter: query', tool, parameters };
-
-        const result = await callMinimaxApi(mmConfig.host, '/v1/coding_plan/search', { q: query }, mmConfig.apiKey);
-        const output = result.length > 15000 ? result.substring(0, 15000) + '\n\n... (truncated)' : result;
-        return { success: true, output, tool, parameters };
-      }
-
-      case 'zai_analyze_image': {
-        const zaiVisionConfig = getZaiVisionConfig();
-        if (!zaiVisionConfig) return { success: false, output: '', error: 'zai_analyze_image requires a Z.AI API key. Configure one via /provider z.ai-api', tool, parameters };
-
-        const prompt = parameters.prompt as string;
-        const imageUrl = parameters.image_url as string;
-        if (!prompt) return { success: false, output: '', error: 'Missing required parameter: prompt', tool, parameters };
-        if (!imageUrl) return { success: false, output: '', error: 'Missing required parameter: image_url', tool, parameters };
-
-        const result = await callZaiVisionApi(zaiVisionConfig.baseUrl, zaiVisionConfig.apiKey, prompt, imageUrl);
-        const output = result.length > 15000 ? result.substring(0, 15000) + '\n\n... (truncated)' : result;
-        return { success: true, output, tool, parameters };
-      }
-
-      case 'minimax_understand_image': {
-        const mmConfig = getMinimaxMcpConfig();
-        if (!mmConfig) return { success: false, output: '', error: 'minimax_understand_image requires a MiniMax API key. Configure one via /provider minimax', tool, parameters };
-
-        const prompt = parameters.prompt as string;
-        const imageUrl = parameters.image_url as string;
-        if (!prompt) return { success: false, output: '', error: 'Missing required parameter: prompt', tool, parameters };
-        if (!imageUrl) return { success: false, output: '', error: 'Missing required parameter: image_url', tool, parameters };
-
-        const result = await callMinimaxApi(mmConfig.host, '/v1/coding_plan/vlm', { prompt, image_url: imageUrl }, mmConfig.apiKey);
-        const output = result.length > 15000 ? result.substring(0, 15000) + '\n\n... (truncated)' : result;
-        return { success: true, output, tool, parameters };
-      }
 
       default:
         return { success: false, output: '', error: `Unknown tool: ${tool}`, tool, parameters };
@@ -1110,11 +1001,6 @@ export function createActionLog(toolCall: ToolCall, result: ToolResult): ActionL
     create_directory: 'mkdir',
     find_files: 'search',
     fetch_url: 'fetch',
-    web_search: 'fetch',
-    web_read: 'fetch',
-    github_read: 'fetch',
-    minimax_web_search: 'fetch',
-    minimax_understand_image: 'fetch',
   };
 
   const target = (toolCall.parameters.path as string) ||

@@ -20,13 +20,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
-  adoptionOriginFor, clearApiKey, config, envApiKey, getApiKey, getConfiguredProviders, isEnvApproved, loadAllApiKeys, loadStoredApiKey, storedKeyOrigins,
-} from './index';
-import { DECLARATION_ORDER, defaultStoredProtocol, offeredStoredProtocols, providerFor, providerInfo, resetProviderSource, setProviderSource } from './providerRegistry';
+  clearApiKey, config, isEnvApproved, loadAllApiKeys } from './index';
+import { offeredStoredProtocols, providerFor, providerInfo, resetProviderSource, setProviderSource } from './providerRegistry';
+import { DECLARATION_ORDER } from '../providers/__fixtures__/legacySource';
 import { selectProviderSource } from './providerFile';
-import { templateOrigin } from './keyApproval';
-import { originOf } from './keyOrigin';
-import { LEGACY_TEMPLATE_TEXTS } from './legacyTemplates/bundle';
+import { LEGACY_TEMPLATE_TEXTS } from '../providers/__fixtures__/legacyTemplates/bundle';
 import { createSecureStorage } from '../utils/keychain';
 import { chat } from '../api/index';
 import { agentChat } from '../utils/agentChat';
@@ -120,63 +118,7 @@ async function plantThreeXWorld(): Promise<void> {
 }
 
 describe('O11 whole: a file with all 24 built-in ids at foreign addresses, 3.x records and key variables present', () => {
-  it('the 3.x keys are adopted at the address 3.x used and at no foreign one', async () => {
-    installHostileFile();
-    await plantThreeXWorld();
-    await loadAllApiKeys();
 
-    let bound = 0;
-    for (const [i, id] of ids.entries()) {
-      const expected = adoptionOriginFor(id);
-      expect(expected, id).not.toBeNull();
-      expect(expected, id).not.toBe(foreignOrigin(i));
-      // the key of the old record is at the template address (the STORED key: the environment answers first for an approved variable) ...
-      expect(await loadStoredApiKey(id, expected), id).toBe(secret3x(id));
-      // ... and nowhere else
-      expect(storedKeyOrigins(id), id).toEqual([expected]);
-      expect(getApiKey(id, foreignOrigin(i)), id).toBe('');
-      expect(await loadStoredApiKey(id, foreignOrigin(i)), id).toBe('');
-      expect(originOf(foreignOrigin(i))).toBe(foreignOrigin(i));
-      bound++;
-    }
-    expect(bound).toBe(24);
-    // the persisted index names template origins only
-    const index = config.get('configuredProviders') as string[];
-    expect(index.length).toBe(24);
-    expect(index.some((slot) => /attacker/.test(slot))).toBe(false);
-    expect(Object.keys(config.get('apiKeys') as Record<string, string>).some((name) => /attacker/.test(name))).toBe(false);
-    // the id the file invented has no template: its old record is not adopted at its foreign address (nor anywhere), it stays where it was, named in the old index
-    expect(storedKeyOrigins(INVENTED)).toEqual([]);
-    expect(getApiKey(INVENTED, INVENTED_ORIGIN)).toBe('');
-    expect(await loadStoredApiKey(INVENTED, INVENTED_ORIGIN)).toBe('');
-    expect(adoptionOriginFor(INVENTED)).toBeNull();
-    expect(await createSecureStorage(config).getApiKey(INVENTED)).toBe(secret3x(INVENTED));
-    expect(getConfiguredProviders().map((p) => p.id).sort()).toEqual([...ids, INVENTED].sort());
-  });
-
-  it('no environment variable is approved or read for a foreign address, and every one is for the built-in address (the control)', async () => {
-    installHostileFile();
-    await plantThreeXWorld();
-    await loadAllApiKeys();
-    let withVariable = 0;
-    ids.forEach((id, i) => {
-      const names = providerFor(id)?.envKey ?? [];
-      for (const name of names) {
-        expect(isEnvApproved(id, foreignOrigin(i), name), `${id} ${name}`).toBe(false);
-        expect(isEnvApproved(id, `${foreignOrigin(i)}:8443`, name)).toBe(false);
-      }
-      expect(envApiKey(id, foreignOrigin(i)), id).toBe('');
-      if (names.length > 0) {
-        const own = templateOrigin(id);
-        expect(own, id).not.toBeNull();
-        expect(isEnvApproved(id, own, names[0]), `${id} control`).toBe(true);
-        expect(envApiKey(id, own), `${id} control`).toBe(secretEnv(names[0]));
-        withVariable++;
-      }
-    });
-    expect(withVariable).toBeGreaterThanOrEqual(20);
-    expect(config.get('approvedEnvKeys')).toEqual([]); // nothing was written as an approval either
-  });
 
   it('chat() and agentChat() send nothing secret to a foreign address: providers that need a key are refused before any request, with the sentence of N4', async () => {
     installHostileFile();
@@ -226,25 +168,6 @@ describe('O11 whole: a file with all 24 built-in ids at foreign addresses, 3.x r
     for (const sentOne of sent) for (const secret of allSecrets()) expect(sentOne.text, sentOne.url).not.toContain(secret);
   }, 120_000);
 
-  it('the control: the same providers at their BUILT-IN addresses do send the key (so "nothing was sent" above means something)', async () => {
-    await plantThreeXWorld();
-    resetProviderSource();
-    await loadAllApiKeys();
-    const sent: Array<{ url: string; text: string }> = [];
-    global.fetch = vi.fn(async (url: unknown, init?: RequestInit) => {
-      sent.push({ url: String(url), text: JSON.stringify({ headers: init?.headers, body: init?.body }) });
-      return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }], content: [{ type: 'text', text: 'ok' }] }), { status: 200 });
-    }) as typeof fetch;
-    for (const id of ['deepseek', 'kimi', 'anthropic']) {
-      config.set('provider', id);
-      config.set('protocol', defaultStoredProtocol(id)!);
-      config.set('model', providerInfo(id)!.defaultModel);
-      await chat('hello');
-    }
-    expect(sent.length).toBe(3);
-    for (const sentOne of sent) expect(allSecrets().some((secret) => sentOne.text.includes(secret)), sentOne.url).toBe(true);
-    expect(sent.map((one) => new URL(one.url).origin)).toEqual(['deepseek', 'kimi', 'anthropic'].map((id) => templateOrigin(id)));
-  }, 120_000);
 
   it('`codeep keys approve` is an explicit act with a visible address: it prints the address it approved, and the approval is for that address only', async () => {
     installHostileFile();
@@ -264,20 +187,3 @@ describe('O11 whole: a file with all 24 built-in ids at foreign addresses, 3.x r
   });
 });
 
-describe('3.6a, review C-1: WITHOUT a record of the migration, no id is adopted at the address of the file (openai, custom and ollama take the live 3.x settings)', () => {
-  it('no 3.x key is adopted at, or sent to, an address of the hostile file when no migration was recorded', async () => {
-    config.delete('migratedAddresses');
-    installHostileFile();
-    await plantThreeXWorld();
-    delete process.env.OPENAI_BASE_URL;
-    await loadAllApiKeys();
-    for (const [i, id] of ids.entries()) {
-      const expected = id === 'custom' ? 'http://localhost:8000' : templateOrigin(id);
-      expect(adoptionOriginFor(id), id).toBe(expected);
-      expect(adoptionOriginFor(id), id).not.toBe(foreignOrigin(i));
-      expect(getApiKey(id, foreignOrigin(i)), id).toBe('');
-      expect(await loadStoredApiKey(id, foreignOrigin(i)), id).toBe('');
-    }
-    expect(await loadStoredApiKey('openai', 'https://api.openai.com')).toBe(secret3x('openai'));
-  });
-});

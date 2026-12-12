@@ -34,7 +34,7 @@ vi.mock('../config/index', () => ({
   resolveBaseUrl: vi.fn(() => 'https://api.example.com'),
   Message: {},
 }));
-vi.mock('../config/providers', () => ({
+vi.mock('../providers/__fixtures__/legacyCatalogue', () => ({
   supportsNativeTools: vi.fn(() => true),
   // The rest of what agentChat() itself reaches for from the old catalogue. The limits, sampling and thinking fields
   // come from the provider registry since step 3.3a, and which providers need no key since step 3.3c (not mocked here).

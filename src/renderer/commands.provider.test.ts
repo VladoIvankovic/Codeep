@@ -885,21 +885,6 @@ describe('/model: the request of SCHEMA 8.3 with the 16.3 recipe, the signing en
     expect(seen[0].headers['X-Claude-Token']).toBe('ENV-SECRET-0123');
   });
 
-  it('OPENAI_API_KEY is withheld from a model list while OPENAI_BASE_URL names another origin, and sent (approved for the template) when it does not', async () => {
-    const openai = BUILT_IN_SOURCE.get('openai')!;
-    setProviderSource(sourceOf([{ ...openai, models: { ...openai.models, endpoint: '/models' } } as ProviderConfig], true));
-    config.set('provider', 'openai');
-    process.env.OPENAI_API_KEY = 'sk-env-openai-0123456789';
-    let seen = requests();
-    await handleCommand('model', [], makeCtx().ctx);
-    expect(seen[0].url).toBe('https://api.openai.com/v1/models');
-    expect(seen[0].headers.Authorization).toBe('Bearer sk-env-openai-0123456789');
-    process.env.OPENAI_BASE_URL = 'https://proxy.example.test/v1';
-    seen = requests();
-    await handleCommand('model', [], makeCtx().ctx);
-    expect(seen[0].headers.Authorization).toBeUndefined();
-    expect(JSON.stringify(seen)).not.toContain('sk-env-openai-0123456789');
-  });
 
   it('a stored protocol the provider does not offer: no request, its listed models and a sentence', async () => {
     setProviderSource(sourceOf([withEndpoint('/models', { protocols: [{ protocol: 'openai-chat', baseUrl: CHAT }] })]));

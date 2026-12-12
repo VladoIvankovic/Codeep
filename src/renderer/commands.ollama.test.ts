@@ -33,9 +33,14 @@ import { resetProviderSource, setProviderSource } from '../config/providerRegist
 import { sourceFromTexts } from '../providers/wiring/cloneSource';
 import { sourceOfElements } from '../config/providerFile';
 import { migratedElements } from '../config/providerMigration';
+import { allTemplateElements } from '../providers/__fixtures__/legacySource';
 
 /** The registry of a providers file migrated from this ollamaUrl (step 3.6a). */
-const migratedFile = (ollamaUrl: string): void => setProviderSource(sourceOfElements(migratedElements({ ollamaUrl }).elements));
+/** The 3.14.0 fixtures with the ollama element a Codeep 4 migration of this ollamaUrl writes (the migration itself carries only ollama and custom). */
+const migratedFile = (ollamaUrl: string): void => {
+  const ollama = migratedElements({ ollamaUrl, provider: 'ollama' }).elements.find((e) => (e as { id?: string }).id === 'ollama');
+  setProviderSource(sourceOfElements(allTemplateElements().map((e) => ((e as { id?: string }).id === 'ollama' && ollama !== undefined ? ollama : e))));
+};
 
 const saved = { provider: config.get('provider'), ollamaUrl: config.get('ollamaUrl'), protocol: config.get('protocol'), model: config.get('model') };
 

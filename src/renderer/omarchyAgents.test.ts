@@ -22,7 +22,7 @@ import {
 } from './omarchyAgents';
 import { recordTokenUsage } from '../utils/tokenTracker';
 import { recordPromptInLedger } from '../utils/usageLedger';
-import { PROVIDERS } from '../config/providers';
+import { PROVIDERS } from '../providers/__fixtures__/legacyCatalogue';
 import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from '../config/providerRegistry';
 
 const savedHome = process.env.HOME;

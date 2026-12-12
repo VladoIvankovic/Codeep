@@ -92,7 +92,7 @@ describe('replacing an existing file (SCHEMA 1 "Writing")', () => {
     expect(read(file).endsWith('}\n')).toBe(true);
     expect(read(file)).toContain('\n  "providers": [');
     expect(read(`${file}.bak`)).toBe(old);
-    expect(result.backupPath).toBe(`${file}.bak`);
+    expect(result.backupPath).toBe(`${realpathSync(file)}.bak`); // the store reports the real path (macOS: /var is /private/var)
     expect(modeOf(file)).toBe(0o600);
     expect(modeOf(`${file}.bak`)).toBe(0o600);
     expect(leftovers(dir)).toEqual([]);

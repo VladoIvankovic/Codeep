@@ -116,11 +116,6 @@ describe('keyStore.approvedVariable: the NAME of the variable envKey reads (step
     expect(w.store.envKey('gw', GW)).toBe('v-gw-0123456789');
   });
 
-  it('a built-in template at its own address approves its own variable automatically: the name', () => {
-    const w = world({ env: { OPENAI_API_KEY: 'v-openai-0123456789' } });
-    expect(w.store.approvedVariable('openai', OPENAI)).toBe('OPENAI_API_KEY');
-    expect(w.store.approvedVariable('openai', PROXY)).toBeNull(); // another address is not the template's
-  });
 
   it('set but not approved: null (envKey gives nothing either); the unapproved reader names it instead', () => {
     const w = world({ env: { GW_TOKEN: 'v-gw-0123456789' } });
@@ -176,11 +171,6 @@ describe('keyStore.revocableApproval: what `codeep keys revoke` would end (step 
     expect(s.revocableApproval('gw', null, 'GW_TOKEN')).toBe(false);
   });
 
-  it('an automatic approval (a built-in template at its own address) cannot be revoked, even when the list holds it too', () => {
-    const s = world({ values: { approvedEnvKeys: [{ id: 'openai', origin: OPENAI, variable: 'OPENAI_API_KEY' }] } }).store;
-    expect(s.approved('openai', OPENAI, 'OPENAI_API_KEY')).toBe(true);
-    expect(s.revocableApproval('openai', OPENAI, 'OPENAI_API_KEY')).toBe(false);
-  });
 
   it('an approval of this session only, or any approval in a throw-away configuration: false (another process cannot revoke it)', () => {
     const w = world();

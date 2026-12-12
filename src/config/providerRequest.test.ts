@@ -11,8 +11,8 @@ import {
 import type { KeyContext } from './providerRequest';
 import { providerFor, resetProviderSource, setProviderSource } from './providerRegistry';
 import type { ProviderSource } from './providerRegistry';
-import * as legacy from './providers';
-import { LEGACY_PROVIDER_IDS } from './legacyTemplates/generate';
+import * as legacy from '../providers/__fixtures__/legacyCatalogue';
+import { LEGACY_PROVIDER_IDS } from '../providers/__fixtures__/legacyTemplates/generate';
 import { skipsRateLimiter } from '../providers/index';
 import type { AuthMode, ProtocolEntry, ProviderConfig } from '../providers/index';
 

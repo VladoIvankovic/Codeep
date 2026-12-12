@@ -1,5 +1,13 @@
 # Model catalogue and maintenance policy
 
+> **Codeep 4 ships no provider list.** Every provider is an entry the user puts
+> into `providers.json`; the 24 providers of 3.14.0 survive only as test
+> fixtures (`src/providers/__fixtures__`), and `npm run export:catalogue` is
+> gone. What is maintained now is the recipes page on codeep.dev
+> (`/docs/providers/`) and the pricing and context tables the cost estimate
+> reads. The rest of this document describes the 3.x catalogue and stays as
+> history.
+
 Last full review: **2026-10-14** (DeepSeek and MiniMax rechecked 2026-10-20)
 
 ## Product scope
@@ -115,11 +123,8 @@ the place to edit and the old functions are gone.
 - Update the OpenRouter fallback in both clients.
 - Update the public provider matrix in
   `Codeep-web/src/app/docs/providers/page.tsx`.
-- Regenerate the site's model list — `npm run export:catalogue` in this repo.
-  It writes `Codeep-web/src/data/catalogue.json` straight from `PROVIDERS`, the
-  context table and the pricing table, so /docs/providers can only ever show
-  what the client actually offers. Commit the JSON; the site must build without
-  this repo present.
+- (3.x only) The site's model list came from `npm run export:catalogue`, removed
+  in 4.0 with the provider list; update the recipes on codeep.dev by hand.
 - Run:
   - `npm test`, `npx tsc --noEmit`, and `npm run build` in the root.
   - `swift test --package-path Packages/CodeepCore` plus a macOS Debug build.
@@ -434,9 +439,8 @@ the place to edit and the old functions are gone.
     $0.50 / $2.50, read 2026-10-09). `/usage` adds a note when a request was
     priced at the long rate, so a figure five times the listed price is not
     mistaken for an error; `/usage --detail` shows a second row in its pricing table;
-    `getPricingTable()` gives this one row a `longPrompt` key, and
-    `npm run export:catalogue` puts the same key under `pricing`, so the site
-    can show both tiers. The mechanism is generic, but this is its only row:
+    `getPricingTable()` gives this one row a `longPrompt` key (3.x also exported
+    it to the site with `npm run export:catalogue`, removed in 4.0). The mechanism is generic, but this is its only row:
     the other tiered models in this list (GPT-6, Grok, Gemini 3.1 Pro,
     MiniMax-M3, Qwen 3.6 Plus) still carry just their short-context rate.
     Giving them a tier is a data change, and a separate decision.
@@ -601,7 +605,7 @@ the place to edit and the old functions are gone.
     then $0.20. The tables carry **the current $2/$10** and the step is not
     written ahead of time — the rule from the Flash note above and from Sonnet
     5. **Revisit on 2026-12-01, not before**: CLI `MODEL_PRICING`, macOS
-    `CostEstimator`, then `npm run export:catalogue`. The cache-read ratio does
+    `CostEstimator`. The cache-read ratio does
     not move (see next). No long-prompt tier on the Standard rows; Batch and
     Flex are half, Priority $3.60/$18 → $7.20/$36, none of them used.
   - **Cache read is 0.05×** ($0.10 against $2.00; "discounts cached input by

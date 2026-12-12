@@ -367,6 +367,8 @@ export interface LoginHandlerContext {
   apiKey: string;
   /** The panel asks for one secret (App.showSecret, the Telegram token): Esc on the key step closes it instead of going back to a list of one. */
   secret?: boolean;
+  /** The panel asks for one plain line (App.showText: an address, a model id): shown as typed, any length, empty allowed. Implies `secret`'s Esc. */
+  plain?: boolean;
   setStep(v: 'provider' | 'apikey'): void;
   setProviderIndex(v: number): void;
   setApiKey(v: string): void;
@@ -430,6 +432,11 @@ export function handleLoginKey(event: KeyEvent, ctx: LoginHandlerContext): void 
   if (event.key === 'enter') {
     const selected = ctx.providers[ctx.providerIndex];
     if (selected === undefined) { ctx.render(); return; }
+    if (ctx.plain) {
+      ctx.close({ providerId: selected.id, apiKey: ctx.apiKey.trim() });
+      ctx.render();
+      return;
+    }
     if (ctx.apiKey === '' && selected.keyOptional === true && !ctx.secret) {
       // `bearer-optional` (the custom endpoint): an empty Enter stores nothing; the callback says what stays (L4)
       ctx.close({ providerId: selected.id, apiKey: '' });

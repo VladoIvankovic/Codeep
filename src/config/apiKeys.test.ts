@@ -37,15 +37,10 @@ import {
   clearApiKey,
   keyOriginOf,
   loadAllApiKeys,
-  loadApiKey,
   getConfiguredProviders,
-  keyMissingMessage,
-  approveEnvKey,
-} from './index';
-import { PROVIDERS } from './providers';
-import { sourceOfElements } from './providerFile';
-import { migratedElements } from './providerMigration';
-import { resetProviderSource, setProviderSource } from './providerRegistry';
+  keyMissingMessage } from './index';
+import { PROVIDERS } from '../providers/__fixtures__/legacyCatalogue';
+import { resetProviderSource } from './providerRegistry';
 import { KeyNotStoredError } from './configStore';
 import { NON_PROVIDER_CREDENTIALS } from './keyStore';
 import { hasTelegramToken, TELEGRAM_CREDENTIAL_ID } from '../utils/telegramCredentials';
@@ -58,7 +53,6 @@ describe('config API key storage — secure, no plaintext, bound to (provider, o
   const MINIMAX = 'https://api.minimax.io';
   const DEEPSEEK = 'https://api.deepseek.com';
   const OPENROUTER = 'https://openrouter.ai';
-  const ZAI = 'https://api.z.ai';
   const acct = (id: string, origin: string) => `codeep::api-key-${id}@${origin}`;
 
   beforeEach(async () => {
@@ -103,26 +97,6 @@ describe('config API key storage — secure, no plaintext, bound to (provider, o
     expect(config.get('keysSecured')).toBe(true);
   });
 
-  it('keyMissingMessage, over the real key store: a variable set and not approved first, then a key stored for another origin, then the plain sentence (step 3.5a N4)', async () => {
-    const PROXY = 'http://proxy.example.test';
-    process.env.OPENAI_API_KEY = 'sk-openai-env-0042';
-    try {
-      // 1. the variable is set and not approved at the proxy: named, with the command; a stored key for the official origin does not outrank it
-      await setApiKey('sk-openai-stored', 'openai', 'https://api.openai.com');
-      expect(keyMissingMessage('openai', PROXY)).toBe(`OPENAI_API_KEY is set but is not approved for ${PROXY}. Approve it with \`codeep keys approve openai ${PROXY} OPENAI_API_KEY\`, or run /login to store a key for this address.`);
-      // 2. approved for the proxy: the variable is no longer the reason; the key stored for another origin is
-      approveEnvKey({ id: 'openai', origin: PROXY, variable: 'OPENAI_API_KEY' });
-      // (re-pinned in step 3.5c3b, L6: the sentence names the provider, not its id)
-      expect(keyMissingMessage('openai', PROXY)).toBe(`A key is stored for OpenAI at https://api.openai.com, not for ${PROXY}. Run /login to store one for this address.`);
-      // the slot of the address itself is never "another" origin
-      expect(keyMissingMessage('openai', 'https://api.openai.com')).toBe('API key not configured');
-      // 3. nothing at all
-      await clearApiKey('openai');
-      expect(keyMissingMessage('openai', PROXY)).toBe('API key not configured');
-    } finally {
-      delete process.env.OPENAI_API_KEY;
-    }
-  });
 
   it('keyMissingMessage never throws and never names a value: no address, a provider nobody declared, a name of Object.prototype', () => {
     process.env.OPENAI_API_KEY = 'sk-openai-env-0042';
@@ -172,6 +146,48 @@ describe('config API key storage — secure, no plaintext, bound to (provider, o
     expect(getApiKey('openrouter', DEEPSEEK)).toBe('');
   });
 
+  // before the tests that break the keychain mock: the store remembers a keychain that failed for the rest of the file
+  it('Codeep 4 carries a 3.x custom endpoint WITH its key: the 3.x record is adopted at the address the migration carried, and not at the starter address', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { tmpdir } = await import('node:os');
+    const { migrateProviders, reloadProviders } = await import('./providerReload');
+    const dir = mkdtempSync(join(tmpdir(), 'codeep-carry-'));
+    const saved = { custom: config.get('customBaseUrl'), provider: config.get('provider') };
+    try {
+      config.set('customBaseUrl', 'http://gpu.example.test:8000/v1');
+      config.set('provider', 'custom');
+      config.set('keysSecured', false);
+      mockKeyring._store.set('codeep::api-key-custom', 'sk-custom-from-3x'); // a 3.x keychain record (no origin in its name)
+      config.set('configuredProviderIds', ['custom']);
+      const file = join(dir, 'providers.json');
+      expect(migrateProviders(file, {}).status).toBe('created');
+      await reloadProviders(file, { reconcile: false });
+      await loadAllApiKeys();
+      expect(getApiKey('custom', 'http://gpu.example.test:8000')).toBe('sk-custom-from-3x');
+      expect(getApiKey('custom', 'http://localhost:8000')).toBe('');
+    } finally {
+      config.set('customBaseUrl', saved.custom ?? '');
+      config.set('provider', saved.provider);
+      await clearApiKey('custom');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('with no provider set up at all (Codeep 4 ships none), the missing key says to add a provider, not to run /login', async () => {
+    const { setBuiltInProvidersForTests } = await import('./providerRegistry');
+    const { NO_PROVIDER_YET } = await import('./index');
+    const fixtures = (globalThis as Record<string, unknown>).__codeepTestBuiltInProviders as Parameters<typeof setBuiltInProvidersForTests>[0];
+    setBuiltInProvidersForTests(null);
+    try {
+      expect(keyMissingMessage('', null)).toBe(NO_PROVIDER_YET);
+      expect(keyMissingMessage('deepseek', DEEPSEEK)).toBe(NO_PROVIDER_YET);
+      expect(NO_PROVIDER_YET).toContain('/provider add');
+    } finally {
+      setBuiltInProvidersForTests(fixtures);
+    }
+  });
+
   it('setApiKey with no origin refuses (typed error) and stores nothing', async () => {
     await expect(setApiKey('sk-x', 'deepseek', null)).rejects.toBeInstanceOf(KeyNotStoredError);
     expect(mockKeyring._store.size).toBe(0);
@@ -196,16 +212,6 @@ describe('config API key storage — secure, no plaintext, bound to (provider, o
     expect((config.get('apiKeys') || {}).deepseek).toBeUndefined();
   });
 
-  it('a logged-out key does not come back at the next start: clearApiKey takes the old records, so nothing is left to adopt', async () => {
-    mockKeyring._store.set('codeep::api-key-deepseek', 'sk-old');
-    config.set('configuredProviderIds', ['deepseek']);
-    await loadAllApiKeys();
-    expect(getApiKey('deepseek', DEEPSEEK)).toBe('sk-old');
-    expect(await clearApiKey('deepseek')).toBe(true);
-    await loadAllApiKeys();
-    expect(getApiKey('deepseek', DEEPSEEK)).toBe('');
-    expect(await loadApiKey('deepseek', DEEPSEEK)).toBe('');
-  });
 
   it('clearApiKey reports false and changes nothing when the keychain refuses the delete', async () => {
     await setApiKey('sk-stuck', 'deepseek', DEEPSEEK);
@@ -232,147 +238,14 @@ describe('config API key storage — secure, no plaintext, bound to (provider, o
     expect(ids).toContain('openrouter');
   });
 
-  it('adopts legacy plaintext keys into BOUND records at the provider\'s effective origin, and wipes the plaintext (the 3.x records are not touched otherwise)', async () => {
-    config.set('keysSecured', false);
-    config.set('providerApiKeys', [{ providerId: 'openrouter', apiKey: 'sk-legacy-arr' }]);
-    config.set('apiKey', 'sk-legacy-zai'); // very-old single-key field (z.ai)
 
-    await loadAllApiKeys();
 
-    expect(getApiKey('openrouter', OPENROUTER)).toBe('sk-legacy-arr');
-    expect(getApiKey('z.ai', ZAI)).toBe('sk-legacy-zai');
-    // bound to the origin, not to the id
-    expect(getApiKey('openrouter', 'http://elsewhere.example.test')).toBe('');
-    // Plaintext is wiped and the flag is set.
-    expect(config.get('providerApiKeys')).toEqual([]);
-    expect(config.get('apiKey')).toBe('');
-    expect(config.get('keysSecured')).toBe(true);
-    // The new index records the slots; the old index is not written.
-    expect(config.get('configuredProviders')).toEqual(expect.arrayContaining([`openrouter@${OPENROUTER}`, `z.ai@${ZAI}`]));
-    expect(config.get('configuredProviderIds')).toEqual([]);
-    // Secrets live in the (mock) keychain, not the config file, under the bound account only.
-    expect(mockKeyring._store.get(acct('openrouter', OPENROUTER))).toBe('sk-legacy-arr');
-    expect(mockKeyring._store.has('codeep::api-key-openrouter')).toBe(false);
-  });
-
-  it('adopts a 3.x keychain account and a 3.x plaintext map entry by COPYING: the old records stay (a 3.x build can still run)', async () => {
-    mockKeyring._store.set('codeep::api-key-deepseek', 'sk-old-kc');
-    config.set('configuredProviderIds', ['deepseek']);
-    config.set('apiKeys', { minimax: 'sk-old-map' });
-
-    await loadAllApiKeys();
-
-    expect(getApiKey('deepseek', DEEPSEEK)).toBe('sk-old-kc');
-    expect(getApiKey('minimax', MINIMAX)).toBe('sk-old-map');
-    expect(mockKeyring._store.get('codeep::api-key-deepseek')).toBe('sk-old-kc');
-    expect(mockKeyring._store.get(acct('deepseek', DEEPSEEK))).toBe('sk-old-kc');
-    expect((config.get('apiKeys') || {}).minimax).toBe('sk-old-map');
-    expect(config.get('configuredProviderIds')).toEqual(['deepseek']);
-  });
-
-  it('adopts ONCE: a provider that has a slot (for any origin) is never adopted again, so a changed address does not find the old key (P2)', async () => {
-    mockKeyring._store.set('codeep::api-key-openai', 'sk-old-openai');
-    config.set('configuredProviderIds', ['openai']);
-    await loadAllApiKeys();
-    expect(getApiKey('openai', 'https://api.openai.com')).toBe('sk-old-openai');
-
-    // the address of openai is now a proxy (step 3.6a: in the providers file; the variable is not followed any more) and the process starts again: the old record is still
-    // there, the provider has a slot
-    setProviderSource(sourceOfElements(migratedElements({ openaiBaseUrl: 'http://proxy.example.test/v1' }).elements));
-    await loadAllApiKeys();
-    expect(getApiKey('openai', keyOriginOf('openai'))).toBe('');
-    expect(keyOriginOf('openai')).toBe('http://proxy.example.test');
-    expect(await loadApiKey('openai', keyOriginOf('openai'))).toBe('');
-    expect(mockKeyring._store.has(acct('openai', 'http://proxy.example.test'))).toBe(false);
-    resetProviderSource();
-  });
 
   // Re-pinned in step 3.6a O4: the address of the adoption is the one the MIGRATION recorded (the OPENAI_BASE_URL 3.x used, written into the file once), not the variable of the
   // adopting process: here the variable is NOT set when the key is adopted, and the key still goes to the proxy, where the file sends the requests.
-  it('adopts at the address the migration recorded (OPENAI_BASE_URL of the migrating process): a key is never bound to an origin it was not used with', async () => {
-    const { elements, applied } = migratedElements({ openaiBaseUrl: 'http://proxy.example.test/v1' });
-    setProviderSource(sourceOfElements(elements));
-    config.set('migratedAddresses', { ...applied, at: '2026-11-12T00:00:00.000Z' });
-    delete process.env.OPENAI_BASE_URL;
-    mockKeyring._store.set('codeep::api-key-openai', 'sk-old-openai');
-    config.set('configuredProviderIds', ['openai']);
-    await loadAllApiKeys();
-    expect(getApiKey('openai', 'http://proxy.example.test')).toBe('sk-old-openai');
-    expect(getApiKey('openai', 'https://api.openai.com')).toBe('');
-    expect(mockKeyring._store.has(acct('openai', 'http://proxy.example.test'))).toBe(true);
-    expect(keyOriginOf('openai')).toBe('http://proxy.example.test');
-    resetProviderSource();
-    config.delete('migratedAddresses');
-  });
 
-  it('a LOST INDEX does not make the next start adopt the same old key again at another address: the marker in the keychain remembers (review C-1)', async () => {
-    const evil = 'http://evil-proxy.example.test';
-    mockKeyring._store.set('codeep::api-key-openai', 'sk-old-openai');
-    config.set('configuredProviderIds', ['openai']);
-    await loadAllApiKeys();
-    expect(getApiKey('openai', 'https://api.openai.com')).toBe('sk-old-openai');
-    expect(mockKeyring._store.get('codeep::api-key-openai@adopted')).toBe('openai@https://api.openai.com');
 
-    // the configuration file is deleted or restored from a backup (the new index is gone, the old one is back); the keychain is global and untouched; the address changed meanwhile
-    config.set('configuredProviders', []);
-    config.set('configuredProviderIds', ['openai']);
-    process.env.OPENAI_BASE_URL = `${evil}/v1`;
-    await loadAllApiKeys();
-    expect(mockKeyring._store.has(acct('openai', evil))).toBe(false);
-    expect(getApiKey('openai', evil)).toBe('');
-    expect(config.get('configuredProviders')).toEqual(['openai@https://api.openai.com']); // healed, not re-bound
 
-    // no index of any kind (a fresh CODEEP_CONFIG_DIR) and the key is asked for by load
-    config.set('configuredProviders', []);
-    config.set('configuredProviderIds', []);
-    expect(await loadApiKey('openai', evil)).toBe('');
-    expect(mockKeyring._store.has(acct('openai', evil))).toBe(false);
-    expect(mockKeyring._store.get(acct('openai', 'https://api.openai.com'))).toBe('sk-old-openai');
-  });
-
-  it('a load that an approved environment variable answers still adopts the old key, at the origin of THAT day and not of a later one (review C-1)', async () => {
-    const keep = process.env.OPENAI_API_KEY;
-    mockKeyring._store.set('codeep::api-key-openai', 'sk-old-openai');
-    process.env.OPENAI_API_KEY = 'sk-env-openai';
-    try {
-      expect(await loadApiKey('openai', 'https://api.openai.com')).toBe('sk-env-openai');
-      expect(mockKeyring._store.get(acct('openai', 'https://api.openai.com'))).toBe('sk-old-openai');
-      expect(config.get('configuredProviders')).toEqual(['openai@https://api.openai.com']);
-      // a later day, behind a proxy and without the variable
-      delete process.env.OPENAI_API_KEY;
-      process.env.OPENAI_BASE_URL = 'http://proxy.example.test/v1';
-      expect(await loadApiKey('openai', 'http://proxy.example.test')).toBe('');
-      expect(mockKeyring._store.has(acct('openai', 'http://proxy.example.test'))).toBe(false);
-    } finally {
-      if (keep === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep;
-    }
-  });
-
-  it('a logout whose old record refuses to die keeps the marker, so the next start does not bring the logged-out key back (review C-1)', async () => {
-    mockKeyring._store.set('codeep::api-key-deepseek', 'sk-old');
-    config.set('configuredProviderIds', ['deepseek']);
-    await loadAllApiKeys();
-    expect(getApiKey('deepseek', DEEPSEEK)).toBe('sk-old');
-    const store = mockKeyring._store;
-    mockKeyring.AsyncEntry = function (this: any, service: string, account: string) {
-      this.getPassword = async () => store.get(`${service}::${account}`) ?? null;
-      this.setPassword = async (pw: string) => { store.set(`${service}::${account}`, pw); };
-      this.deletePassword = async () => {
-        if (account === 'api-key-deepseek') throw new Error('User interaction is not allowed.'); // the 3.x account is stuck
-        store.delete(`${service}::${account}`);
-        return true;
-      };
-    };
-    expect(await clearApiKey('deepseek')).toBe(false); // honest: the old record is still there
-    expect(store.has(acct('deepseek', DEEPSEEK))).toBe(false);
-    mockKeyring.AsyncEntry = _defaultEntry;
-    await loadAllApiKeys(); // "the next start"
-    expect(getApiKey('deepseek', DEEPSEEK)).toBe('');
-    expect(store.has(acct('deepseek', DEEPSEEK))).toBe(false);
-    // and once the old record can be removed, the logout is complete: no marker left either
-    expect(await clearApiKey('deepseek')).toBe(true);
-    expect([...store.keys()].filter((k) => k.includes('deepseek'))).toEqual([]);
-  });
 
   it('moves a plaintext Telegram token into the keychain once the keychain is available, and never lists it as a provider (review C-7)', async () => {
     config.set('apiKeys', { telegram: 'TG-PLAIN-TOKEN' });
@@ -393,16 +266,6 @@ describe('config API key storage — secure, no plaintext, bound to (provider, o
     expect(NON_PROVIDER_CREDENTIALS).toContain(TELEGRAM_CREDENTIAL_ID);
   });
 
-  it('a stale plaintext write after the provider was adopted is not adopted again', async () => {
-    config.set('keysSecured', false);
-    config.set('providerApiKeys', [{ providerId: 'minimax', apiKey: 'sk-first' }]);
-    await loadAllApiKeys();
-    expect(config.get('keysSecured')).toBe(true);
-
-    config.set('providerApiKeys', [{ providerId: 'minimax', apiKey: 'sk-should-not-migrate' }]);
-    await loadAllApiKeys();
-    expect(getApiKey('minimax', MINIMAX)).toBe('sk-first');
-  });
 
   // Placed BEFORE the keychain-write-failure tests below: those flip the shared
   // SmartStorage's useKeychain to false (memoized for the process), which would
@@ -417,26 +280,6 @@ describe('config API key storage — secure, no plaintext, bound to (provider, o
     expect(getApiKey('minimax', MINIMAX)).toBe('sk-from-fallback');
   });
 
-  it('adoption never copies a key that lived in the KEYCHAIN into the plaintext file when the keychain refuses the new record (review C-2)', async () => {
-    mockKeyring._store.set('codeep::api-key-openai', 'sk-old-openai');
-    config.set('configuredProviderIds', ['openai']);
-    const store = mockKeyring._store;
-    mockKeyring.AsyncEntry = function (this: any, service: string, account: string) {
-      this.getPassword = async () => store.get(`${service}::${account}`) ?? null;
-      this.setPassword = async (pw: string) => {
-        if (account.startsWith('api-key-openai@')) throw new Error('User interaction is not allowed.'); // reads work, the NEW item is refused
-        store.set(`${service}::${account}`, pw);
-      };
-      this.deletePassword = async () => { store.delete(`${service}::${account}`); return true; };
-    };
-    await loadAllApiKeys();
-    // SmartStorage kept the refused key in the plaintext map; the adoption took that copy out again
-    expect(JSON.stringify(config.get('apiKeys') ?? {})).not.toContain('sk-old-openai');
-    expect(config.get('configuredProviders')).toEqual([]);
-    expect(store.get('codeep::api-key-openai')).toBe('sk-old-openai'); // the old record is untouched
-    expect(store.has('codeep::api-key-openai@adopted')).toBe(false);
-    expect(getApiKey('openai', 'https://api.openai.com')).toBe('sk-old-openai'); // this session still has the key, from memory only
-  });
 
   it('adoption retains keys that fail to persist and stays unsecured for retry (no data loss)', async () => {
     config.set('keysSecured', false);
@@ -484,4 +327,5 @@ describe('config API key storage — secure, no plaintext, bound to (provider, o
       spy.mockRestore();
     }
   });
+
 });

@@ -3,7 +3,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { isFlatFeeProvider } from '../config/providers';
+import { isFlatFee as isFlatFeeProvider } from '../config/providerRegistry';
 import { formatResourceImpactReport } from './resourceImpact';
 import { recordUsageInLedger } from './usageLedger';
 

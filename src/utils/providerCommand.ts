@@ -4,7 +4,6 @@
  *   codeep provider list [--json]
  *   codeep provider show <id> [--json]
  *   codeep provider add <id> --name <name> --url <address> [--protocol openai-chat|anthropic] [--model <default model>] [--kind generic|openrouter|ollama|google] [--env-key NAME ...] [--yes]
- *   codeep provider add --template <built-in id> [<new id>] [--yes]
  *   codeep provider import <file | -> [--yes]
  *   codeep provider remove <id> [--position N] [--yes]
  *   codeep provider set-url <id> [--protocol <name>] <address> [--move-key] [--yes]
@@ -23,8 +22,8 @@
  *
  * WHAT IT NEVER DOES: print the value of a key or of an environment variable (only names and addresses); print a byte of the file that has not gone through `safeText` (a name, a
  * reason, a header name, an address of the file can hold escape sequences or bidi controls); echo a word the user typed in a REFUSAL (a key pasted where an id belongs would land in
- * the scrollback; review G-1 of 3.4); approve an environment variable the user did not type (`import` approves nothing, `add` approves what was typed for the address that was typed,
- * `add --template` under a new id approves the template's variables for the template's address, SCHEMA 16.3); move a key without `--move-key` or a "y" to that very question
+ * the scrollback; review G-1 of 3.4); approve an environment variable the user did not type (`import` approves nothing, `add` approves what was typed for the address that was typed;
+ * Codeep 4 has no templates, so nothing else is ever approved); move a key without `--move-key` or a "y" to that very question
  * (`--yes` alone never does); write a provider the loader or `unsafeIdentifier` would disable, or (import) one with an entry it does not know; take a key (there is no --key:
  * keys go in with /login). Key material that is ALREADY in the file is said before a write (it stays, and the backup copies it).
  * The ids `openai`, `ollama` and `custom` are ordinary providers since step 3.6a: their address is in the file (the migration put the 3.x setting there once), so add, import and
@@ -45,9 +44,8 @@ import type { ApprovedTriple } from '../config/keyApproval.js';
 import { originOf } from '../config/keyOrigin.js';
 import { isPlainHttp } from '../config/plainHttp.js';
 import { defaultProvidersPath, selectionSwitchNotice, unsafeIdentifier } from '../config/providerFile.js';
-import { BUILT_IN_SOURCE, DECLARATION_ORDER, UNUSABLE_RESPONSES_ONLY } from '../config/providerRegistry.js';
+import { UNUSABLE_RESPONSES_ONLY } from '../config/providerRegistry.js';
 import { migrationDeps, migrationInputs, reloadProviders } from '../config/providerReload.js';
-import { templateElement } from '../config/providerSeed.js';
 import { afterMigrationCreated, appliedParts, migratedElements } from '../config/providerMigration.js';
 import type { MigratedElements } from '../config/providerMigration.js';
 import {
@@ -178,16 +176,15 @@ export const PROVIDER_USAGE = [
   '  codeep provider show <id> [--json]',
   '  codeep provider add <id> --name <name> --url <address> [--protocol openai-chat|anthropic] [--model <default model>]',
   '                      [--kind generic|openrouter|ollama|google] [--env-key NAME ...] [--yes]',
-  '  codeep provider add --template <built-in id> [<new id>] [--yes]',
   '  codeep provider import <file | -> [--yes]',
   '  codeep provider remove <id> [--position N] [--yes]',
   '  codeep provider set-url <id> [--protocol <name>] <address> [--move-key] [--yes]',
   '',
-  'The providers are in providers.json (~/.codeep/providers.json, or $CODEEP_CONFIG_DIR/providers.json). Codeep creates it at its first start',
-  'from its 24 built-in providers, with the addresses your Codeep 3 settings gave openai, custom and ollama (OPENAI_BASE_URL, customBaseUrl,',
-  'ollamaUrl); from then on every address is the one in the file. A change is shown first and asked about (y/N); --yes answers',
-  'yes for a script, but never moves a stored key (that takes --move-key) and never approves an environment variable you did not type',
-  '(a built-in template added under a new id brings its own variables, approved for the template\'s own address, as the template itself is).',
+  'The providers are in providers.json (~/.codeep/providers.json, or $CODEEP_CONFIG_DIR/providers.json). Codeep ships no provider list:',
+  'the file holds the providers you add (a Codeep 3 setup brings only its Ollama and custom endpoint, with the addresses customBaseUrl and',
+  'ollamaUrl gave them). Recipes for common providers: https://codeep.dev/docs/providers/. A change is shown first and asked about (y/N);',
+  '--yes answers yes for a script, but never moves a stored key (that takes --move-key) and never approves an environment variable you',
+  'did not type.',
   'Without --yes and without a terminal to ask on, nothing is written. `import -` reads the file from stdin and needs --yes.',
   'Keys are not given here: store a key with /login. An environment variable supplies a key only for an address it is approved for',
   '(codeep keys approve).',
@@ -291,7 +288,6 @@ const expectOf = (view: FileView): ExpectedFile => (view.kind === 'missing' ? { 
 /** Why a view cannot be written, or null. */
 function unwritable(view: FileView, panel?: { expectedRevision?: string | null }): string | null {
   if (panel?.expectedRevision !== undefined && view.sha256 !== panel.expectedRevision) return 'Providers changed. Reopen the wizard to review the current file.';
-  if (panel && view.kind === 'missing') return 'Nothing was written: providers.json is missing. Restore it, or restart Codeep for first-run setup.';
   if (view.kind === 'unreadable') return `Nothing was written: Codeep cannot read ${shownPath(view.path)} (${view.reason}) and does not change a file it cannot read.`;
   if (view.readOnly) return `Nothing was written: ${shownPath(view.path)} was written by a newer version of Codeep; this version only reads it.`;
   // the file would be created from the migration's elements, but a throw-away configuration holds the DEFAULTS, not the user's customBaseUrl and ollamaUrl: a file created now would
@@ -346,31 +342,14 @@ const isSet = (env: ProviderIO['env'], name: string): boolean => Object.prototyp
 /** Whether the CLI can store a protocol of this provider (`openai-chat` or `anthropic`): the registry's `unusable` rule (providerRegistry.ts offeredFrom), for a config of the file. */
 const cliCanUse = (config: ProviderConfig): boolean => implementedProtocols(config.protocols, 'cli').some((e) => e.protocol === 'openai-chat' || e.protocol === 'anthropic');
 
-/** The built-in template's origins and name for a built-in id (read from the bundled templates, never from the file). */
-function builtInOf(providerId: string): { origins: Set<string>; name: string; first: string | null } | null {
-  if (!DECLARATION_ORDER.includes(providerId)) return null;
-  const template = BUILT_IN_SOURCE.get(providerId);
-  if (template === null) return null;
-  const origins = new Set<string>();
-  let first: string | null = null;
-  for (const entry of template.protocols) {
-    const o = originOf(entry.baseUrl);
-    if (o !== null) { origins.add(o); first ??= o; }
-  }
-  return { origins, name: template.name, first };
-}
-
 function addressesOf(config: ProviderConfig | null, max = 200): Address[] {
   if (config === null) return [];
   return config.protocols.map((e) => ({ protocol: e.protocol, address: safeText(e.baseUrl, max), origin: originOf(e.baseUrl) }));
 }
 
-function elsewhere(providerId: string | null, addresses: readonly Address[]): Row['builtInElsewhere'] {
-  if (providerId === null) return null;
-  const builtIn = builtInOf(providerId);
-  if (builtIn === null) return null;
-  const foreign = [...new Set(addresses.map((a) => a.origin).filter((o): o is string => o !== null && !builtIn.origins.has(o)))];
-  return foreign.length === 0 ? null : { origins: foreign.map((o) => safeText(o, 200)), builtInName: shown(builtIn.name), builtInOrigin: builtIn.first };
+/** Codeep 4 has no built-in providers, so no entry can send "somewhere else than the built-in provider": always null (the field stays in the JSON of list and show). */
+function elsewhere(_providerId: string | null, _addresses: readonly Address[]): Row['builtInElsewhere'] {
+  return null;
 }
 
 function variablesOf(io: ProviderIO, providerId: string, config: ProviderConfig, origin: string | null): Variable[] {
@@ -491,7 +470,7 @@ function rowJson(row: Row): Record<string, unknown> {
 
 function viewHeader(view: FileView, count: number): string {
   if (view.kind === 'missing') {
-    return `No providers file yet (${shownPath(view.path)}): these are the ${count} built-in providers. The first change creates the file with them, at these positions.`;
+    return `No providers yet: ${shownPath(view.path)} does not exist. Add one with \`codeep provider add <id> --name <name> --url <address>\` (see codeep provider --help), or /provider add in Codeep.`;
   }
   return `${shownPath(view.path)}: ${count === 1 ? '1 provider' : `${count} providers`}${view.readOnly ? ' (written by a newer version of Codeep: read only)' : ''}`;
 }
@@ -560,7 +539,7 @@ async function show(io: ProviderIO, path: string, args: readonly string[]): Prom
   if (view.kind === 'unreadable') { io.error(`Codeep cannot read ${shownPath(path)} (${view.reason}).`); return 1; }
   const rows = rowsOf(io, view, await legacyKeysHeld(view, providerId));
   const row = rows.find((r) => r.id === providerId && r.status !== 'duplicate');
-  if (row === undefined) { io.error(`${providerId} is not in ${view.kind === 'missing' ? 'the built-in providers' : shownPath(path)}.`); return 1; }
+  if (row === undefined) { io.error(`${providerId} is not in ${view.kind === 'missing' ? `${shownPath(path)} (it does not exist yet)` : shownPath(path)}.`); return 1; }
   const duplicates = rows.filter((r) => r.id === providerId && r.status === 'duplicate').map((r) => r.position);
   const cfg = row.config;
   const entries = cfg === null ? [] : cfg.protocols.map((e) => entryFacts(cfg, e));
@@ -682,7 +661,9 @@ function written(io: ProviderIO, view: FileView, result: Extract<StoreResult, { 
   if (result.created && view.migration !== null) {
     afterMigrationCreated(view.migration.applied, migrationDeps(view.path, io.env));
     const { parts } = appliedParts(view.migration.applied);
-    io.log(`Created ${shownPath(result.path)} with the ${seedCount(view)} built-in providers${parts.length > 0 ? ` (from your Codeep 3 settings: ${parts.join(', ')})` : ''} and your change.`);
+    io.log(seedCount(view) > 0
+      ? `Created ${shownPath(result.path)} with your Codeep 3 providers${parts.length > 0 ? ` (${parts.join(', ')})` : ''} and your change.`
+      : `Created ${shownPath(result.path)}.`);
     // a refused setting of an id THIS command just changed is not said again: its "set it with ..." would name the command the user just ran (verification VC-2)
     const touched = new Set(result.touchedIds);
     const untouched = Object.fromEntries(Object.entries(view.migration.applied).filter(([id]) => !touched.has(id)));
@@ -719,65 +700,44 @@ function rowFor(view: FileView, providerId: string): LoadedProvider | undefined 
 }
 
 async function add(io: ProviderIO, path: string, args: readonly string[]): Promise<number> {
-  const parsed = parseArgs(args, ['--name', '--url', '--protocol', '--model', '--kind', '--env-key', '--template'], ['--yes'], ['--env-key']);
+  const parsed = parseArgs(args, ['--name', '--url', '--protocol', '--model', '--kind', '--env-key'], ['--yes'], ['--env-key']);
   if (typeof parsed === 'string') { io.error(parsed); return 2; }
   const yes = parsed.flags.has('--yes');
-  const template = one(parsed, '--template');
-  let element: Record<string, unknown>;
-  let providerId: string;
-  let triples: ApprovedTriple[] = [];
   let approvalNote: string | null = null;
-  if (template !== undefined) {
-    if (['--name', '--url', '--protocol', '--model', '--kind', '--env-key'].some((f) => parsed.values.has(f)) || parsed.positional.length > 1) { io.error(PROVIDER_USAGE); return 2; }
-    if (!ID_SHAPE.test(template) || !DECLARATION_ORDER.includes(template)) { io.error(`--template takes the id of a built-in provider (${DECLARATION_ORDER.join(', ')}).`); return 1; }
-    const fresh = templateElement(template) as Record<string, unknown> | undefined;
-    if (fresh === undefined) { io.error('That built-in provider has no template.'); return 1; }
-    providerId = parsed.positional[0] ?? template;
-    if (!ID_SHAPE.test(providerId)) { io.error(BAD_ID); return 1; }
-    element = { ...fresh, id: providerId };
-    if (providerId !== template) {
-      // SCHEMA 16.3: a template is approved automatically for the origin the user saw: under a NEW id that is a triple of its own (the built-in id needs none)
-      const tpl = BUILT_IN_SOURCE.get(template);
-      const origins = [...new Set((tpl?.protocols ?? []).map((e) => originOf(e.baseUrl)).filter((o): o is string => o !== null))];
-      triples = (tpl?.envKey ?? []).flatMap((variable) => origins.map((origin) => ({ id: providerId, origin, variable })));
-      if (triples.length > 0) approvalNote = `will approve (the template's variables for the template's address): ${triples.map(describeTriple).join('; ')}`;
-    } else if ((BUILT_IN_SOURCE.get(template)?.envKey.length ?? 0) > 0) {
-      approvalNote = 'its variables need no approval at the built-in address';
-    }
-  } else {
-    if (parsed.positional.length !== 1) { io.error(PROVIDER_USAGE); return 2; }
-    providerId = parsed.positional[0];
-    if (!ID_SHAPE.test(providerId)) { io.error(BAD_ID); return 1; }
-    const name = one(parsed, '--name');
-    const url = one(parsed, '--url');
-    if (name === undefined || url === undefined) { io.error(`add needs --name and --url (or --template).\n${PROVIDER_USAGE}`); return 2; }
-    const protocol = one(parsed, '--protocol') ?? 'openai-chat';
-    const kind = one(parsed, '--kind') ?? 'generic';
-    const model = one(parsed, '--model');
-    const envKeys = parsed.values.get('--env-key') ?? [];
-    if (name.trim() === '' || [...name].length > 80 || safeText(name, 4096) !== name) { io.error('The name must be 1 to 80 characters without control or invisible characters.'); return 1; }
-    const urlProblem = addressProblem(url);
-    if (urlProblem !== null) { io.error(`${urlProblem} Nothing was written.`); return 1; }
-    if (!(PROTOCOLS_ADD as readonly string[]).includes(protocol)) { io.error(`--protocol is one of ${PROTOCOLS_ADD.join(', ')}.`); return 1; }
-    if (!(KINDS as readonly string[]).includes(kind)) { io.error(`--kind is one of ${KINDS.join(', ')}.`); return 1; }
-    if (model !== undefined && (model === '' || /\s/.test(model) || safeText(model, 4096) !== model || [...model].length > 200)) { io.error('The default model must be one word without control or invisible characters.'); return 1; }
-    if (!envKeys.every((v) => ENV_NAME.test(v))) { io.error('An --env-key is not the name of an environment variable (capital letters, digits and underscores).'); return 1; }
-    element = { id: providerId, name, kind };
-    if (envKeys.length > 0) element.envKey = [...new Set(envKeys)];
-    element.protocols = [{ protocol, baseUrl: url }];
-    if (model !== undefined) element.defaultModel = model;
-    // O6: what the user typed, for the address the user typed, and nothing else
-    const origin = originOf(url) as string;
-    triples = [...new Set(envKeys)].map((variable) => ({ id: providerId, origin, variable }));
-    if (triples.length > 0) approvalNote = `will approve (what you typed, for the address you typed): ${triples.map(describeTriple).join('; ')}`;
-  }
+  if (parsed.positional.length !== 1) { io.error(PROVIDER_USAGE); return 2; }
+  const providerId = parsed.positional[0];
+  if (!ID_SHAPE.test(providerId)) { io.error(BAD_ID); return 1; }
+  const name = one(parsed, '--name');
+  const url = one(parsed, '--url');
+  if (name === undefined || url === undefined) { io.error(`add needs --name and --url.\n${PROVIDER_USAGE}`); return 2; }
+  const protocol = one(parsed, '--protocol') ?? 'openai-chat';
+  const kind = one(parsed, '--kind') ?? 'generic';
+  const model = one(parsed, '--model');
+  const envKeys = parsed.values.get('--env-key') ?? [];
+  if (name.trim() === '' || [...name].length > 80 || safeText(name, 4096) !== name) { io.error('The name must be 1 to 80 characters without control or invisible characters.'); return 1; }
+  const urlProblem = addressProblem(url);
+  if (urlProblem !== null) { io.error(`${urlProblem} Nothing was written.`); return 1; }
+  if (!(PROTOCOLS_ADD as readonly string[]).includes(protocol)) { io.error(`--protocol is one of ${PROTOCOLS_ADD.join(', ')}.`); return 1; }
+  if (!(KINDS as readonly string[]).includes(kind)) { io.error(`--kind is one of ${KINDS.join(', ')}.`); return 1; }
+  if (model !== undefined && (model === '' || /\s/.test(model) || safeText(model, 4096) !== model || [...model].length > 200)) { io.error('The default model must be one word without control or invisible characters.'); return 1; }
+  if (!envKeys.every((v) => ENV_NAME.test(v))) { io.error('An --env-key is not the name of an environment variable (capital letters, digits and underscores).'); return 1; }
+  const element: Record<string, unknown> = { id: providerId, name, kind };
+  if (envKeys.length > 0) element.envKey = [...new Set(envKeys)];
+  element.protocols = [{ protocol, baseUrl: url }];
+  if (model !== undefined) element.defaultModel = model;
+  // an OpenAI-compatible server lists its models at <address>/models (Ollama at /api/tags): /model can then offer them
+  if (protocol === 'openai-chat') element.models = { list: [], endpoint: kind === 'ollama' ? '/api/tags' : '/models' };
+  // O6: what the user typed, for the address the user typed, and nothing else
+  const origin = originOf(url) as string;
+  const triples: ApprovedTriple[] = [...new Set(envKeys)].map((variable) => ({ id: providerId, origin, variable }));
+  if (triples.length > 0) approvalNote = `will approve (what you typed, for the address you typed): ${triples.map(describeTriple).join('; ')}`;
 
   const view = readView(path, io.env);
   const blocked = unwritable(view, io.panel);
   if (blocked !== null) { io.error(blocked); return 1; }
   if (indexOfProvider(view.root, providerId) >= 0) {
     io.error(view.kind === 'missing'
-      ? `${providerId} is one of the built-in providers the file starts with. Nothing was written.`
+      ? `${providerId} is one of your Codeep 3 providers the file starts with. Nothing was written.`
       : `${providerId} is already in ${shownPath(path)} (remove it first, or choose another id). Nothing was written.`);
     return 1;
   }
@@ -806,7 +766,7 @@ async function add(io: ProviderIO, path: string, args: readonly string[]): Promi
   for (const w of dry.warnings) if (w.code !== 'insecure-url') io.error(`  note: ${safeText(w.message, 200)}`);
   const foreign = elsewhere(providerId, addressesOf(cfg));
   if (foreign !== null) io.error(`  note: ${elsewhereText(providerId, foreign)}`);
-  if (view.kind === 'missing') io.error(`  ${shownPath(path)} is created with the ${seedCount(view)} built-in providers and this one.`);
+  if (view.kind === 'missing') io.error(seedCount(view) > 0 ? `  ${shownPath(path)} is created with your Codeep 3 providers and this one.` : `  ${shownPath(path)} is created with this provider.`);
   keyMaterialLines(io, view);
 
   const answer = await consent(io, yes, `Add ${providerId}? [y/N] `);
@@ -856,7 +816,7 @@ async function remove(io: ProviderIO, path: string, args: readonly string[]): Pr
   const target = view.result.providers[at];
   if (at < 0 || target === undefined || target.id !== providerId) {
     io.error(position === null
-      ? `${providerId} is not in ${view.kind === 'missing' ? 'the built-in providers' : shownPath(path)}.`
+      ? `${providerId} is not in ${view.kind === 'missing' ? `${shownPath(path)} (it does not exist yet)` : shownPath(path)}.`
       : `The provider at #${position} is not ${providerId}; the file may have changed: list the providers again.`);
     return 1;
   }
@@ -871,7 +831,7 @@ async function remove(io: ProviderIO, path: string, args: readonly string[]): Pr
   const inUse = indexOfProvider(view.root, providerId) === at;
   const isActive = inUse && config.get('provider') === providerId;
   const remaining = (dry.root.providers as unknown[]).length;
-  io.error(`Remove from ${view.kind === 'missing' ? `${shownPath(path)} (it does not exist yet; it is created with the other built-in providers)` : shownPath(path)}:`);
+  io.error(`Remove from ${view.kind === 'missing' ? `${shownPath(path)} (it does not exist yet)` : shownPath(path)}:`);
   io.error(`  #${at} ${providerId}  ${target.config !== null ? shown(target.config.name) : (target.name ?? '')}${inUse ? '' : '  (a later duplicate that is not used)'}`);
   const addresses = addressesOf(target.config, io.panel ? Infinity : 200);
   if (addresses.length > 0) io.error(`  addresses: ${addresses.map((a) => `${a.address} (${a.protocol})`).join(', ')}`);
@@ -916,7 +876,7 @@ async function setUrl(io: ProviderIO, path: string, args: readonly string[]): Pr
   const blocked = unwritable(view, io.panel);
   if (blocked !== null) { io.error(blocked); return 1; }
   const target = rowFor(view, providerId);
-  if (target === undefined) { io.error(`${providerId} is not in ${view.kind === 'missing' ? 'the built-in providers' : shownPath(path)}.`); return 1; }
+  if (target === undefined) { io.error(`${providerId} is not in ${view.kind === 'missing' ? `${shownPath(path)} (it does not exist yet)` : shownPath(path)}.`); return 1; }
   // disabled by the loader, or by the identifier rule of this client (unsafeIdentifier: the start notice calls it disabled too; review C-CV4)
   const unsafeHere = target.config !== null ? unsafeIdentifier(target.config) : null;
   if (target.disabled !== null || target.config === null || unsafeHere !== null) {
@@ -959,7 +919,7 @@ async function setUrl(io: ProviderIO, path: string, args: readonly string[]): Pr
     else if (moveFlag) keyLine = `No key of ${providerId} is stored for ${from}: there is nothing to move.`;
   }
   const isActive = config.get('provider') === providerId;
-  io.error(`Change the address of ${providerId} (#${target.index}, entry ${entry.protocol}) in ${view.kind === 'missing' ? `${shownPath(path)} (it does not exist yet; it is created with the built-in providers)` : shownPath(path)}:`);
+  io.error(`Change the address of ${providerId} (#${target.index}, entry ${entry.protocol}) in ${view.kind === 'missing' ? `${shownPath(path)} (it does not exist yet)` : shownPath(path)}:`);
   io.error(`  from ${previewAddress(io, entry.baseUrl)}`);
   io.error(`  to   ${previewAddress(io, url)}`);
   if (from !== to && cfg.envKey.length > 0) io.error(`  Approvals of ${cfg.envKey.join(', ')} belong to an address: those for ${from ?? 'the old address'} do not follow, ${to} needs its own.`);
@@ -1041,7 +1001,7 @@ function verdicts(source: ParseResult, view: FileView): Verdict[] {
     if (p.unknownProtocols.length > 0) return reject(`it has a protocol entry this version of Codeep does not know (${p.unknownProtocols.map((n) => safeText(n, 32)).join(', ')}); an import writes only what this version can check and show`);
     const unsafe = unsafeIdentifier(p.config);
     if (unsafe !== null) return reject(unsafe);
-    if (indexOfProvider(view.root, p.id) >= 0) return reject(view.kind === 'missing' ? 'a built-in provider has this id (an import never replaces a provider; remove it first)' : `it is already in the file (an import never replaces a provider; remove it first)`);
+    if (indexOfProvider(view.root, p.id) >= 0) return reject('it is already in the file (an import never replaces a provider; remove it first)');
     const alone = applyOperation(view.root, { kind: 'add', element: p.raw });
     if (!alone.ok) return reject(alone.message);
     if (room <= 0) return reject('the file would hold more than 100 providers');
@@ -1111,7 +1071,7 @@ async function importFile(io: ProviderIO, path: string, args: readonly string[])
   const blocked = unwritable(view, io.panel);
   if (blocked !== null) { io.error(blocked); return 1; }
   const all = verdicts(source, view);
-  io.error(`Import into ${view.kind === 'missing' ? `${shownPath(path)} (it does not exist yet; it is created with the built-in providers)` : shownPath(path)}: ${all.length === 1 ? '1 provider' : `${all.length} providers`} in the imported file.`);
+  io.error(`Import into ${view.kind === 'missing' ? `${shownPath(path)} (it does not exist yet)` : shownPath(path)}: ${all.length === 1 ? '1 provider' : `${all.length} providers`} in the imported file.`);
   for (const v of all) {
     if (v.rejected !== null) io.error(`#${v.loaded.index} ${v.label}  rejected: ${v.rejected}`);
     else if (!io.panel) previewCandidate(io, v);

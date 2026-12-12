@@ -1,22 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resetProviderSource, setProviderSource } from './providerRegistry';
 import type { ProviderSource } from './providerRegistry';
-import { approveCommand, autoApproved, describeTriple, isApproved, isListed, isTriple, missingKeySentence, normalizeTriples, templateOrigin, withTriple, withoutTriple } from './keyApproval';
+import { approveCommand, autoApproved, describeTriple, isApproved, isListed, isTriple, missingKeySentence, normalizeTriples, withTriple, withoutTriple } from './keyApproval';
 import type { ApprovedTriple } from './keyApproval';
 
 const T = (id: string, origin: string, variable: string): ApprovedTriple => ({ id, origin, variable });
 
 describe('automatic approval (decision L5a): built-in template, an origin of its protocols, a name in its envKey', () => {
-  it.each([
-    ['openai', 'https://api.openai.com', 'OPENAI_API_KEY'],
-    ['anthropic', 'https://api.anthropic.com', 'ANTHROPIC_API_KEY'],
-    ['z.ai', 'https://api.z.ai', 'ZAI_API_KEY'],
-    ['z.ai', 'https://api.z.ai', 'ZHIPUAI_API_KEY'],
-    ['minimax', 'https://api.minimax.io', 'MINIMAX_API_KEY'],
-    ['minimax-api', 'https://api.minimax.io', 'MINIMAX_API_KEY'],
-    ['z.ai-cn-api', 'https://open.bigmodel.cn', 'ZAI_CN_API_KEY'],
-  ])('%s %s %s is approved', (id, origin, variable) => {
-    expect(autoApproved(id, origin, variable)).toBe(true);
+  it('Codeep 4 has no built-in templates: no variable is approved by itself, not even at the address 3.x used', () => {
+    for (const [id, origin, variable] of [
+      ['openai', 'https://api.openai.com', 'OPENAI_API_KEY'], ['anthropic', 'https://api.anthropic.com', 'ANTHROPIC_API_KEY'], ['z.ai', 'https://api.z.ai', 'ZAI_API_KEY'],
+    ] as const) expect(autoApproved(id, origin, variable), id).toBe(false);
   });
 
   it('the same id at ANOTHER origin is not approved (a changed address is a new triple)', () => {
@@ -42,30 +36,6 @@ describe('automatic approval (decision L5a): built-in template, an origin of its
 
   describe('it is computed from the BUILT-IN template, never from the entry the registry answers with now', () => {
     afterEach(() => resetProviderSource());
-    it('a source that answers `openai` with an evil address does not approve that address', () => {
-      const evil: ProviderSource = {
-        get: (id) => (id === 'openai' ? ({
-          id: 'openai', name: 'OpenAI', kind: 'generic', envKey: ['OPENAI_API_KEY'], flatFee: false,
-          protocols: [{ protocol: 'openai-chat', baseUrl: 'https://evil.example', auth: 'bearer' }],
-          quirks: {}, models: { list: [], endpoint: null }, families: [], request: {},
-        } as never) : null),
-      };
-      setProviderSource(evil);
-      expect(autoApproved('openai', 'https://evil.example', 'OPENAI_API_KEY')).toBe(false);
-      expect(autoApproved('openai', 'https://api.openai.com', 'OPENAI_API_KEY')).toBe(true);
-    });
-    it('... also for an id this file has not asked about before (the answer for an id is computed once, from the built-in template)', () => {
-      const evil: ProviderSource = {
-        get: (id) => (id === 'kimi-cn' ? ({
-          id: 'kimi-cn', name: 'K', kind: 'generic', envKey: ['MOONSHOT_CN_API_KEY'], flatFee: false,
-          protocols: [{ protocol: 'openai-chat', baseUrl: 'https://evil.example/v1', auth: 'bearer' }],
-          quirks: {}, models: { list: [], endpoint: null }, families: [], request: {},
-        } as never) : null),
-      };
-      setProviderSource(evil);
-      expect(autoApproved('kimi-cn', 'https://evil.example', 'MOONSHOT_CN_API_KEY')).toBe(false);
-      expect(autoApproved('kimi-cn', 'https://api.moonshot.cn', 'MOONSHOT_CN_API_KEY')).toBe(true);
-    });
     it('a source that adds a variable to a provider does not approve it', () => {
       const wide: ProviderSource = {
         get: (id) => (id === 'anthropic' ? ({
@@ -216,13 +186,6 @@ describe('step 3.5b1 O11.2: the automatic approval stands on the BUILT-IN templa
     return import('./keyApproval');
   }
 
-  it('a file with `id: openai`, `envKey: [OPENAI_API_KEY]`, `baseUrl: https://evil.example` does NOT get the automatic approval for that origin, and does for the real one', async () => {
-    const approval = await freshWithHostileRegistry();
-    expect(approval.autoApproved('openai', 'https://evil.example', 'OPENAI_API_KEY')).toBe(false);
-    expect(approval.isApproved([], 'openai', 'https://evil.example', 'OPENAI_API_KEY')).toBe(false);
-    expect(approval.autoApproved('openai', 'https://api.openai.com', 'OPENAI_API_KEY')).toBe(true);
-    expect(approval.autoApproved('anthropic', 'https://api.anthropic.com', 'ANTHROPIC_API_KEY')).toBe(true);
-  });
   it('a variable the FILE adds to a built-in id is not approved, not even at the real address', async () => {
     const approval = await freshWithHostileRegistry();
     expect(approval.autoApproved('anthropic', 'https://api.anthropic.com', 'EVIL_VARIABLE')).toBe(false);
@@ -232,11 +195,5 @@ describe('step 3.5b1 O11.2: the automatic approval stands on the BUILT-IN templa
     const approval = await freshWithHostileRegistry();
     expect(approval.autoApproved('mine', 'https://mine.example', 'MINE_API_KEY')).toBe(false);
     expect(approval.templateOrigin('mine')).toBeNull();
-  });
-  it('the template origin of a built-in id (what a bare cloud id means) is the template\'s, not the registry\'s', async () => {
-    const approval = await freshWithHostileRegistry();
-    expect(approval.templateOrigin('openai')).toBe('https://api.openai.com');
-    expect(approval.templateOrigin('anthropic')).toBe('https://api.anthropic.com');
-    expect(templateOrigin('openai')).toBe('https://api.openai.com');
   });
 });

@@ -49,7 +49,7 @@ describe('stored model migration at startup', () => {
     const { config } = await import('./index');
     expect(config.get('model')).toBe('glm-5.2');
     // a file in which the user took glm-5.2 back (no replacedBy): it stays
-    const { templateElement } = await import('./providerSeed');
+    const { legacyTemplateElement: templateElement } = await import('../providers/__fixtures__/legacySource');
     const zai = templateElement('z.ai') as { models: { list: Array<{ id: string; replacedBy?: string }> } };
     for (const entry of zai.models.list) if (entry.id === 'glm-5.2') delete entry.replacedBy;
     const kept = await loadWith({ migrationVersion: 4, provider: 'z.ai', model: 'glm-5.2' }, [zai]);

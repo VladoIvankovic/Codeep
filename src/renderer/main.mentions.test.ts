@@ -148,6 +148,8 @@ async function launchManual() {
   vi.resetModules();
   const config = await import('../config/index');
   config.config.set('agentMode', 'off');
+  // Codeep 4 has no default provider: the launch runs on one of the 3.14.0 fixtures, as a user who picked it
+  config.config.set('provider', 'z.ai'); config.config.set('model', 'glm-5.3'); config.config.set('protocol', 'openai');
   const { main } = await import('./main');
   await main();
   return (message: string) => (ui.options?.onSubmit as (m: string) => Promise<void>)(message);

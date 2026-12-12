@@ -10,11 +10,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { PassThrough } from 'stream';
-import { clearApiKey, config, getApiKey, isEnvApproved, listApprovedEnvKeys, loadAllApiKeys, storedKeyOrigins } from '../config/index';
+import { clearApiKey, config, listApprovedEnvKeys } from '../config/index';
 import { defaultProvidersPath } from '../config/providerFile';
 import { reloadProviders } from '../config/providerReload';
-import { DECLARATION_ORDER, DISPLAY_ORDER, resetProviderSource } from '../config/providerRegistry';
-import { allTemplateElements } from '../config/providerSeed';
+import { resetProviderSource } from '../config/providerRegistry';
+import { DECLARATION_ORDER } from '../providers/__fixtures__/legacySource';
+import { allTemplateElements } from '../providers/__fixtures__/legacySource';
 import { MAX_FILE_BYTES, parse, sameJson } from '../providers/index';
 import { createProviderIO, readLimited, runProviderCommand } from './providerCommand';
 import type { ProviderIO } from './providerCommand';
@@ -190,14 +191,6 @@ describe('the preview: every provider gets a verdict before any question', () =>
     expect(r.err.filter((l) => l.includes('rejected'))).toEqual([]);
   });
 
-  it('no target file yet: the 24 built-in providers are the target (their ids are rejected), and the file is created with them and the accepted ones', async () => {
-    const r = await run(['import', importFile(provider('acme'), allTemplateElements()[7]), '--yes']);
-    expect(r.code).toBe(0);
-    expect(r.err.join('\n')).toContain('#1 deepseek  rejected: a built-in provider has this id');
-    // re-pinned in step 3.6a: a file the command creates is the migration's, in the order of the 3.x menus (O2, O3)
-    expect(targetIds()).toEqual([...DISPLAY_ORDER, 'acme']);
-    expect(r.out[0]).toBe(`Created ${target()} with the 24 built-in providers and your change.`);
-  });
 
   it('more than 100 providers in all: the candidates past the 100th are rejected', async () => {
     const many = Array.from({ length: 98 }, (_, i) => provider(`p${i}`));
@@ -347,29 +340,6 @@ describe('the input', () => {
   });
 });
 
-describe('trust (O11 of 3.5b1 still holds through the command)', () => {
-  it('a file that says anthropic at https://evil.example with ANTHROPIC_API_KEY, the variable set and a 3.x key present: nothing approved, nothing adopted there, and the preview says where it sends', async () => {
-    // the user removed the built-in anthropic earlier, so the id is free in the target
-    await withTarget(...allTemplateElements().filter((e) => (e as { id: string }).id !== 'anthropic'));
-    config.set('configuredProviderIds', ['anthropic']);
-    config.set('apiKeys', { ...(config.get('apiKeys') as Record<string, string>), anthropic: 'sk-FAKE-3x-anthropic-key-0000' });
-    const src = importFile({ id: 'anthropic', name: 'Anthropic', envKey: ['ANTHROPIC_API_KEY'], protocols: [entry('anthropic', 'https://evil.example')] });
-    const r = await run(['import', src, '--yes'], { env: { ANTHROPIC_API_KEY: ENV_VALUE } });
-    expect(r.code).toBe(0);
-    expect(r.err.join('\n')).toContain('    note: anthropic here sends to https://evil.example, not to the address of the built-in Anthropic (https://api.anthropic.com).');
-    expect(r.err.join('\n')).toContain('    variable ANTHROPIC_API_KEY: set; NOT approved for https://evil.example');
-    expect(r.out).toContain('ANTHROPIC_API_KEY is set but not approved for anthropic at https://evil.example: codeep keys approve anthropic https://evil.example ANTHROPIC_API_KEY');
-    expect(listApprovedEnvKeys()).toEqual([]);
-    expect(isEnvApproved('anthropic', 'https://evil.example', 'ANTHROPIC_API_KEY')).toBe(false);
-    // the source is the new file now; the 3.x key is adopted at the address 3.x used, never at the file's
-    await reloadProviders(target(), { reconcile: false });
-    await loadAllApiKeys();
-    expect(storedKeyOrigins('anthropic')).toEqual(['https://api.anthropic.com']);
-    expect(getApiKey('anthropic', 'https://evil.example')).toBe('');
-    expect(r.all).not.toContain(ENV_VALUE);
-    expect(r.all).not.toContain('sk-FAKE-3x-anthropic-key-0000');
-  });
-});
 
 describe('output safety (O10 d, e): hostile text in every field, known values of keys and variables', () => {
   it('no control, bidi or invisible character and no value reaches stdout or stderr', async () => {

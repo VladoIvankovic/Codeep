@@ -12,14 +12,14 @@ import {
 import type { WireInput } from './providerWire';
 import { providerFor, resetProviderSource, setProviderSource } from './providerRegistry';
 import type { ProviderSource } from './providerRegistry';
-import { LEGACY_PROVIDER_IDS } from './legacyTemplates/generate';
-import * as legacy from './providers';
+import { LEGACY_PROVIDER_IDS } from '../providers/__fixtures__/legacyTemplates/generate';
+import * as legacy from '../providers/__fixtures__/legacyCatalogue';
 import { usesNativeTools } from '../providers/index';
 import type { ProtocolEntry, ProviderConfig } from '../providers/index';
 
 afterEach(() => resetProviderSource());
 
-const probes = (JSON.parse(readFileSync(fileURLToPath(new URL('../providers/golden/probe-ids.json', import.meta.url)), 'utf8')) as { ids: Array<{ id: string }> }).ids.map((p) => p.id);
+const probes = (JSON.parse(readFileSync(fileURLToPath(new URL('../providers/__fixtures__/probe-ids.json', import.meta.url)), 'utf8')) as { ids: Array<{ id: string }> }).ids.map((p) => p.id);
 
 const OFFICIAL = 'https://api.openai.com/v1';
 const entry = (protocol: ProtocolEntry['protocol'], baseUrl: string, extra: Partial<ProtocolEntry> = {}): ProtocolEntry => ({ protocol, baseUrl, ...extra });

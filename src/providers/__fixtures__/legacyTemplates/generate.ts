@@ -108,12 +108,12 @@ import {
   replacementModelFor,
   requiresDefaultTemperature,
   toolsForceReasoningOff,
-} from '../providers';
-import type { ProviderConfig as LegacyProvider, ReasoningTier } from '../providers';
-import { cacheReadRateFor, cacheWriteRateFor, getModelContextWindow, legacyTokenTablesForGolden } from '../../utils/tokenTracker';
-import type { ModelPrice } from '../../utils/tokenTracker';
-import { availableTiers, canon, parse, reasoningFields, resolveModel, selectableTiers } from '../../providers';
-import type { ProtocolId, ProviderConfig, Tier } from '../../providers';
+} from '../legacyCatalogue';
+import type { ProviderConfig as LegacyProvider, ReasoningTier } from '../legacyCatalogue';
+import { cacheReadRateFor, cacheWriteRateFor, getModelContextWindow, legacyTokenTablesForGolden } from '../../../utils/tokenTracker';
+import type { ModelPrice } from '../../../utils/tokenTracker';
+import { availableTiers, canon, parse, reasoningFields, resolveModel, selectableTiers } from '../../index';
+import type { ProtocolId, ProviderConfig, Tier } from '../../index';
 
 // ---------------------------------------------------------------- public result types
 

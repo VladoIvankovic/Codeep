@@ -42,10 +42,10 @@ const ALLOWED: Record<string, Record<string, number>> = {
   },
   // the User-Agent of web_fetch, sent to the page being fetched
   'src/utils/webFetch.ts': { 'https://codeep.dev': 1 },
-  // OpenRouter's app attribution header, sent to openrouter.ai
-  'src/config/legacyTemplates/generate.ts': { 'https://codeep.dev': 1 },
-  'src/config/legacyTemplates/openrouter.json': { 'https://codeep.dev': 1 },
-  'src/config/legacyTemplates/bundle.ts': { 'https://codeep.dev': 1 },
+  // the provider recipes: Codeep 4 ships no provider list, these sentences say where the recipes are
+  'src/config/providerMigration.ts': { 'https://codeep.dev/docs/providers/': 1 },
+  'src/utils/providerCommand.ts': { 'https://codeep.dev/docs/providers/.': 1 },
+  'src/renderer/commands/providerWizard.ts': { 'https://codeep.dev/docs/providers/': 1 },
 };
 
 function productionFiles(): string[] {
@@ -54,7 +54,7 @@ function productionFiles(): string[] {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (relative(ROOT, path) === join('src', 'providers', 'wiring')) continue;
+        if (relative(ROOT, path) === join('src', 'providers', 'wiring') || relative(ROOT, path) === join('src', 'providers', '__fixtures__')) continue;
         walk(path);
       } else if (/\.(m|c)?(ts|js|json)$/.test(entry.name) && !/\.test\.(m|c)?ts$/.test(entry.name)) {
         out.push(relative(ROOT, path).split('\\').join('/'));

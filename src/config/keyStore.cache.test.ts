@@ -55,9 +55,7 @@ vi.mock('@napi-rs/keyring', () => {
 import { createKeyStore } from './keyStore';
 import type { KeyConfig, KeyStore } from './keyStore';
 import { createSecureStorage } from '../utils/keychain';
-import { adoptionOriginFor, clearApiKey, config, getApiKey, keyOriginOf, loadApiKey, readKeySlot, setApiKey, storedKeyOrigins, unreadKeySlots } from './index';
-import { resetProviderSource, setProviderSource } from './providerRegistry';
-import type { ProviderConfig } from '../providers/index';
+import { clearApiKey, config, getApiKey, readKeySlot, setApiKey, unreadKeySlots } from './index';
 
 const ID = 'acme';
 const ADOPT = 'https://adopt.example.test'; // the origin 3.x used (adoptionOrigin)
@@ -385,45 +383,6 @@ describe('case 5: /logout during adopt(): nothing comes back (keychain, index, c
   });
 });
 
-describe('case 5 through config/index.ts: the adoption origin is the template\'s, the origin in use is providers.json\'s (A != U by construction)', () => {
-  const PROXY = 'https://ds-proxy.example.test';
-  const bare = (id: string, baseUrl: string): ProviderConfig => ({
-    id, name: `Name of ${id}`, kind: 'generic', envKey: [], flatFee: false, protocols: [{ protocol: 'openai-chat', baseUrl }],
-    quirks: {}, families: [], request: {}, models: { list: [{ id: `${id}-m` }], endpoint: null }, defaultModel: `${id}-m`,
-  } as unknown as ProviderConfig);
-  afterEach(async () => {
-    kr.hold = false;
-    for (const h of kr.held.splice(0)) h.release();
-    await flush();
-    await clearApiKey('deepseek');
-    resetProviderSource();
-  });
-
-  it('/logout while the model list\'s load is adopting (its 3.x read held): no key at the template origin, no slot, nothing cached', async () => {
-    setProviderSource({ get: (id) => (id === 'deepseek' ? bare('deepseek', `${PROXY}/v1`) : null), ids: () => ['deepseek'] });
-    const adoption = adoptionOriginFor('deepseek') as string;
-    const inUse = keyOriginOf('deepseek') as string;
-    expect(adoption).toBe('https://api.deepseek.com');
-    expect(inUse).toBe(PROXY);
-    await setApiKey('sk-FAKE-warm-0123456789', 'deepseek', inUse); // the storage is probed before any hold
-    expect(await clearApiKey('deepseek')).toBe(true);
-    kr.store.set(`codeep::${acct('deepseek')}`, K3X);
-    holdNext('read', acct('deepseek'));
-    const loading = loadApiKey('deepseek', inUse);
-    await flush();
-    expect(heldWhere('read', acct('deepseek'))).toHaveLength(1);
-    const cleared = await within(clearApiKey('deepseek'));
-    expect(cleared.settled).toBe(true);
-    expect(cleared.value).toBe(true);
-    await release(heldWhere('read', acct('deepseek')));
-    await loading;
-    await flush();
-    expect(kr.store.has(`codeep::${acct(`deepseek@${adoption}`)}`)).toBe(false);
-    expect(storedKeyOrigins('deepseek')).toEqual([]);
-    expect(getApiKey('deepseek', adoption)).toBe('');
-    expect(kr.store.has(`codeep::${acct('deepseek@adopted')}`)).toBe(false);
-  });
-});
 
 describe('case 7: set, then a later clear of the same id, overlapping directly on the key store (outside the TUI queue; re-critic 2 N2)', () => {
   it('clear finishes while set is held; the late set leaves the slot logged out everywhere', async () => {

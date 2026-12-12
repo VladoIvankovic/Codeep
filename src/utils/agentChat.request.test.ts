@@ -48,7 +48,7 @@ vi.mock('../api/ollamaNative', () => ({
 import { agentChat, agentChatFallback } from './agentChat';
 import { checkApiRateLimit } from './ratelimit';
 import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from '../config/providerRegistry';
-import { REASONING_TIERS } from '../config/providers';
+import { REASONING_TIERS } from '../providers/__fixtures__/legacyCatalogue';
 import { resetTokenTracking } from './tokenTracker';
 import { getSessionStats } from './costReport';
 import { getTokenRecords } from './tokenTracker';

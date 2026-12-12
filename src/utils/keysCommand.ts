@@ -36,8 +36,8 @@ export const KEYS_USAGE = [
   '  codeep keys approve <provider id> <address> <VARIABLE>',
   '  codeep keys revoke <provider id> <address> <VARIABLE>',
   '',
-  'An environment variable supplies a key only for an address it is approved for. A built-in provider reads its own variables at its own address without',
-  'any approval; every other (provider, address, variable) needs `approve`. A key stored with /login needs none: it is bound to its address already.',
+  'An environment variable supplies a key only for an address it is approved for: every (provider, address, variable) needs `approve`, or `--env-key` when',
+  'you add the provider. A key stored with /login needs none: it is bound to its address already.',
 ].join('\n');
 
 /**
@@ -58,7 +58,6 @@ function list(io: KeysIO): number {
   io.log('Approved by you (provider, address, variable):');
   if (approved.length === 0) io.log('  none');
   for (const triple of approved) io.log(`  ${describeTriple(triple)}`);
-  io.log('A built-in provider reads its own variables at its own address without approval.');
   const waiting: string[] = [];
   for (const provider of declaredProviders()) {
     const origin = keyOriginOf(provider.id);

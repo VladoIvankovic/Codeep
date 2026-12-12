@@ -704,17 +704,7 @@ describe('createActionLog', () => {
     expect(log.type).toBe('fetch');
   });
 
-  it('should map minimax_web_search to type "fetch"', () => {
-    const tc: ToolCall = { tool: 'minimax_web_search', parameters: { query: 'test' } };
-    const log = createActionLog(tc, makeResult({ tool: 'minimax_web_search' }));
-    expect(log.type).toBe('fetch');
-  });
 
-  it('should map minimax_understand_image to type "fetch"', () => {
-    const tc: ToolCall = { tool: 'minimax_understand_image', parameters: { prompt: 'describe', image_url: 'https://example.com/img.png' } };
-    const log = createActionLog(tc, makeResult({ tool: 'minimax_understand_image' }));
-    expect(log.type).toBe('fetch');
-  });
 
   it('should default to type "command" for unknown tools', () => {
     const tc: ToolCall = { tool: 'unknown_tool', parameters: {} };

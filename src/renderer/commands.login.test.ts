@@ -541,17 +541,6 @@ describe('/logout (step 3.5c3b L5, L0)', () => {
     expect(texts(run)).not.toContain(GW_VALUE);
   });
 
-  it('a built-in provider\'s own variable at its own address (approved automatically): the sentence, without a revoke command', async () => {
-    setProviderSource(BUILT_IN_SOURCE);
-    config.set('provider', 'z.ai');
-    await setApiKey('sk-openai-0123456789', 'openai', 'https://api.openai.com');
-    process.env.OPENAI_API_KEY = OPENAI_VALUE;
-    const run = await openLogout();
-    await run.logout.callback('openai');
-    expect(run.messages).toEqual([{ role: 'system', content: 'OPENAI_API_KEY still gives OpenAI a key: Codeep reads it from the environment it was started with. Unset it and start Codeep again to log out fully.' }]);
-    expect(texts(run)).not.toContain(OPENAI_VALUE);
-    expect(storedKeyOrigins('openai')).toEqual([]);
-  });
 
   it('a variable that is set but not approved, or approved and withheld by this shell, gives no key: no sentence about it', async () => {
     await setApiKey('sk-gw-0123456789', 'gw-x', 'https://gw-x.example.test');

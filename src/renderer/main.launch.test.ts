@@ -4,15 +4,15 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Conf from 'conf';
 import { analyzeForClarification } from '../utils/interactive';
-import { PROVIDERS } from '../config/providers';
+import { PROVIDERS } from '../providers/__fixtures__/legacyCatalogue';
 import { handleInlineConfirmKey, confirmFooter } from './handlers';
 import type { ConfirmOptions } from './App';
 import type { runLoginFlow } from './loginFlow';
 import { sourceOfElements } from '../config/providerFile';
-import { migratedElements } from '../config/providerMigration';
+import { legacyWithChatAddress } from '../providers/__fixtures__/legacySource';
 
 /** openai at a proxy, as a providers file holds it (step 3.6a O6: until then OPENAI_BASE_URL did this; the variable is not followed any more). No approval comes with it. */
-const proxyFile = () => sourceOfElements(migratedElements({ openaiBaseUrl: 'http://proxy.example.test/v1' }).elements);
+const proxyFile = () => sourceOfElements(legacyWithChatAddress('openai', 'http://proxy.example.test/v1'));
 
 // `codeep --yolo` and the launch prompt, run the way the binary runs them:
 // main() reads process.argv and goes through the whole startup. The App is a
@@ -676,7 +676,7 @@ describe('the welcome block', () => {
 
         // A provider this version does not have, as another version can leave it.
         config.config.set('provider', 'retired-provider');
-        await vi.waitFor(() => expect(welcome().split('\n')[0]).toContain('  ·  retired-provider  ·  '));
+        await vi.waitFor(() => expect(welcome().split('\n')[0]).toContain('  ·  retired-provider')); // an empty model gets no separator of its own
         // getCurrentProvider() would have put the catalogue's first in its
         // place: a write, from inside the refresh, that starts the next one.
         expect(config.config.get('provider')).toBe('retired-provider');
@@ -894,7 +894,7 @@ describe('provider identity at the launch (step 3.3c)', () => {
       };
       await launch('--yolo');
       expect((ui.options?.getStatus as () => { provider: string })().provider).toBe('Unknown');
-      await vi.waitFor(() => expect(welcome().split('\n')[0]).toContain('  ·  whatever  ·  '));
+      await vi.waitFor(() => expect(welcome().split('\n')[0]).toContain('  ·  whatever')); // an empty model gets no separator of its own
     } finally {
       restore();
     }
@@ -1062,6 +1062,8 @@ describe('keys at the launch are keys of (provider, origin) (step 3.4)', () => {
   it('loads the key of the ACTIVE provider at the origin it sends to, once', async () => {
     const restore = await keep();
     try {
+      // a providers.json an earlier launch of this file wrote (Codeep 4 carries a 3.x Ollama setup into one) would decide the provider: this test runs on the fixtures
+      rmSync(join(process.env.CODEEP_CONFIG_DIR as string, 'providers.json'), { force: true });
       startup.before = ({ config }) => { config.config.set('provider', 'z.ai'); config.config.set('protocol', 'openai'); };
       const { config } = await launch('--yolo');
       expect(vi.mocked(config.loadApiKey).mock.calls).toEqual([['z.ai', 'https://api.z.ai']]);
@@ -1137,7 +1139,7 @@ describe('keys at the launch are keys of (provider, origin) (step 3.4)', () => {
     }
   });
 
-  it('with a key present the notice goes to the TUI (once), and a provider whose variable is approved by default (a built-in at its own address) gets none', async () => {
+  it('with a key present the notice goes to the TUI (once)', async () => {
     const restore = await keep();
     try {
       process.env.OPENAI_API_KEY = 'sk-FAKE-launch-notice-0123456789';
@@ -1145,10 +1147,6 @@ describe('keys at the launch are keys of (provider, origin) (step 3.4)', () => {
       startup.before = ({ config, registry }) => { registry.setProviderSource(proxyFile()); config.config.set('provider', 'openai'); config.config.set('protocol', 'openai'); };
       await launch('--yolo');
       expect(called('notify').map((c) => String(c.args[0])).filter((m) => m.includes('is set but is not approved'))).toHaveLength(1);
-      ui.calls = [];
-      startup.before = ({ config, registry }) => { registry.resetProviderSource(); config.config.set('provider', 'openai'); config.config.set('protocol', 'openai'); };
-      await launch('--yolo');
-      expect(called('notify').map((c) => String(c.args[0])).filter((m) => m.includes('is set but is not approved'))).toEqual([]);
     } finally {
       restore();
     }

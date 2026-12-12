@@ -4,7 +4,7 @@ import { join, dirname, relative, resolve, sep, isAbsolute } from 'path';
 import { randomUUID } from 'crypto';
 
 import { defaultBaseUrlFor } from './providerRequest';
-import { DEFAULT_PROVIDER_ID, defaultStoredProtocol, firstUsableProviderId, offeredStoredProtocols, providerFor, providerInfo, providerKind, replacementFor } from './providerRegistry';
+import { DEFAULT_PROVIDER_ID, defaultStoredProtocol, firstUsableProviderId, offeredStoredProtocols, providerFor, providerIds, providerInfo, providerKind, replacementFor } from './providerRegistry';
 import { coherentSelection } from './selection';
 import { disabledInFile, unavailableProviderSentence } from './providerFile';
 import { ollamaRootOf } from './ollamaAddress';
@@ -232,6 +232,8 @@ export interface ConfigSchema {
    * defaults below: Conf persists defaults, and an empty record would read as "a migration happened and applied nothing".
    */
   migratedAddresses?: MigratedAddresses;
+  /** True once the first Codeep 4 start has told a Codeep 3 user that providers are now theirs to set up (config/providerMigration.ts `CODEEP3_NOTICE`). Optional, as above. */
+  codeep4NoticeShown?: boolean;
   /** True once legacy plaintext keys (providerApiKeys / apiKey) have been
    *  migrated into secure storage and wiped from the config file. */
   keysSecured: boolean;
@@ -367,14 +369,9 @@ export function isManuallyInitializedProject(path: string): boolean {
  * 1. Try standard Conf location (~/.config/codeep-nodejs on Linux, etc.)
  * 2. If not writable, use .codeep in current working directory
  */
-/**
- * What a fresh install starts on. Exported so a test can hold the pair to the
- * catalogue: the model had stayed `glm-5.2` after Z.AI's default moved to
- * `glm-5.3`, so new users started a flagship behind what the website promised,
- * and nothing failed because 5.2 still works.
- */
+/** What a fresh install starts on: no provider and no model (Codeep 4 ships no provider list; the first start asks for one). */
 export const DEFAULT_PROVIDER = DEFAULT_PROVIDER_ID;
-export const DEFAULT_MODEL = 'glm-5.3';
+export const DEFAULT_MODEL = '';
 
 function createConfig(): Conf<ConfigSchema> {
   const defaults: ConfigSchema = {
@@ -580,7 +577,7 @@ export function migrationRecord(): MigratedAddresses | null {
  * adoption without a record both read them here; config/providerReload.ts re-exports it).
  */
 export function migrationInputs(env: Readonly<Record<string, string | undefined>> = process.env): MigrationInputs {
-  return { openaiBaseUrl: env.OPENAI_BASE_URL, customBaseUrl: config.get('customBaseUrl'), ollamaUrl: config.get('ollamaUrl') };
+  return { openaiBaseUrl: env.OPENAI_BASE_URL, customBaseUrl: config.get('customBaseUrl'), ollamaUrl: config.get('ollamaUrl'), provider: config.get('provider') };
 }
 
 /**
@@ -888,10 +885,15 @@ export function legacyKeyHeld(providerId: string): Promise<boolean> {
  * stored for another origin, else "API key not configured". The ARGUMENTS name the request (the snapshot's provider and origin), never the active provider: a request
  * that began on one provider must not read another one's state afterwards (api/requestTarget.ts). Never throws; a store that cannot be read gives the plain sentence.
  */
+/** The sentence for a request when no provider is set up at all (Codeep 4 ships none). */
+export const NO_PROVIDER_YET = 'No provider is set up yet. Add one with /provider add in Codeep, or `codeep provider add <id> --name <name> --url <address>`.';
+
 export function keyMissingMessage(providerId: string, origin: string | null): string {
   // The registry is the one providers.json gave and it does not hold the provider (disabled by the loader, not in the file, no provider at all): the sentence names the file (step 3.5b1 E-2)
   const unavailable = unavailableProviderSentence(providerId);
   if (unavailable !== null) return unavailable;
+  // Codeep 4 ships no providers: with none set up yet, "API key not configured" would send the user to /login for a provider that does not exist
+  if (providerFor(providerId) === null && providerIds().length === 0) return NO_PROVIDER_YET;
   // the shell's key variable belongs to another address (review B-1, A-1 of 3.6a): say so, never "approve it" (an approval would change nothing)
   const withheld = withheldEnvSentence(providerId, origin);
   if (withheld !== null) return withheld;

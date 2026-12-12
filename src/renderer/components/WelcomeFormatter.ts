@@ -45,9 +45,10 @@ export function formatWelcomeMessage(content: string): FormattedLine[] {
     // Version line: "Codeep vX.X.X  ·  Provider  ·  Model"
     if (line.startsWith('Codeep ')) {
       const parts = line.split('  ·  ');
+      // a missing provider or model has no separator of its own (Codeep 4: "no provider yet" before the first one)
       const colored = PRIMARY_COLOR + style.bold + (parts[0] || '') + style.reset
-        + SEP + palette.providerName + (parts[1] || '') + style.reset
-        + SEP + palette.modelName + (parts[2] || '') + style.reset;
+        + (parts.length > 1 ? SEP + palette.providerName + parts[1] + style.reset : '')
+        + (parts.length > 2 ? SEP + palette.modelName + parts[2] + style.reset : '');
       lines.push({ text: colored, style: '', raw: true });
       continue;
     }

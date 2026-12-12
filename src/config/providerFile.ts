@@ -372,7 +372,11 @@ export function selectionSwitchNotice(change: SelectionSwitch): string {
   const to = safeText(change.to.provider, 60);
   const held = providerInfo(change.from.provider);
   const why = held !== null ? `${from} cannot be used by this version of Codeep` : state !== null ? `${from} is not in ${safeText(state.path, 300)}` : `${from} is not available`;
-  return `Codeep switched from ${from} (${safeText(change.from.model, 80)}) to ${to} (${safeText(change.to.model, 80)}): ${why}.`;
+  // a provider with no default model (a custom endpoint: the model is chosen with /model) gets no empty parentheses
+  const withModel = (who: string, model: string): string => (model === '' ? who : `${who} (${safeText(model, 80)})`);
+  // nothing was chosen before (Codeep 4 starts with no provider): there is nothing it switched from
+  if (change.from.provider === '') return `Codeep now uses ${withModel(to, change.to.model)}${state !== null ? `, from ${safeText(state.path, 300)}` : ''}.`;
+  return `Codeep switched from ${withModel(from, change.from.model)} to ${withModel(to, change.to.model)}: ${why}.`;
 }
 
 // ---------------------------------------------------------------- the notice

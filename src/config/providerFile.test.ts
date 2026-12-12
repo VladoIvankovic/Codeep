@@ -12,11 +12,9 @@ import { serialize } from '../providers/index';
 import { BUILT_IN_IDS } from '../providers/wiring/cloneSource';
 import { factsOf, modelsFor } from '../providers/wiring/cloneSuite';
 import { defaultProvidersPath, providerFileNotice, providerFileState, selectProviderSource } from './providerFile';
-import {
-  BUILT_IN_SOURCE, DECLARATION_ORDER, DISPLAY_ORDER, declaredProviders, defaultStoredProtocol, listProviders, offeredStoredProtocols, providerFor, providerIds, providerInfo, providerKind,
-  resetProviderSource, setProviderSource,
-} from './providerRegistry';
-import { seedElements, templateElement } from './providerSeed';
+import { BUILT_IN_SOURCE, declaredProviders, defaultStoredProtocol, listProviders, offeredStoredProtocols, providerFor, providerIds, providerInfo, providerKind, resetProviderSource, setProviderSource } from './providerRegistry';
+import { DECLARATION_ORDER, DISPLAY_ORDER } from '../providers/__fixtures__/legacySource';
+import { legacyTemplateElement as templateElement, seedElements } from '../providers/__fixtures__/legacySource';
 
 const roots: string[] = [];
 function tempDir(): string {

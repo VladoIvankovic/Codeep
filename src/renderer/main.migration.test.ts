@@ -197,73 +197,74 @@ async function cleanSettings(): Promise<void> {
   config.set('approvedEnvKeys', []);
   config.set('customBaseUrl', '');
   config.set('ollamaUrl', 'http://localhost:11434');
+  config.delete('codeep4NoticeShown');
   delete process.env.OPENAI_BASE_URL;
   rmSync(`${providersFile()}.bak`, { force: true });
 }
 beforeEach(cleanSettings);
 afterEach(cleanSettings);
 
-describe('a launch that asks the registry migrates a MISSING providers.json first', () => {
-  it('the TUI: the file holds the 3.x addresses, the record and the approval are written, the welcome block says it once, the key is asked for at the proxy', async () => {
+describe('a launch that asks the registry migrates a MISSING providers.json first (Codeep 4 carries only Ollama and a custom endpoint)', () => {
+  it('the TUI: the file holds the 3.x custom and Ollama addresses, the welcome block says it once with the Codeep 4 notice, the second launch says nothing', async () => {
     const { config: before } = await import('../config/index');
     before.set('customBaseUrl', '  http://gpu.example:8000/v1/ ');
     before.set('ollamaUrl', 'http://o.example:11434');
-    before.set('provider', 'openai');
-    before.set('model', 'gpt-6.1-sol');
+    before.set('provider', 'custom');
+    before.set('model', 'my-model');
     before.set('protocol', 'openai');
-    process.env.OPENAI_BASE_URL = PROXY;
-    const { config, registry } = await launch();
+    before.delete('codeep4NoticeShown');
+    const { config } = await launch();
     expect(listing()).toEqual(['providers.json']);
-    expect(fileIds()).toEqual([...registry.DISPLAY_ORDER]);
-    expect([chatAddress('openai'), chatAddress('custom'), chatAddress('ollama')]).toEqual([PROXY, 'http://gpu.example:8000/v1', 'http://o.example:11434/v1']);
-    expect(config.config.get('migratedAddresses')).toMatchObject({ openai: PROXY, custom: 'http://gpu.example:8000/v1', ollama: 'http://o.example:11434/v1' });
-    expect(config.isEnvApproved('openai', 'https://proxy.example:8443', 'OPENAI_API_KEY')).toBe(true);
-    expect(world.loads.find((l) => l.call === 'loadApiKey')?.args).toEqual(['openai', 'https://proxy.example:8443']);
-    expect(count(welcome(), `Codeep 4 created ${providersFile()} with the 24 built-in providers; from your Codeep 3 settings: OPENAI_BASE_URL \u2192 openai (https://proxy.example:8443), customBaseUrl \u2192 custom (http://gpu.example:8000), ollamaUrl \u2192 ollama (http://o.example:11434).`)).toBe(1);
+    expect(fileIds()).toEqual(['ollama', 'custom']);
+    expect([chatAddress('custom'), chatAddress('ollama')]).toEqual(['http://gpu.example:8000/v1', 'http://o.example:11434/v1']);
+    expect(config.config.get('migratedAddresses')).toMatchObject({ custom: 'http://gpu.example:8000/v1', ollama: 'http://o.example:11434/v1' });
+    expect(count(welcome(), `Codeep 4 created ${providersFile()} with your Codeep 3 providers ollama and custom`)).toBe(1);
+    expect(count(welcome(), 'Codeep 4 no longer ships a list of providers')).toBe(1);
     expect(stderr.join('')).not.toContain('Codeep 4 created');
-    // the second launch finds the file: nothing more is said or written
+    expect(config.config.get('codeep4NoticeShown')).toBe(true);
     ui.calls = [];
     const bytes = readFileSync(providersFile());
     await launch();
     expect(welcome()).not.toContain('Codeep 4 created');
+    expect(welcome()).not.toContain('Codeep 4 no longer ships');
     expect(readFileSync(providersFile()).equals(bytes)).toBe(true);
-    expect(listing()).toEqual(['providers.json']);
   });
 
-  it('codeep usage --json: the notice on stderr once, stdout is the JSON document alone', async () => {
+  it('a 3.x setup on a hosted provider: no file, the Codeep 4 notice once in the TUI, nothing carried', async () => {
+    const { config: before } = await import('../config/index');
+    before.set('provider', 'z.ai');
+    before.set('model', 'glm-5.2');
+    before.delete('codeep4NoticeShown');
+    await launch();
+    expect(existsSync(providersFile())).toBe(false);
+    expect(count(welcome(), 'Codeep 4 no longer ships a list of providers')).toBe(1);
+    expect(welcome()).not.toContain('Codeep 4 created');
+    ui.calls = [];
+    await launch();
+    expect(welcome()).not.toContain('Codeep 4 no longer ships');
+  });
+
+  it('codeep usage --json with nothing to carry: no file, stdout is the JSON document alone, stderr says nothing of a migration', async () => {
     const { code } = await launch('usage', '--json');
     expect(code).toBe(0);
     expect(() => JSON.parse(stdout.join(''))).not.toThrow();
-    expect(stderr.join('')).toBe(`Codeep 4 created ${providersFile()} with the 24 built-in providers.\n`);
-    expect(fileIds()).toHaveLength(24);
-    expect(world.loads).toEqual([]); // the migration reads no key
+    expect(stderr.join('')).not.toContain('Codeep 4');
+    expect(existsSync(providersFile())).toBe(false);
+    expect(world.loads).toEqual([]);
   });
 
-  it('a refused OPENAI_BASE_URL is announced ONCE at the launch that migrates (the sentence of the migration), and by the O6 sentence on the next launch (review I-2)', async () => {
-    process.env.OPENAI_BASE_URL = 'https://proxy.example:8443/v1?api-version=1';
-    const { code } = await launch('usage', '--json');
-    expect(code).toBe(0);
-    const first = stderr.join('');
-    expect(count(first, 'OPENAI_BASE_URL is not an address Codeep 4 accepts')).toBe(1);
-    expect(first).not.toContain('OPENAI_BASE_URL is set');
-    stderr = [];
-    await launch('usage', '--json');
-    const second = stderr.join('');
-    expect(second).not.toContain('OPENAI_BASE_URL is not an address Codeep 4 accepts');
-    expect(count(second, 'OPENAI_BASE_URL is set (https://proxy.example:8443), but Codeep 4 takes the address of openai from')).toBe(1);
-  });
-
-  it('codeep provider list: the migration runs BEFORE the command (3.5b2 review C-CV7): the list is the migrated file, with the proxy', async () => {
-    process.env.OPENAI_BASE_URL = PROXY;
+  it('codeep provider list: the migration runs BEFORE the command (3.5b2 review C-CV7): the list is the migrated file', async () => {
+    (await import('../config/index')).config.set('customBaseUrl', 'http://gpu.example:8000/v1');
     const { code } = await launch('provider', 'list');
     expect(code).toBe(0);
     expect(stdout.join('')).not.toContain('No providers file yet');
-    expect(stdout.join('')).toContain(`${providersFile()}: 24 providers`);
-    expect(stdout.join('')).toMatch(/#1 . openai {2}OpenAI {2}ok\n {6}addresses: https:\/\/proxy\.example:8443 \(openai-chat\), https:\/\/api\.openai\.com \(openai-responses\)/);
+    expect(stdout.join('')).toContain(`${providersFile()}: 1 provider`);
+    expect(stdout.join('')).toContain('http://gpu.example:8000');
     expect(count(stderr.join(''), 'Codeep 4 created')).toBe(1);
   });
 
   it('codeep keys list and review --help migrate too (once each launch kind, the first one creates)', async () => {
+    (await import('../config/index')).config.set('customBaseUrl', 'http://gpu.example:8000/v1');
     expect((await launch('keys', 'list')).code).toBe(0);
     expect(count(stderr.join(''), 'Codeep 4 created')).toBe(1);
     stderr.length = 0;

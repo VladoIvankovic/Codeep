@@ -21,12 +21,13 @@ import {
 import { BUILT_IN_SOURCE, listProviders, offeredStoredProtocols, resetProviderSource, setProviderSource } from './providerRegistry';
 import type { ProviderSource } from './providerRegistry';
 import type { ProviderConfig } from '../providers';
-import { legacyCatalogueForGolden } from './providers';
+import { legacyCatalogueForGolden } from '../providers/__fixtures__/legacyCatalogue';
+import { legacyWithChatAddress } from '../providers/__fixtures__/legacySource';
 import { sourceOfElements } from './providerFile';
 import { migratedElements } from './providerMigration';
 
-/** The registry a migration of this OPENAI_BASE_URL gives (step 3.6a): the address is in the file, the variable itself is not followed. */
-const migratedOpenai = (openaiBaseUrl: string): ProviderSource => sourceOfElements(migratedElements({ openaiBaseUrl }).elements);
+/** A file whose openai-chat entry of `openai` is at this address (the variable OPENAI_BASE_URL itself is not followed). */
+const migratedOpenai = (address: string): ProviderSource => sourceOfElements(legacyWithChatAddress('openai', address));
 
 let root: string;
 
@@ -245,16 +246,10 @@ describe('describeUnsendableKey', () => {
 });
 
 describe('fresh-install defaults', () => {
-  /// The default model stayed `glm-5.2` after Z.AI's catalogue default moved to
-  /// `glm-5.3`, so every new install started a flagship behind the website —
-  /// and nothing failed, because 5.2 still works. Tie the pair to the catalogue.
-  it("start on the default provider's own default model", async () => {
+  it('a fresh install has no provider and no model: the user picks both (Codeep 4 ships no provider list)', async () => {
     const { DEFAULT_PROVIDER, DEFAULT_MODEL } = await import('./index');
-    const { PROVIDERS } = await import('./providers');
-    const provider = PROVIDERS[DEFAULT_PROVIDER];
-    expect(provider, `default provider ${DEFAULT_PROVIDER} is not in PROVIDERS`).toBeTruthy();
-    expect(provider.models.map(m => m.id)).toContain(DEFAULT_MODEL);
-    expect(DEFAULT_MODEL).toBe(provider.defaultModel);
+    expect(DEFAULT_PROVIDER).toBe('');
+    expect(DEFAULT_MODEL).toBe('');
   });
 });
 
@@ -564,15 +559,12 @@ describe('agentOpenAIWire: the endpoint an agent turn goes to, decided by the re
     process.env.OPENAI_BASE_URL = 'https://proxy.example.test/v1';
     expect(agentOpenAIWire('openai', 'gpt-6-sol')).toBe('responses'); // the variable is not followed: the built-in address
     delete process.env.OPENAI_BASE_URL;
-    setProviderSource(migratedOpenai('https://api.openai.com/v1/'));
+    setProviderSource(migratedOpenai('https://api.openai.com/v1'));
     expect(agentOpenAIWire('openai', 'gpt-6-sol')).toBe('responses');
     for (const base of ['https://proxy.example.test/v1', 'https://api.openai.com/v9']) {
       setProviderSource(migratedOpenai(base));
       expect(agentOpenAIWire('openai', 'gpt-6-sol'), base).toBe('chat');
     }
-    // a value the 4.0 loader refuses (an upper-case scheme) is not migrated: openai keeps the official address (a NAMED difference: 3.14.0 stayed on chat at that address)
-    setProviderSource(migratedOpenai('HTTPS://API.OPENAI.COM/V1'));
-    expect(agentOpenAIWire('openai', 'gpt-6-sol')).toBe('responses');
   });
 
   it('the switch: chat is the kill switch, responses forces it through a proxy and for an unlisted model; the environment beats the config', () => {
@@ -656,14 +648,13 @@ describe('resolveBaseUrl: the address of the entry in the providers file, for ev
   });
 
   it('after a migration of those settings the file holds them, and that is where the address comes from (the 3.x results: ollamaUrl + /v1, trimmed, no trailing slashes)', () => {
-    setProviderSource(sourceOfElements(migratedElements({ ollamaUrl: 'http://h:1/', customBaseUrl: 'http://c:1/v1/', openaiBaseUrl: ' http://p/v1// ' }).elements));
+    setProviderSource(sourceOfElements(migratedElements({ ollamaUrl: 'http://h:1/', customBaseUrl: 'http://c:1/v1/' }).elements));
     delete process.env.OPENAI_BASE_URL;
     config.set('ollamaUrl', 'http://localhost:11434');
     config.set('customBaseUrl', '');
     expect(resolveBaseUrl('ollama', 'openai')).toBe('http://h:1/v1');
     expect(resolveBaseUrl('custom', 'openai')).toBe('http://c:1/v1');
-    expect(resolveBaseUrl('openai', 'openai')).toBe('http://p/v1');
-    for (const id of ['z.ai', 'anthropic', 'openrouter']) expect(resolveBaseUrl(id, 'openai'), id).not.toBe('http://p/v1');
+    expect(resolveBaseUrl('openai', 'openai')).toBeNull(); // Codeep 4 carries no hosted provider
     setProviderSource(sourceOfElements(migratedElements({ ollamaUrl: 'http://h:1/v1' }).elements));
     expect(resolveBaseUrl('ollama', 'openai')).toBe('http://h:1/v1/v1');
   });

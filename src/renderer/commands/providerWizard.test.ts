@@ -7,7 +7,7 @@ import { loginCommand } from './loginMenu';
 import { queueProviderChange } from './providerCommandState';
 import { providerCommand } from './providerMenu';
 import * as cli from '../../utils/providerCommand';
-import { templateElement } from '../../config/providerSeed';
+import { legacyTemplateElement as templateElement } from '../../providers/__fixtures__/legacySource';
 import { defaultProvidersPath } from '../../config/providerFile';
 import { reloadProviders } from '../../config/providerReload';
 import { providerInfo, resetProviderSource } from '../../config/providerRegistry';
@@ -34,6 +34,8 @@ function host(decide: (q: ConfirmOptions) => void = q => q.onCancel?.()) {
     notify: vi.fn(), notifyWarn: vi.fn(), addMessage: vi.fn(),
     showLogin: vi.fn<(_items: {keyOrigin?: string | null}[], _answer: (result: {providerId: string; apiKey: string}) => Promise<void>) => void>(),
     showSelect: vi.fn<(_title: string, _items: Item[], _current: string, _pick: (i: Item) => Promise<void>) => void>(),
+    // a question with a typed answer (/provider add): Enter on what it offers
+    showText: vi.fn((_prompt: string, initial: string, answer: (value: string | null) => void) => { answer(initial); }),
     showConfirm: vi.fn((q: ConfirmOptions) => {
       expect(q.quickAnswer).not.toBe(true);
       pages.push(...q.message);
@@ -129,21 +131,18 @@ describe('TUI transport with the real provider commands, disk writer and origin-
     expect(h.output()).not.toContain(secret);
   });
 
-  it('a missing-file import never enters consent, creates a migration record, or approves a proxy', async () => {
+  it('a missing-file import creates the file with what was accepted (Codeep 4 starts with none); no migration record, no proxy approval', async () => {
     rmSync(file);
     vi.stubEnv('OPENAI_BASE_URL', destination);
     vi.stubEnv('OPENAI_API_KEY', secret);
-    const migration = config.get('migratedAddresses');
     writeFileSync(source, doc(provider('one')));
     const h = host(q => q.onConfirm());
     await h.run(['import', source]);
-    expect(h.app.showConfirm.mock.calls.some(([q]) => q.confirmLabel === 'Yes')).toBe(false);
-    expect(h.output()).toContain('restart Codeep for first-run setup');
     expect(h.output()).not.toContain(secret);
-    expect(existsSync(file)).toBe(false);
-    expect(config.get('migratedAddresses')).toEqual(migration);
+    expect(ids()).toEqual(['one']);
+    // the create may record that the migration ran (nothing of Codeep 3 to carry here); it never records the shell's OPENAI_BASE_URL
+    expect((config.get('migratedAddresses') as { openai?: unknown } | undefined)?.openai).toBeUndefined();
     expect(isEnvApproved('openai', destination, 'OPENAI_API_KEY')).toBe(false);
-    expect(h.refresh).not.toHaveBeenCalled();
   });
 
   it('a changed destination is not overwritten or approved', async () => {
@@ -156,14 +155,12 @@ describe('TUI transport with the real provider commands, disk writer and origin-
     expect(h.output()).toMatch(/changed|appeared|exists now/i);
   });
 
-  it('does not reseed a previously installed file that disappeared mid-session', async () => {
+  it('a file that disappeared mid-session is created again with the new provider alone (there is no provider list to reseed it with)', async () => {
     await reloadProviders(file, { reconcile: false });
     rmSync(file);
     const h = host(q => q.onConfirm());
     await h.run(add);
-    expect(existsSync(file)).toBe(false);
-    expect(h.output()).toContain('Restore it');
-    expect(h.refresh).not.toHaveBeenCalled();
+    expect(ids()).toEqual(['added']);
   });
 
   it('rejects invalid addresses and read-only or broken targets without a question', async () => {
@@ -311,16 +308,18 @@ describe('TUI transport with the real provider commands, disk writer and origin-
     expect(h.refresh).not.toHaveBeenCalled();
   });
 
-  it('picks a bundled template without a terminal, including in an explicitly empty file', async () => {
+  it('/provider add asks three questions, including in an explicitly empty file: the kind of server, its address, a model; then it writes', async () => {
     writeFileSync(file, doc());
     const h = host(q => q.onConfirm());
-    await h.run(['add']);
-    const [, items, , pick] = h.app.showSelect.mock.calls[0];
-    const ollama = items.find(i => i.key === 'ollama')!;
-    await pick(ollama);
-    await pick(ollama);
-    expect(ids()).toEqual(['ollama']);
-    expect(h.refresh).toHaveBeenCalledTimes(1);
+    const running = h.run(['add']);
+    await vi.waitFor(() => expect(h.app.showSelect).toHaveBeenCalled());
+    const [title, items, , pick] = h.app.showSelect.mock.calls[0];
+    expect(title).toBe('Add a provider');
+    await pick(items.find(i => i.key === 'ollama')!);
+    await running;
+    await vi.waitFor(() => expect(existsSync(file) && ids()).toEqual(['ollama']));
+    expect(JSON.parse(bytes()).providers[0]).toMatchObject({ id: 'ollama', kind: 'ollama', protocols: [{ protocol: 'openai-chat', baseUrl: 'http://localhost:11434/v1' }] });
+    expect(h.app.showText).toHaveBeenCalledTimes(2);
   });
 
   it('binds the picker revision to the command read even when a replacement preserves both id and position', async () => {

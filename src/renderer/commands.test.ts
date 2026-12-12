@@ -68,7 +68,7 @@ async function giveKey(key: string, id: string): Promise<void> {
   config.set('configuredProviders', [...list, `${id}@https://unusable.example.test`]);
 }
 import { agentConfirmationMode, pinAgentConfirmation } from './agentConfirmation';
-import { PROVIDERS } from '../config/providers';
+import { PROVIDERS } from '../providers/__fixtures__/legacyCatalogue';
 import { App } from './App';
 import { registerSessionServers } from '../utils/mcpRegistry';
 import { ME_SYNC_REMOVED, SKILLS_MARKETPLACE_REMOVED } from './commands/helpers';
@@ -82,6 +82,7 @@ import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource, UNUSABLE_RESPO
 import type { ProviderSource } from '../config/providerRegistry';
 import { sourceOfElements } from '../config/providerFile';
 import { migratedElements } from '../config/providerMigration';
+import { legacyWithChatAddress } from '../providers/__fixtures__/legacySource';
 import type { MigrationInputs } from '../config/providerMigration';
 
 /** The registry a migration of these 3.x settings gives (step 3.6a O6: the addresses are in the providers file; the settings themselves are not read any more). */
@@ -1069,7 +1070,7 @@ describe('/thinking on GPT-6 Sol over the Responses API', () => {
 
   // Re-pinned in step 3.6a: the proxy is in the providers file (migrated from OPENAI_BASE_URL), not in the variable.
   it('still says it for a proxy (the file\'s openai-chat address), which stays on Chat Completions', async () => {
-    migratedFile({ openaiBaseUrl: 'https://litellm.internal/v1' });
+    setProviderSource(sourceOfElements(legacyWithChatAddress('openai', 'https://litellm.internal/v1')));
     const { ctx, notices } = makeCtx(projectDir);
     await handleCommand('thinking', ['max'], ctx);
     expect(notices.join('\n')).toContain('Agent turns on gpt-6-sol send reasoning_effort "none"');

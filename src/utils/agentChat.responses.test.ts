@@ -32,9 +32,10 @@ vi.mock('./projectIntelligence', () => ({
 
 import { agentChat } from './agentChat';
 import { ApiError } from '../api/index';
-import { PROVIDERS, REASONING_TIERS } from '../config/providers';
+import { PROVIDERS, REASONING_TIERS } from '../providers/__fixtures__/legacyCatalogue';
 import { getLastUsage, resetTokenTracking } from './tokenTracker';
 import { BUILT_IN_SOURCE, resetProviderSource, setProviderSource } from '../config/providerRegistry';
+import { LEGACY_SOURCE } from '../providers/__fixtures__/legacySource';
 import { bodyForRetry, forgetLearned, newCorrectionRun } from '../api/selfCorrection';
 import type { ProviderConfig } from '../providers/index';
 
@@ -315,7 +316,7 @@ describe('errors on the Responses wire', () => {
 // temperature the user set (at most 2.0) or none, none for `supports.temperature: false` and none where a 400 taught it (3.14.0 sent the setting raw here).
 // No built-in template declares the xAI dialect: grok is given a Responses entry in it for these cases (the corpus does the same, corpus.ts).
 describe('the Responses turn sends the temperature the user set, or none (step 3.6b)', () => {
-  const GROK = BUILT_IN_SOURCE.get('grok')!;
+  const GROK = LEGACY_SOURCE.get('grok')!;
   const GROK_URL = GROK.protocols.find((p) => p.protocol === 'openai-chat')!.baseUrl;
   function xaiGrok(): void {
     const patched = {

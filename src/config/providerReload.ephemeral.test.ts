@@ -36,15 +36,22 @@ afterEach(() => {
 describe('the migration of the program in a throw-away configuration (review C-CV2)', () => {
   it('writes no file and records nothing in the configuration; with a real configuration (the control) it writes', () => {
     const file = join(dir, 'providers.json');
+    // the defaults carry nothing (no custom endpoint, the default Ollama address): Codeep 4 writes no file for them
     const outcome = migrateProviders(file, {});
-    expect(outcome.status).toBe('unwritten');
-    expect(outcome.status === 'unwritten' ? outcome.reason : '').toBe(EPHEMERAL_REASON);
+    expect(['unwritten', 'empty']).toContain(outcome.status);
+    if (outcome.status === 'unwritten') expect(outcome.reason).toBe(EPHEMERAL_REASON);
     expect(existsSync(file)).toBe(false);
     expect(config.get('migratedAddresses')).toBeUndefined();
     clearUnwrittenMigration();
     clearSessionMigrationRecord();
     kind.value = 'override';
-    expect(migrateProviders(file, {}).status).toBe('created');
-    expect(existsSync(file)).toBe(true);
+    const saved = config.get('customBaseUrl');
+    config.set('customBaseUrl', 'http://gpu.example.test:8000/v1');
+    try {
+      expect(migrateProviders(file, {}).status).toBe('created');
+      expect(existsSync(file)).toBe(true);
+    } finally {
+      config.set('customBaseUrl', saved ?? '');
+    }
   });
 });

@@ -3,6 +3,7 @@
  * Replaces Ink-based App
  */
 
+import { safeText } from '../providers/index';
 import { Screen } from './Screen';
 import { showControlsInline } from '../utils/controlChars';
 import { Input, LineEditor, KeyEvent } from './Input';
@@ -330,6 +331,8 @@ export class App {
    *  secret that is not a provider API key — a Telegram bot token, say.
    *  Empty for an ordinary login. */
   private secretPrompt = '';
+  /** showText: the value is shown as typed (not masked). */
+  private textPlain = false;
   private loginProviders: Array<LoginProvider & { description?: string }> = [];
   private loginProviderIndex = 0;
   private loginApiKey = '';
@@ -987,6 +990,7 @@ export class App {
     this.loginError = '';
     this.loginCallback = callback;
     this.secretPrompt = '';
+    this.textPlain = false;
     this.loginOpen = true;
     this.scheduleRender();
   }
@@ -1007,6 +1011,24 @@ export class App {
     this.loginApiKey = '';
     this.loginError = '';
     this.secretPrompt = prompt;
+    this.textPlain = false;
+    this.loginCallback = (result) => callback(result ? result.apiKey : null);
+    this.loginOpen = true;
+    this.scheduleRender();
+  }
+
+  /**
+   * Ask for one plain line (an address, a model id), shown as typed and starting from `initial`. Enter gives the trimmed line ('' allowed), Esc gives null.
+   * The same panel as showSecret, without the mask and the length check.
+   */
+  showText(prompt: string, initial: string, callback: (value: string | null) => void): void {
+    this.loginProviders = [{ id: 'text', name: prompt }];
+    this.loginProviderIndex = 0;
+    this.loginStep = 'apikey';
+    this.loginApiKey = initial;
+    this.loginError = '';
+    this.secretPrompt = prompt;
+    this.textPlain = true;
     this.loginCallback = (result) => callback(result ? result.apiKey : null);
     this.loginOpen = true;
     this.scheduleRender();
@@ -1512,6 +1534,7 @@ export class App {
       providers: this.loginProviders,
       apiKey: this.loginApiKey,
       secret: this.secretPrompt !== '',
+      plain: this.textPlain,
       setStep: (v) => { this.loginStep = v; },
       setProviderIndex: (v) => { this.loginProviderIndex = v; },
       setApiKey: (v) => { this.loginApiKey = v; },
@@ -1952,7 +1975,7 @@ export class App {
     x += wordmark.length;
     writeSegment('', `v${status.version}`);
     if (width >= 86) writeSegment('session: ', session);
-    writeSegment('model: ', truncateMiddle(status.model || 'unknown', 22));
+    writeSegment('model: ', truncateMiddle(status.model || 'none', 22));
     if (width >= 112) writeSegment('provider: ', truncateMiddle(status.provider, 14));
     if (width >= 128) writeSegment('project: ', truncateMiddle(project, 18));
     if (width >= 148 && branch) {
@@ -3255,11 +3278,14 @@ export class App {
       y++;
       
       // API key input (masked)
-      const maskedKey = this.loginApiKey.length > 0 
-        ? '*'.repeat(Math.min(this.loginApiKey.length, 40)) + (this.loginApiKey.length > 40 ? '...' : '')
-        : '(type your API key)';
-      this.screen.write(0, y, 'Key: ', fg.white);
-      this.screen.write(5, y, maskedKey, this.loginApiKey.length > 0 ? palette.success : fg.gray);
+      const shownValue = this.textPlain
+        ? (this.loginApiKey.length > 0 ? safeText(this.loginApiKey, Math.max(10, width - 8)) : '(empty)')
+        : this.loginApiKey.length > 0
+          ? '*'.repeat(Math.min(this.loginApiKey.length, 40)) + (this.loginApiKey.length > 40 ? '...' : '')
+          : '(type your API key)';
+      const label = this.textPlain ? '> ' : 'Key: ';
+      this.screen.write(0, y, label, fg.white);
+      this.screen.write(label.length, y, shownValue, this.loginApiKey.length > 0 ? palette.success : fg.gray);
       y++;
       
       // Error message
@@ -3270,7 +3296,7 @@ export class App {
       
       y++;
       const hints = ['Ctrl+V Paste'];
-      if (selectedProvider?.subscribeUrl) {
+      if (!this.textPlain && selectedProvider?.subscribeUrl) {
         hints.push('Ctrl+B Get API key');
       }
       // Esc closes the Telegram token's panel: it has no list to go back to (step 3.5c3b L2)

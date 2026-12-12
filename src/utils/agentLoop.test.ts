@@ -105,10 +105,9 @@ vi.mock('./history', async (importOriginal) => {
 
 import { runAgent, resolveDelegateModel, NO_ANSWER_NUDGE, NO_ANSWER_NUDGE_AGAIN, NO_SUMMARY_ANSWER, type PermissionOutcome } from './agent';
 import { forgetSessionPermissions, sessionPermissionMemory } from './permissionScope';
-import { config, getApiKey } from '../config/index';
+import { config } from '../config/index';
 import * as keys from '../config/index';
 import { PROVIDER_KEY_WAIT_MS } from './boundedKeyWait';
-import { createSecureStorage } from './keychain';
 import { callSessionTool, callSessionVirtualTool } from './mcpRegistry';
 import { readAuditRuns } from './auditLog';
 import type { VerifyResult } from './verify';
@@ -335,7 +334,7 @@ describe('resolveDelegateModel', () => {
   });
 
   it('uses the provider\'s default protocol when it does not speak the current one', async () => {
-    const { getProvider } = await import('../config/providers');
+    const { getProvider } = await import('../providers/__fixtures__/legacyCatalogue');
     expect(getProvider('kimi')!.protocols.anthropic).toBeFalsy();
 
     const onKimi = { providerId: 'kimi', model: 'kimi-k2', protocol: 'anthropic' as const };
@@ -344,7 +343,7 @@ describe('resolveDelegateModel', () => {
   });
 
   it('uses the new provider\'s default protocol when switching provider', async () => {
-    const { getProvider } = await import('../config/providers');
+    const { getProvider } = await import('../providers/__fixtures__/legacyCatalogue');
     const deepseek = getProvider('deepseek')!;
     expect(deepseek.protocols.anthropic).toBeTruthy();
     expect(deepseek.defaultProtocol).not.toBe('anthropic');
@@ -353,24 +352,6 @@ describe('resolveDelegateModel', () => {
       .toEqual({ providerId: 'deepseek', model: 'deepseek-chat', protocol: deepseek.defaultProtocol });
   });
 
-  it('loads the API key of a provider the parent has not used', async () => {
-    const saved = process.env.DEEPSEEK_API_KEY;
-    delete process.env.DEEPSEEK_API_KEY;
-    try {
-      // a 3.x record (the account `api-key-deepseek`): the warm-up adopts it for the origin the sub-agent's provider sends to
-      await createSecureStorage(config).setApiKey('deepseek', 'sk-sub-agent');
-      expect(getApiKey('deepseek', 'https://api.deepseek.com')).toBe('');
-
-      await resolveDelegateModel('deepseek/deepseek-chat', current);
-
-      expect(getApiKey('deepseek', 'https://api.deepseek.com')).toBe('sk-sub-agent');
-      // and no other origin of it, no other provider got the key
-      expect(getApiKey('deepseek', 'http://proxy.example.test')).toBe('');
-      expect(getApiKey('kimi', 'https://api.kimi.com')).toBe('');
-    } finally {
-      if (saved !== undefined) process.env.DEEPSEEK_API_KEY = saved;
-    }
-  });
 });
 
 describe('sub-agent model override', () => {

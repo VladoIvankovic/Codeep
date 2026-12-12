@@ -14,18 +14,19 @@
  * Until step 3.5b1 the adoption asked the registry (`keyOriginOf`: `resolveBaseUrl` over the provider the registry holds). That was the template as long as the registry WAS the templates.
  * From 3.5b1 the registry can be the user's providers.json, which is an untrusted, live source: a file that says `id: anthropic, baseUrl: https://evil.example` would have had the
  * old Anthropic key adopted for evil.example, and the first request there would have sent it. So the adoption reads THIS function, which never touches the registry: the template
- * comes from `BUILT_IN_SOURCE` (read by id, parsed from the bundled text), the overrides come in as arguments. A key stored later with /login for an address is an explicit act and has its
+ * comes from the starter entries (config/providerSeed.ts `starterConfig`), the overrides come in as arguments. A key stored later with /login for an address is an explicit act and has its
  * own slot; this is only about the key that was there before.
  *
  * It mirrors what `keyOriginOf` answered under the built-in source, case by case (the test compares the two for all 24 ids, both stored protocols and the overrides on and off, under
  * the built-in source AND under a hostile one): the stored protocol of the active provider first, else the one the template starts on. Null for an id with no template (a retired
  * provider, a name like `constructor`): such an id has no 3.x record to adopt.
  *
- * Imports: the registry's BUILT_IN_SOURCE (the templates, no state) and the origin helper; nothing that reads the configuration, the environment or the disk.
+ * Imports: the starter entries (no state) and the origin helper; nothing that reads the configuration, the environment or the disk.
  */
 import { implementedProtocols } from '../providers/index';
 import { isSlotId, originOf } from './keyOrigin';
-import { BUILT_IN_SOURCE, protocolIdOf } from './providerRegistry';
+import { protocolIdOf } from './providerRegistry';
+import { starterConfig } from './providerSeed';
 
 /** The ids whose OpenAI-chat address 3.x let the user move (the migration carries it into the file: config/providerMigration.ts). */
 const MOVABLE: readonly string[] = ['openai', 'custom', 'ollama'];
@@ -52,7 +53,7 @@ interface Template {
 /** The template of a built-in id, read from the bundled text every time (a call per provider per start: no cache, so nothing can go stale or be read from anywhere else). */
 function templateOf(id: string): Template | null {
   try {
-    const provider = BUILT_IN_SOURCE.get(id);
+    const provider = starterConfig(id);
     if (provider === null || provider.id !== id) return null;
     const addresses: Partial<Record<'openai' | 'anthropic', string>> = {};
     const order: ('openai' | 'anthropic')[] = [];

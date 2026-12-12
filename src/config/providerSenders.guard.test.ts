@@ -208,7 +208,7 @@ describe('the real tree', () => {
   });
 
   it('no provider request is sent outside the helper: the files of R1-R13 hold no direct call but the node:http transports', () => {
-    for (const file of ['src/utils/agentChat.ts', 'src/utils/taskPlanner.ts', 'src/utils/mcpIntegration.ts', 'src/config/index.ts', 'src/config/modelList.ts', 'src/renderer/commands/modelListRequest.ts']) {
+    for (const file of ['src/utils/agentChat.ts', 'src/utils/taskPlanner.ts', 'src/config/index.ts', 'src/config/modelList.ts', 'src/renderer/commands/modelListRequest.ts']) {
       expect(scanSenders(file, readFileSync(join(ROOT, file), 'utf8')), file).toEqual([]);
     }
     expect(scanSenders('src/api/index.ts', readFileSync(join(ROOT, 'src/api/index.ts'), 'utf8')).map((h) => h.text)).toEqual(['const req = lib.request({']);

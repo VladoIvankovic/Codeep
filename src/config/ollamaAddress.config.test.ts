@@ -37,7 +37,7 @@ const own = (): void => {
   setProviderSource(source);
 };
 
-const migratedOllama = (ollamaUrl: string): void => setProviderSource(sourceOfElements(migratedElements({ ollamaUrl }).elements));
+const migratedOllama = (ollamaUrl: string): void => setProviderSource(sourceOfElements(migratedElements({ ollamaUrl, provider: 'ollama' }).elements));
 
 describe('ollamaAddressFor', () => {
   it('the built-in ollama is the address of its entry, without the /v1; the setting ollamaUrl is not read', () => {

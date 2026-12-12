@@ -102,14 +102,16 @@ cd /path/to/your/project
 # Start Codeep
 codeep
 
-# On first run, pick a provider and enter its API key
+# On first run, add a provider: three questions, then its API key
 ```
 
-On the first start Codeep creates `~/.codeep/providers.json` with its 24
-built-in providers and asks you to pick one. If it needs a key, the key you
-enter is stored in your OS keychain, bound to that provider's address. Run it from any project
-directory; `/provider` switches later, and [Providers](#providers-providersjson)
-explains the file.
+Codeep ships no list of providers: you bring your own. On the first start it
+asks three questions (what kind of server, its address, a model), writes the
+answer to `~/.codeep/providers.json` and asks for the key if the provider needs
+one. The key is stored in your OS keychain, bound to that provider's address.
+Any OpenAI-compatible or Anthropic-compatible API works, and so does Ollama on
+your machine. [Recipes](https://codeep.dev/docs/providers/) show tested setups
+for common providers; [Providers](#providers-providersjson) explains the file.
 
 ## Upgrading
 
@@ -121,12 +123,16 @@ over. Breaking changes are listed at the top of each release in
 **From 3.x to 4.0** (a breaking release; the
 [4.0.0 notes](CHANGELOG.md) at the top of the CHANGELOG have the full list):
 
-- Providers move into `~/.codeep/providers.json`, created at the first start
-  with the addresses your 3.x settings used (`OPENAI_BASE_URL`, `customBaseUrl`,
-  `ollamaUrl`); after that only the file decides an address.
-- Stored keys keep working, and so do your key variables: a built-in provider
-  reads its own at its own address, and the first start approves them for an
-  address it moved into the file. Anything else needs `codeep keys approve`.
+- Codeep 4 ships no list of providers. A 3.x Ollama or custom endpoint
+  (`ollamaUrl`, `customBaseUrl`) is carried into `~/.codeep/providers.json` at
+  the first start; any other provider you add yourself with `/provider add`
+  (the [recipes](https://codeep.dev/docs/providers/) have the settings). Your
+  3.x settings and keys are left as they were, so `npm install -g codeep@3`
+  still works.
+- An environment variable is a key only where you approved it: `--env-key`
+  when you add the provider, or `codeep keys approve`.
+- The Z.AI and MiniMax web search and image tools are gone; add an MCP server
+  for search or images if you want them.
 - 70 slash commands and 50 built-in skills were removed; each removed name
   says so when you type it. Ask the agent in plain words instead.
 - No codeep.dev account, sync or telemetry, and no VS Code or Zed integration.
@@ -134,33 +140,24 @@ over. Breaking changes are listed at the top of each release in
 
 ## Features
 
-### Multi-Provider Support
-- **Z.AI (ZhipuAI)** — GLM models (Coding Plan & pay-per-use API, international & China)
-- **OpenAI** — GPT models (flagship, Mini, Nano)
-- **Anthropic** — Claude models (Fable, Opus, Sonnet, Haiku)
-- **DeepSeek** — DeepSeek models (Pro, Flash)
-- **Google AI** — Gemini models (Pro, Flash)
-- **MiniMax** — MiniMax models (Coding Plan & pay-per-use API, international & China)
-- **Ollama** — Run any model locally or on a remote server, no API key required. Models are fetched dynamically from your Ollama instance.
-- **OpenRouter** — One key, 100+ models from Anthropic, OpenAI, Google, Meta, Mistral, DeepSeek, Qwen, xAI and more. Per-call cost reported directly by OpenRouter (matches their dashboard exactly). Use `openrouter/auto` to let OpenRouter pick the best model. Tune routing in `/settings` while an OpenRouter provider is in use: **OpenRouter: Prefer**, **Ignore**, **Fallbacks**, **Data Collection** and **Require Parameters**.
-- **Kimi (Moonshot)**, **Qwen (Alibaba)**, **Grok (xAI)** and **ModelScope** — subscriptions and pay-per-use APIs, international and China where the vendor has both.
-- **Custom (OpenAI-compatible)** — Point Codeep at any self-hosted or proxied OpenAI-compatible endpoint (vLLM, LiteLLM, LM Studio, text-generation-webui). Change its address with `codeep provider set-url custom <address>` (e.g. `http://host:8000/v1`), or in `providers.json` (`~/.codeep/providers.json`), then pick your model with `/model` (fetched from the server's `/models`). No API key required unless your endpoint enforces one. A Codeep 3 address (`customBaseUrl`, `ollamaUrl`, and the `OPENAI_BASE_URL` env var of the `openai` provider) is written into `providers.json` once, at the first start of Codeep 4; after that the file is the only source of an address.
-- Switch between providers with `/provider`
-- Configure different API keys per provider
-- OpenAI Chat Completions, OpenAI Responses, Anthropic and Gemini protocols
+### Bring your own provider
+- **Any OpenAI-compatible API** — hosted (OpenAI, DeepSeek, OpenRouter, Kimi, Qwen, Grok, Z.AI and many more) or self-hosted (vLLM, LiteLLM, LM Studio). Point Codeep at its address and pick a model with `/model` (fetched from the server's `/models`).
+- **Any Anthropic-compatible API** — Anthropic itself, or a provider that speaks its protocol.
+- **Ollama** — run any model locally or on a remote server, no API key required. Models are fetched from your Ollama instance.
+- OpenAI Chat Completions, OpenAI Responses, Anthropic and Gemini protocols; switch between your providers with `/provider`, each with its own key.
+- [Recipes](https://codeep.dev/docs/providers/) on codeep.dev show tested `providers.json` entries for common providers.
 
 ### Providers (`providers.json`)
 
 Every provider Codeep can talk to is an entry in `~/.codeep/providers.json`
 (or `$CODEEP_CONFIG_DIR/providers.json`): its id, name, protocols and their
-addresses, default model and models. Codeep creates the file at its first start
-from the 24 built-in providers; after that it is yours to change.
+addresses, default model and models. Codeep ships none: the file holds only
+what you add, and it is yours to change.
 
 ```bash
 codeep provider list                      # what the file holds
 codeep provider show anthropic            # one provider, with its addresses
 codeep provider add lab --name Lab --url https://llm.example.com/v1 --model my-model --env-key LAB_API_KEY
-codeep provider add --template openai work-openai   # a copy of a built-in under a new id
 codeep provider set-url lab https://llm2.example.com/v1
 codeep provider remove lab
 ```
@@ -174,11 +171,10 @@ run starts from idle, and `/provider` reports any problem in it.
 **Keys are bound to an address.** A key you store with `/login` is kept in your
 OS keychain for that provider and the origin of its address, and is never sent
 anywhere else: if you change the address, the key moves only when you say so.
-An environment variable (`ANTHROPIC_API_KEY` and the rest, see
-[Environment Variables](#environment-variables)) supplies a key to its built-in
-provider at the built-in address. A variable you name with `--env-key` when you
-add a provider is approved for that provider's address; any other pairing needs
-an approval of its own, and only for a variable the provider names:
+An environment variable supplies a key only where you approved it: a variable
+you name with `--env-key` when you add a provider is approved for that
+provider's address; any other pairing needs an approval of its own, and only
+for a variable the provider names:
 
 ```bash
 codeep keys list                                                # what is approved, for which address
@@ -305,13 +301,7 @@ Codeep works as a **full AI coding agent** that autonomously:
 ### Web & MCP Tools
 - Agent can fetch documentation and web content
 - Automatic HTML-to-text conversion
-- **MCP-powered tools** (for Z.AI and Z.AI China providers):
-  - `web_search` — Search the web for current information
-  - `web_reader` — Fetch and read any web page
-  - `zai_analyze_image` — Analyze images via Z.AI Vision (GLM-4V)
-  - `minimax_understand_image` — Analyze images via MiniMax vision
-- **Image paste** — Ctrl+V an image directly into the terminal to send it to a vision model
-- MCP tools run as secure sub-processes with structured I/O
+- Search, image and other tools come from MCP servers you add (see [MCP](#mcp-model-context-protocol)); they run as sub-processes with structured I/O
 
 ### Smart Context
 Agent automatically gathers relevant files before making changes:
@@ -1188,32 +1178,15 @@ With write access enabled:
 
 | Variable | Description |
 |----------|-------------|
-| `ZAI_API_KEY` | Z.AI (international) API key |
-| `ZAI_CN_API_KEY` | Z.AI China API key |
-| `OPENAI_API_KEY` | OpenAI API key |
-| `ANTHROPIC_API_KEY` | Anthropic Claude API key |
-| `DEEPSEEK_API_KEY` | DeepSeek API key |
-| `GOOGLE_API_KEY` | Google AI (Gemini) API key |
-| `MINIMAX_API_KEY` | MiniMax (international) API key |
-| `MINIMAX_CN_API_KEY` | MiniMax China API key |
-| `KIMI_CODE_API_KEY` | Kimi Code subscription key |
-| `MOONSHOT_API_KEY` | Kimi international pay-per-use key |
-| `MOONSHOT_CN_API_KEY` | Kimi China pay-per-use key |
-| `XAI_API_KEY` | Grok (xAI) API key |
-| `BAILIAN_CODING_PLAN_API_KEY` | Qwen international Coding Plan key |
-| `BAILIAN_TOKEN_PLAN_API_KEY` | Qwen international Token Plan key |
-| `DASHSCOPE_API_KEY` | Qwen international pay-per-use key |
-| `BAILIAN_CODING_PLAN_CN_API_KEY` | Qwen China Coding Plan key |
-| `DASHSCOPE_CN_API_KEY` | Qwen China pay-per-use key |
-| `MODELSCOPE_API_KEY` | ModelScope token for its live model catalog |
-| `OPENROUTER_API_KEY` | OpenRouter API key |
+| any name you give with `--env-key` | The key of that provider, read only at an address it is approved for |
 | `CODEEP_CONFIG_DIR` | Keep the config, sessions and `providers.json` in this folder instead |
 
-Each key variable is read by its own built-in provider at that provider's
-built-in address. A provider of your own reads the variables it names
-(`--env-key` on `codeep provider add`), at an address they are approved for
+A provider reads the variables it names (`--env-key` on `codeep provider add`,
+or `envKey` in `providers.json`), and only at an address they are approved for
 (`codeep keys approve <provider> <address> <VARIABLE>`); a key stored with
-`/login` needs no approval.
+`/login` needs no approval. In CI, commit a `providers.json`, point
+`CODEEP_CONFIG_DIR` at its folder and run `codeep keys approve` for the
+variable before Codeep (or give `--env-key` to `codeep provider add`).
 
 ### Settings (`/settings`)
 

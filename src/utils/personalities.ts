@@ -95,7 +95,7 @@ const FILE_TOOLS = [
   'create_directory', 'search_code', 'find_files',
 ];
 const WEB_TOOLS = [
-  'fetch_url', 'web_search', 'web_read', 'github_read', 'minimax_web_search',
+  'fetch_url',
 ];
 
 function unquoteScalar(value: string | undefined): string {

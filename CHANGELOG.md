@@ -13,28 +13,31 @@ For releases before v1.3.35, see [GitHub Releases](https://github.com/VladoIvank
 
 ## [4.0.0] — 2026-12-19
 
-> TL;DR — Codeep 4.0: your providers live in your own providers.json, every key is bound to the address it goes to, no account or telemetry, 51 commands instead of 121, and a new look.
+> TL;DR — Codeep 4.0: bring your own provider (no built-in list: you set up the provider and model you want in your own providers.json), every key is bound to the address it goes to, no account or telemetry, 51 commands instead of 121, and a new look.
 
 Codeep 4.0 is a smaller Codeep that one person can keep current. It is a
 breaking release: read **Upgrading from 3.x** first.
 
 ### Upgrading from 3.x
 
-- **Providers move into a file you own.** At the first start, Codeep 4 creates
-  `~/.codeep/providers.json` (or `$CODEEP_CONFIG_DIR/providers.json`) from its
-  24 built-in providers, and writes into it the addresses your 3.x settings gave
-  `openai`, `custom` and `ollama` (`OPENAI_BASE_URL`, `customBaseUrl`,
-  `ollamaUrl`). From then on the file is the only source of an address: those
-  three settings are not read again.
-- **Your 3.x keys keep working.** A stored key is adopted once, bound to the
-  address its provider used in 3.x.
-- **An environment variable is a key only where it belongs.** A built-in
-  provider still reads its own variables (`ANTHROPIC_API_KEY` and so on) at its
-  own address. The first start also approves them for an address it moved into
-  the file (for example `OPENAI_API_KEY` for your `OPENAI_BASE_URL`), so a 3.x
-  setup keeps working; `codeep keys list` shows what is approved. Any other
-  pairing of a provider, an address and one of the provider's variables needs
-  `codeep keys approve <provider> <address> <VARIABLE>`.
+- **Codeep ships no list of providers.** You choose the provider and model,
+  and they live in `~/.codeep/providers.json` (or
+  `$CODEEP_CONFIG_DIR/providers.json`). The first start asks three questions
+  (the kind of server, its address, a model) and then the key; `/provider add`
+  asks them again for the next one. [Recipes](https://codeep.dev/docs/providers/)
+  on codeep.dev show tested entries for common providers.
+- **A 3.x Ollama or custom endpoint carries over.** If you used one, the first
+  start writes it into `providers.json` with the address your 3.x settings gave
+  it (`ollamaUrl`, `customBaseUrl`); from then on the file is the only source
+  of an address.
+- **Every other 3.x provider is set up again.** Codeep 4 says so once at the
+  first start of the TUI. Your 3.x settings and keys are left as they were, so
+  `npm install -g codeep@3` still works.
+- **An environment variable is a key only where you approved it**: name it
+  with `--env-key` when you add the provider, or run
+  `codeep keys approve <provider> <address> <VARIABLE>`. `codeep keys list`
+  shows what is approved. In CI, commit a `providers.json`, point
+  `CODEEP_CONFIG_DIR` at its folder and approve the variable before the run.
 - **Temperature is no longer sent unless you set one.** A 3.x config's 0.7
   (the 3.x default, which every 3.x config holds) becomes Default, nothing sent,
   once; any other value is kept. Set 0.7 again in `/settings` if you want it.
@@ -88,8 +91,7 @@ breaking release: read **Upgrading from 3.x** first.
   provider does not list has no price, and a custom or Ollama endpoint gets the
   128k default context. `/usage --detail` lists the active provider's models.
 - **Ollama and a keyless custom endpoint send no key at all** (3.x sent a
-  stand-in key), and a missing key is refused before any request leaves. Z.AI on
-  its Anthropic protocol signs with `Authorization: Bearer`.
+  stand-in key), and a missing key is refused before any request leaves.
 - **The Max response floor of Claude Opus, Sonnet and Haiku 5.5 is 128,000**
   (was 65,536), and a cut-off reply points at `/thinking`.
 - **`/usage` shows what `/cost` and `/stats` showed**: the session's cost
@@ -157,6 +159,12 @@ breaking release: read **Upgrading from 3.x** first.
   and exits with status 2.
 - The interactive hunk picker and the in-chat search panel (reachable only
   from `/apply -i` and `/search`).
+- **The 24 built-in providers and `codeep provider add --template`.** Every
+  provider is one you add (see Upgrading from 3.x).
+- **The Z.AI and MiniMax web tools** (`web_search`, `web_read`, `github_read`,
+  `minimax_web_search`, `zai_analyze_image`, `minimax_understand_image`) and
+  image paste through them. Add an MCP server for search or images instead;
+  `fetch_url` still reads a page.
 - **The codeep.dev cloud.** Codeep 4.0 sends nothing to codeep.dev: there is no
   Codeep account, dashboard, telemetry, key sync or skill marketplace any more.
   Your prompts go only to the provider you chose, and your keys stay in your

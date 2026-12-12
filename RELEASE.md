@@ -33,7 +33,6 @@ Nothing is published by hand.
 
    ```bash
    npm run export:commands   # → Codeep-web/src/data/commands.json
-   npm run export:catalogue  # → Codeep-web/src/data/catalogue.json
    ```
 
 3. Run the release script from a clean working tree:

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_OPENAI_WIRE_API, openAIWireSetting } from './openaiWire';
 // the oracle: the 3.x functions this file replaced stay in the old catalogue until step 3.7 and are compared with here
-import * as legacy from './providers';
+import * as legacy from '../providers/__fixtures__/legacyCatalogue';
 
 const saved = process.env.CODEEP_OPENAI_WIRE_API;
 afterEach(() => {

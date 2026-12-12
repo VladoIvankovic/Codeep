@@ -1,15 +1,16 @@
 import { moveApiKeySlot } from '../../config/index';
 import { defaultProvidersPath } from '../../config/providerFile';
-import { BUILT_IN_SOURCE, DISPLAY_ORDER } from '../../config/providerRegistry';
+import { originOf } from '../../config/keyOrigin';
 import { safeText } from '../../providers/index';
 import { PROVIDER_USAGE, readProviderWriteTargets, runProviderCommand, type ProviderIO } from '../../utils/providerCommand';
 import type { ConfirmOptions } from '../App';
 import type { AppCommandContext } from '../commands';
 import { wrapWords } from '../components/LoginPanel';
+import { loginCommand } from './loginMenu';
 import { KEY_WRITE_PENDING, KeyWriteUnavailable, hasPendingProviderKeyWrite, providerSelection, queueProviderChange, RUN_GOING, runIsGoing, stillSelected, writeProviderKey } from './providerCommandState';
 
 const GUIDE = {
-  add: 'Restore a bundled template with /provider add, or copy one with /provider add <new-id>. For a custom provider: /provider add <id> --name <name> --url <address>. Give keys only to /login.',
+  add: 'Use /provider add to answer three questions, or /provider add <id> --name <name> --url <address> [--protocol openai-chat|anthropic] [--model <id>]. Give keys only to /login. Recipes: https://codeep.dev/docs/providers/',
   import: 'Use /provider import <local providers.json path>. No URL, stdin or API key.',
   remove: 'Use /provider remove to choose an entry, or /provider remove <id> [--position N]. Removing an entry does not erase its keys.',
   'set-url': 'Use /provider set-url <id> <address> [--protocol <name>]. Do not include credentials in the address.',
@@ -72,7 +73,7 @@ async function refreshAfterWrite(ctx: AppCommandContext): Promise<string> {
   return 'File saved. Reload not confirmed; reopen /provider when idle.';
 }
 
-async function write(ctx: AppCommandContext, signal: AbortSignal, sub: Sub, rest: string[], expectedRevision?: string | null): Promise<void> {
+async function write(ctx: AppCommandContext, signal: AbortSignal, sub: Sub, rest: string[], expectedRevision?: string | null): Promise<boolean> {
   const selection = providerSelection();
   const changed = () => !stillSelected(selection);
   const lines: string[] = [];
@@ -113,11 +114,71 @@ async function write(ctx: AppCommandContext, signal: AbortSignal, sub: Sub, rest
     } else output(written ? 'File saved, but a follow-up step failed.' : 'The provider command failed. Check the file before retrying.');
   }
 
-  if (signal.aborted) return;
-  if (runIsGoing(ctx)) { ctx.app.notifyWarn(written ? 'File saved. Open /provider when idle to reload.' : RUN_GOING, undefined, 'warning'); return; }
-  if (!written && changed()) { ctx.app.notify('Provider selection changed. Start the command again.'); return; }
-  if (cancelled) { ctx.app.notify('Nothing was written.'); return; }
+  if (signal.aborted) return written;
+  if (runIsGoing(ctx)) { ctx.app.notifyWarn(written ? 'File saved. Open /provider when idle to reload.' : RUN_GOING, undefined, 'warning'); return written; }
+  if (!written && changed()) { ctx.app.notify('Provider selection changed. Start the command again.'); return written; }
+  if (cancelled) { ctx.app.notify('Nothing was written.'); return written; }
   await review(ctx, signal, lines, false);
+  return written;
+}
+
+/** What the add questions offer: the protocol the server speaks, and where it usually is. No provider list: the user names the address. */
+const CONNECTIONS = [
+  { key: 'openai-chat', label: 'OpenAI-compatible API', description: 'Most cloud providers, OpenRouter, LM Studio, vLLM, LiteLLM', protocol: 'openai-chat', kind: 'generic', address: 'https://' },
+  { key: 'anthropic', label: 'Anthropic-compatible API', description: 'An API that speaks the Anthropic Messages protocol', protocol: 'anthropic', kind: 'generic', address: 'https://' },
+  { key: 'ollama', label: 'Ollama on this computer', description: 'Local models, no key needed', protocol: 'openai-chat', kind: 'ollama', address: 'http://localhost:11434/v1' },
+] as const;
+
+/** The kind an address implies: OpenRouter and Google's OpenAI-compatible API behave differently from a generic server (src/providers kinds). */
+export function kindFor(address: string, chosen: string): string {
+  const host = originOf(address)?.replace(/^https?:\/\//, '').replace(/:\d+$/, '') ?? '';
+  if (chosen === 'ollama') return 'ollama';
+  if (host === 'openrouter.ai' || host.endsWith('.openrouter.ai')) return 'openrouter';
+  if (host === 'generativelanguage.googleapis.com') return 'google';
+  return 'generic';
+}
+
+/** An id and a name for an address: its host without `api.` or `www.` (`api.deepseek.com` -> `deepseek.com`), `ollama` or `local` on this computer, made unique against `taken`. */
+export function idFor(address: string, kind: string, taken: readonly string[]): string {
+  const host = (originOf(address)?.replace(/^https?:\/\//, '').replace(/:\d+$/, '') ?? '').replace(/^\[|\]$/g, '');
+  const local = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  let base = (local ? (kind === 'ollama' ? 'ollama' : 'local') : host.replace(/^(api|www)\./, '')).toLowerCase().replace(/[^a-z0-9._-]/g, '-').replace(/^[^a-z0-9]+/, '').slice(0, 40);
+  if (base === '') base = 'provider';
+  let id = base;
+  for (let n = 2; taken.includes(id); n++) id = `${base}-${n}`;
+  return id;
+}
+
+/** Asks one plain line; resolves null on Esc, on a newer wizard or on a run. */
+function ask(ctx: AppCommandContext, signal: AbortSignal, prompt: string, initial: string): Promise<string | null> {
+  return new Promise(resolve => {
+    if (signal.aborted || !ctx.app.showText) { resolve(null); return; }
+    ctx.app.showText(prompt, initial, value => resolve(signal.aborted || runIsGoing(ctx) ? null : value));
+  });
+}
+
+/** `/provider add` with no arguments, and the first start without a provider: what it speaks, where it is, which model. Then the reviewed write, then /login for its key. */
+async function addQuestions(ctx: AppCommandContext, signal: AbortSignal): Promise<void> {
+  const { revision, refusal, targets } = readProviderWriteTargets();
+  if (refusal) { await review(ctx, signal, [refusal], false); return; }
+  const opened = providerSelection();
+  const picked = await new Promise<typeof CONNECTIONS[number] | null>(resolve => {
+    // showSelect does not call back on Esc: nothing waits on this promise but the questions after it
+    ctx.app.showSelect('Add a provider', CONNECTIONS.map(c => ({ key: c.key, label: c.label, description: c.description })), '', item => {
+      resolve(CONNECTIONS.find(c => c.key === item.key) ?? null);
+    });
+  });
+  if (picked === null || signal.aborted || runIsGoing(ctx)) return;
+  const address = await ask(ctx, signal, 'Address of the API (its base URL, for most servers ending in /v1)', picked.address);
+  if (address === null || address === '' || address === picked.address && picked.address === 'https://') { if (address !== null) ctx.app.notify('Nothing was written: no address.'); return; }
+  const model = await ask(ctx, signal, 'Default model id (Enter to choose one later with /model)', '');
+  if (model === null) return;
+  if (!stillSelected(opened)) { ctx.app.notify('Providers changed. Start /provider add again.'); return; }
+  const kind = kindFor(address, picked.kind);
+  const id = idFor(address, kind, targets.map(t => t.id));
+  const name = id === 'ollama' ? 'Ollama (local)' : id;
+  const args = [id, '--name', name, '--url', address, '--protocol', picked.protocol, '--kind', kind, ...(model !== '' ? ['--model', model] : [])];
+  if (await write(ctx, signal, 'add', args, revision) && !signal.aborted && !runIsGoing(ctx)) await loginCommand(ctx);
 }
 
 async function wizard(ctx: AppCommandContext, signal: AbortSignal, sub: Sub, rest: string[]): Promise<void> {
@@ -133,37 +194,32 @@ async function wizard(ctx: AppCommandContext, signal: AbortSignal, sub: Sub, res
     if (!path || path.startsWith('-') || /^(?:[a-z][\w+.-]*:\/\/|[/\\]{2})/i.test(path)) {
       await review(ctx, signal, [GUIDE.import], false); return;
     }
-    return write(ctx, signal, sub, [path]);
+    await write(ctx, signal, sub, [path]); return;
   }
   if ((sub === 'edit' || sub === 'set-url') && rest.length < 2) {
     await review(ctx, signal, [GUIDE[sub], ...(sub === 'edit' ? [defaultProvidersPath()] : [])], false); return;
   }
-  const templateMenu = sub === 'add' && (rest.length === 0 || (rest.length === 1 && !rest[0].startsWith('-')));
-  if (!templateMenu && !(sub === 'remove' && rest.length === 0)) return write(ctx, signal, sub, rest);
+  if (sub === 'add' && rest.length === 0) return addQuestions(ctx, signal);
+  if (sub === 'add' && rest.length === 1 && !rest[0].startsWith('-')) { await review(ctx, signal, [GUIDE.add], false); return; }
+  if (!(sub === 'remove' && rest.length === 0)) { await write(ctx, signal, sub, rest); return; }
 
   const { revision, refusal, targets } = readProviderWriteTargets();
   if (refusal) { await review(ctx, signal, [refusal], false); return; }
-  const items = templateMenu
-    ? DISPLAY_ORDER.filter(id => rest.length || !targets.some(target => target.id === id))
-      .map(id => ({ key: id, label: BUILT_IN_SOURCE.get(id)?.name ?? id, description: id }))
-    : targets.map(({ id, position }) => ({ key: String(position), label: id, description: `#${position}` }));
+  const items = targets.map(({ id, position }) => ({ key: String(position), label: id, description: `#${position}` }));
   if (!items.length) {
-    await review(ctx, signal, [templateMenu ? 'All bundled templates are already present.' : 'There are no entries with a valid id to remove.', GUIDE[sub]], false); return;
+    await review(ctx, signal, ['There are no entries with a valid id to remove.', GUIDE[sub]], false); return;
   }
   // showSelect does not call back on Esc. Do not wait on it or hold the provider-change queue while a panel is open.
   let used = false;
   const opened = providerSelection();
-  ctx.app.showSelect(templateMenu ? 'Add from a bundled template' : 'Remove a provider', items, '', async item => {
+  ctx.app.showSelect('Remove a provider', items, '', async item => {
     if (used || signal.aborted) return;
     used = true;
     if (runIsGoing(ctx)) { ctx.app.notifyWarn(RUN_GOING, undefined, 'warning'); return; }
     if (!fits() || !stillSelected(opened)) { ctx.app.notify('Providers changed. Reopen the wizard to review the current file.'); return; }
     if (!items.some(i => i.key === item.key)) return;
-    if (templateMenu) await write(ctx, signal, sub, ['--template', item.key, ...rest], revision);
-    else {
-      const target = targets.find(t => String(t.position) === item.key);
-      if (target) await write(ctx, signal, sub, [target.id, '--position', String(target.position)], revision);
-    }
+    const target = targets.find(t => String(t.position) === item.key);
+    if (target) await write(ctx, signal, sub, [target.id, '--position', String(target.position)], revision);
   });
 }
 

@@ -4,19 +4,15 @@
  * Every caller that builds a request, prints `/thinking`, draws the status bar, sizes the context, prices a session or replaces a
  * retired model id asks THIS module for the provider and the resolved model, and then uses the pure functions of src/providers
  * (limits, sampling, reasoning, price) or one of the small answers at the end of this file. Nothing
- * outside this file knows where the providers come from. The source is the built-in set of 24 templates (the
- * 3.14.0 catalogue written as providers.json v1 documents, src/config/legacyTemplates/bundle.ts) until there is a
- * user's providers.json; since step 3.5b1 `reloadProviders` (config/providerReload.ts) replaces it by the file with
- * `setProviderSource`, and no caller changes. Step 3.6 makes the file the only source (the migration writes it).
- *
- * The templates are read with the same `parse` as a user's file (client `cli`): there is no second, trusted way in.
+ * outside this file knows where the providers come from. The source is the user's providers.json, installed by `reloadProviders`
+ * (config/providerReload.ts) with `setProviderSource`; with no file there are no providers (`BUILT_IN_SOURCE` is empty).
  *
  * Since step 3.3c the registry also answers WHICH providers exist and what each one is (`providerInfo`, `listProviders`,
  * `declaredProviders`, `providerIds`): the name, the description, the picker order, the default model, the models of a
  * picker, whether a key is needed, whether the models are fetched. Since step 3.3d it also answers which protocols the CLI offers
  * for a provider and the one it starts on, in the names the CLI stores (`offeredStoredProtocols`, `defaultStoredProtocol`), so
  * `setProvider` and the two readers of a provider's model (`resolveDelegateModel`, `resolvePersonalityRuntimeModel`) no longer ask the
- * old catalogue (src/config/providers.ts) about anything. That catalogue stays as the oracle of the golden test until 3.7. The choice
+ * old catalogue about anything. The choice
  * of the wire for one request (chat, Responses, anthropic; native tools) is src/config/providerWire.ts.
  *
  * Properties the callers rely on:
@@ -26,15 +22,14 @@
  *   - A provider is parsed once, lazily. Resolutions are cached per (provider, model) in bounded least-recently-used
  *     maps: model ids come from the user and from provider APIs and are not a closed set.
  *   - Everything returned is deeply frozen, so one caller cannot change what another one reads.
- *   - The import graph is src/providers (node:fs, node:path and node:crypto only) and the bundle: no configuration store, no keychain,
+ *   - The import graph is src/providers (node:fs, node:path and node:crypto only): no configuration store, no keychain,
  *     so the compiled package can load this module in a bare directory.
  */
 // '../providers/index' and not '../providers': scripts/fix-imports.js appends `.js` to a directory import (its directory test calls
 // `require` in an ES module and fails silently), so a bare directory import works under vitest and tsx and breaks in the package.
-import { DEFAULT_SUPPORTS, effectiveAuth, implementedProtocols, isHiddenEntry, outputLimit, parse, resolveModel, selectProtocol, skipsRateLimiter } from '../providers/index';
+import { DEFAULT_SUPPORTS, effectiveAuth, implementedProtocols, isHiddenEntry, outputLimit, resolveModel, selectProtocol, skipsRateLimiter } from '../providers/index';
 import type { ProviderConfig, ProviderKind, ProtocolId, ResolvedModel, TierRequest } from '../providers/index';
 import { oneLine } from './identityName';
-import { LEGACY_TEMPLATE_TEXTS } from './legacyTemplates/bundle';
 
 /**
  * The one interface behind which the providers come from (D3). `get` never throws and returns null for an unknown id.
@@ -96,43 +91,35 @@ const EMPTY_PROVIDER: ProviderConfig = deepFreeze({
   request: {},
 } as ProviderConfig);
 
-const hasOwn = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
+
+const NO_PROVIDERS: EnumerableProviderSource = Object.freeze({
+  ids: () => [],
+  displayOrder: () => [],
+  get: (): ProviderConfig | null => null,
+});
+// Tests only: vitest.setup.ts puts the 3.14.0 fixtures here before any module loads, so a module graph a test reloads (vi.resetModules) starts on them too. Never set in the program.
+const TEST_PROVIDERS_KEY = '__codeepTestBuiltInProviders';
+let builtIn: EnumerableProviderSource = ((globalThis as Record<string, unknown>)[TEST_PROVIDERS_KEY] as EnumerableProviderSource | undefined) ?? NO_PROVIDERS;
 
 /**
- * The built-in providers in the order the 3.14.0 catalogue declares them (`Object.keys(PROVIDERS)`). A LITERAL: the old catalogue
- * dies in 3.7, and a user's file brings its own order. providerRegistry.test.ts compares it with the seed
- * (`legacyCatalogueForGolden`) and with the bundled texts. The fallback provider (the first one) and the loop of
- * `codeep account push` follow this order.
+ * The source the registry starts with and goes back to when there is no providers.json: NO providers. Codeep 4 ships no provider list; every provider is one the user put
+ * into providers.json (the first start asks for one, `/provider add` adds more). One object for the life of the process, so the callers can compare with it
+ * (config/providerFile.ts).
  */
-export const DECLARATION_ORDER: readonly string[] = Object.freeze([
-  'z.ai', 'z.ai-api', 'z.ai-cn', 'z.ai-cn-api', 'minimax', 'minimax-api', 'minimax-cn', 'deepseek', 'kimi', 'kimi-api', 'kimi-cn', 'grok',
-  'qwen', 'qwen-api', 'qwen-token-plan', 'qwen-cn', 'qwen-cn-api', 'modelscope', 'openai', 'anthropic', 'google', 'openrouter', 'ollama', 'custom',
-]);
+export const BUILT_IN_SOURCE: EnumerableProviderSource = Object.freeze({
+  ids: () => builtIn.ids(),
+  displayOrder: () => builtIn.displayOrder?.() ?? [],
+  get: (id: string): ProviderConfig | null => builtIn.get(id),
+});
 
 /**
- * The order the first-run login, `/provider` and `/login` list the built-in providers (the `DISPLAY_ORDER` of providers.ts:955,
- * written out): the headline providers first, the regional and parameter variants last. A LITERAL, compared with the seed by
- * providerRegistry.test.ts.
+ * TESTS ONLY (vitest.setup.ts): what `BUILT_IN_SOURCE` holds. The tests written before Codeep 4's empty start run on the 24 providers of 3.14.0 as fixtures
+ * (src/providers/__fixtures__/legacySource.ts); a test of the empty start passes null. Nothing that ships calls it.
  */
-export const DISPLAY_ORDER: readonly string[] = Object.freeze([
-  'anthropic', 'openai', 'openrouter', 'z.ai', 'z.ai-api', 'kimi', 'kimi-api', 'qwen', 'qwen-token-plan', 'qwen-api', 'grok', 'deepseek',
-  'google', 'minimax', 'minimax-api', 'modelscope', 'ollama', 'custom', 'z.ai-cn', 'z.ai-cn-api', 'kimi-cn', 'qwen-cn', 'qwen-cn-api', 'minimax-cn',
-]);
-
-/** The built-in source: parse the bundled text of the id, if there is one. */
-export const BUILT_IN_SOURCE: EnumerableProviderSource = {
-  ids: () => DECLARATION_ORDER,
-  displayOrder: () => DISPLAY_ORDER,
-  get(id: string): ProviderConfig | null {
-    if (typeof id !== 'string' || !hasOwn(LEGACY_TEMPLATE_TEXTS, id)) return null;
-    try {
-      const loaded = parse(LEGACY_TEMPLATE_TEXTS[id], { client: 'cli' }).providers[0];
-      return loaded?.config && !loaded.disabled && loaded.config.id === id ? loaded.config : null;
-    } catch {
-      return null;
-    }
-  },
-};
+export function setBuiltInProvidersForTests(next: EnumerableProviderSource | null): void {
+  builtIn = next ?? NO_PROVIDERS;
+  clearCaches();
+}
 
 let source: ProviderSource = BUILT_IN_SOURCE;
 /** Parsed providers by id; null = the source does not know the id. */
@@ -403,7 +390,7 @@ export interface ProviderInfo {
   /**
    * Why this CLI cannot use the provider, or null when it can (step 3.5b1 O7). A provider that offers NO protocol the CLI can store (`openai` or `anthropic`; the Responses API is an
    * upgrade on top of the chat entry, not a stored protocol) exists in the file and in the lists, but cannot be selected: `setProvider` refuses it and the fallback never picks it.
-   * `/provider` lists it with this sentence and refuses it with the same one (step 3.5c1 O1). None of the 24 built-in providers is like that.
+   * `/provider` lists it with this sentence and refuses it with the same one (step 3.5c1 O1). None of the 24 providers 3.14.0 shipped was like that.
    */
   readonly unusable: string | null;
 }
@@ -474,21 +461,18 @@ export function providerIds(): readonly string[] {
 }
 
 /**
- * The provider a fresh install starts on (config/index.ts `DEFAULT_PROVIDER` is this value) and the one the fallback prefers (step 3.6a O3). Here, and not in config/index.ts,
- * because this module must not import the configuration.
+ * The provider a fresh install starts on (config/index.ts `DEFAULT_PROVIDER` is this value): none. Codeep 4 has no built-in providers, so the first start asks for one. Here, and
+ * not in config/index.ts, because this module must not import the configuration.
  */
-export const DEFAULT_PROVIDER_ID = 'z.ai';
+export const DEFAULT_PROVIDER_ID = '';
 
 /**
- * The provider the saved choice falls back to when the stored one is gone: `DEFAULT_PROVIDER_ID` when the source has it and this CLI can use it (step 3.6a O3: a migrated file is in
- * the order of the 3.x menus, which starts with anthropic, and the fallback stays z.ai as it was), else the first provider of the source (in ITS order) that this CLI can use
+ * The provider the saved choice falls back to when the stored one is gone: the first provider of the source (in ITS order, the order of providers.json) that this CLI can use
  * (`unusable` is null), or undefined when the source has none. A provider that offers no storable protocol would be refused by `setProvider` and the choice would stay as it was
  * (step 3.5b1 O6).
  */
 export function firstUsableProviderId(): string | undefined {
-  const ids = providerIds();
-  if (ids.includes(DEFAULT_PROVIDER_ID) && providerInfo(DEFAULT_PROVIDER_ID)?.unusable === null) return DEFAULT_PROVIDER_ID;
-  for (const id of ids) {
+  for (const id of providerIds()) {
     if (providerInfo(id)?.unusable === null) return id;
   }
   return undefined;

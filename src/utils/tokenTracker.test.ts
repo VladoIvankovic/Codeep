@@ -21,7 +21,7 @@ import {
   formatCacheReadRates,
   formatTokenThreshold,
 } from './tokenTracker';
-import { canonicalModelId } from '../config/providers';
+import { canonicalModelId } from '../providers/__fixtures__/legacyCatalogue';
 
 beforeEach(() => {
   // Each test gets a fresh in-memory record set — the module's `records`

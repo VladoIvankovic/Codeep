@@ -1,5 +1,5 @@
 import { vi, afterAll } from 'vitest';
-import { mkdtempSync, readdirSync, rmSync, statSync } from 'fs';
+import { mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -117,7 +117,8 @@ sweepAbandonedTempDirs();
 // is neither read by the suite nor removed by it; the folders made here are the only
 // ones `ownTempDirs` removes.
 {
-  const configDir = mkdtempSync(join(tmpdir(), `codeep-test-config-${RUN_PID}-`));
+  // the real path: the commands print the providers file by its real path, and macOS puts tmpdir() behind a link (/var -> /private/var)
+  const configDir = realpathSync(mkdtempSync(join(tmpdir(), `codeep-test-config-${RUN_PID}-`)));
   process.env.CODEEP_CONFIG_DIR = configDir;
   ownTempDirs.push(configDir);
 }
@@ -222,3 +223,9 @@ vi.mock('@napi-rs/keyring', () => {
   }
   return { AsyncEntry, Entry };
 });
+
+// Codeep 4 ships no providers (src/config/providerRegistry.ts BUILT_IN_SOURCE is empty). The tests written against the 24 providers of 3.14.0
+// run on them as fixtures: the registry reads this global when it loads, also after vi.resetModules. A test of the empty start calls
+// setBuiltInProvidersForTests(null) itself.
+const { LEGACY_SOURCE } = await import('./src/providers/__fixtures__/legacySource');
+(globalThis as Record<string, unknown>).__codeepTestBuiltInProviders = LEGACY_SOURCE;

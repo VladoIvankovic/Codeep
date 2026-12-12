@@ -1,20 +1,20 @@
 # Local provider management in the TUI
 
-**Scope:** review and change the local `providers.json` from a running interactive App. A template is a bundled provider definition; importing means copying accepted definitions from a local file. Neither action downloads anything or selects a vendor to send a request to. The existing reload may reconcile an invalid active choice (for example, after removing the active provider).
+**Scope:** review and change the local `providers.json` from a running interactive App. Codeep 4 ships no provider definitions; importing means copying accepted definitions from a local file. Neither action downloads anything or selects a vendor to send a request to. The existing reload may reconcile an invalid active choice (for example, after removing the active provider).
 
 ## Commands
 
 | In the TUI | What happens |
 | --- | --- |
-| `/provider add` | Pick a bundled template whose id is absent. If all are present, show how to add a copy or a custom endpoint. |
-| `/provider add lab` | Pick a bundled template to copy under the id `lab`. Review its actual addresses and any variable approvals before adding. |
-| `/provider add lab --name Lab --url https://lab.example/v1` | Preview a custom entry. The CLI owns options such as `--protocol`, `--model`, `--env-key` (a **name**, never a value), and `--template`. |
+| `/provider add` | Three questions: the kind of server (OpenAI-compatible, Anthropic-compatible, Ollama on this computer), its address, and a default model (optional). Review the entry, write it, then `/login` asks for its key. The first start of the TUI opens these questions when `providers.json` has no provider. |
+| `/provider add lab` | Show how to add `lab` with flags (there are no templates to copy). |
+| `/provider add lab --name Lab --url https://lab.example/v1` | Preview a custom entry. The CLI owns options such as `--protocol`, `--model` and `--env-key` (a **name**, never a value). |
 | `/provider import /path/to/local providers.json` | Preview candidates and rejections. **Yes** accepts one; **Skip** skips one; **Cancel** discards the entire pending batch, including earlier Yes answers. Write accepted entries together. No URL or stdin import, keys or new import approvals. |
 | `/provider remove` or `/provider remove lab` | Pick a file position or give an id; `--position N` is also supported. Show what remains, including the consequences for the active or last provider. Removing the entry does not remove keys or approvals. |
 | `/provider set-url lab https://new.example/v1` | Review the old and new address. Specify `--protocol <name>` when the provider has multiple protocol entries. A stored key moves **only** on Yes to a second question naming both origins. **Keep key** changes only the file address; **Cancel** changes neither. |
 | `/provider edit` | Show the actual file path and how to edit an address. `/provider edit <id> <address> [--protocol <name>]` uses the same `set-url` path. Other edits are manual; no editor process or arbitrary JSON patch is launched. |
 
-Use the slash command for text and `showSelect` for finite choices. The App has no general-purpose text-entry modal: `/login`'s masked field is for credentials, not file paths or names. Slash arguments are whitespace-split, not shell syntax. Import joins the remaining words into one path (ordinary interior spaces work; quotes, `~`, variables, and globs are not expanded). Use the terminal CLI for values requiring shell quoting or exact repeated whitespace. Never put keys or credentials in a slash command; the input editor has history.
+Use the slash command for text and `showSelect` for finite choices. `/provider add` asks its address and model in a plain (unmasked) one-line field; `/login`'s masked field is for credentials. Slash arguments are whitespace-split, not shell syntax. Import joins the remaining words into one path (ordinary interior spaces work; quotes, `~`, variables, and globs are not expanded). Use the terminal CLI for values requiring shell quoting or exact repeated whitespace. Never put keys or credentials in a slash command; the input editor has history.
 
 ## Acceptance criteria
 

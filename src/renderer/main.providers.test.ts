@@ -7,7 +7,7 @@
  * login screen with no provider to pick.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { sourceFromTexts } from '../providers/wiring/cloneSource';
@@ -175,6 +175,8 @@ beforeEach(() => {
 });
 afterEach(async () => {
   const registry = await import('../config/providerRegistry');
+  // a test of the empty start took the 3.14.0 fixtures away (vitest.setup.ts): the next one runs on them again
+  registry.setBuiltInProvidersForTests((globalThis as Record<string, unknown>).__codeepTestBuiltInProviders as Parameters<typeof registry.setBuiltInProvidersForTests>[0]);
   registry.resetProviderSource();
   const config = await import('../config/index');
   for (const key of SAVED) if (savedConfig[key] !== undefined) config.config.set(key, savedConfig[key] as never);
@@ -206,16 +208,14 @@ describe('the TUI: the source is chosen before any key is loaded', () => {
 
   // Re-pinned in step 3.6a: with no providers.json the launch MIGRATES (the temporary rule of 3.5b1 "no file = the built-in set" is gone). The file holds the 24 templates (nothing was
   // set in this configuration), the key of the saved provider is asked for at the address of the file (the same as the template's), and the welcome block says once that it was created.
-  it('with no providers.json the migration creates it first: the 24 providers, the key of the saved provider at its address, and one line in the welcome block', async () => {
-    const { config, registry } = await launch();
-    const one = world.loads.find((l) => l.call === 'loadApiKey');
-    expect(registry.providerIds()).toHaveLength(24);
-    expect(JSON.parse(readFileSync(providersFile(), 'utf8')).providers).toHaveLength(24);
-    expect(one?.args).toEqual([config.config.get('provider'), config.keyOriginOf(config.config.get('provider'))]);
-    expect(String(one?.args[1])).toMatch(/^https:\/\//);
-    expect(count(welcome(), `Codeep 4 created ${providersFile()} with the 24 built-in providers`)).toBe(1);
-    expect(stderr.join('')).not.toContain('Codeep 4 created');
-    expect(stdout.join('')).not.toContain('Codeep 4 created');
+  it('Codeep 4 as shipped, with no providers.json and nothing of Codeep 3 to carry: no file, no key loaded, and the TUI asks for a provider (/provider add)', async () => {
+    before = (registry) => registry.setBuiltInProvidersForTests(null);
+    const { registry } = await launch('--yolo'); // no folder question: the start goes straight to its last step
+    expect(registry.providerIds()).toEqual([]);
+    expect(existsSync(providersFile())).toBe(false);
+    expect(world.loads.filter((l) => l.call === 'loadApiKey')).toEqual([]);
+    await vi.waitFor(() => expect(called('showSelect').some((c) => c.args[0] === 'Add a provider')).toBe(true));
+    expect(welcome()).not.toContain('Codeep 4 created');
   });
 
   const openPicker = (args: string[] = []): Promise<void> => (ui.options!.onCommand as (cmd: string, args: string[]) => Promise<void>)('provider', args);

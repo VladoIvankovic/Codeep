@@ -55,11 +55,11 @@ vi.mock('../config/index', async (importOriginal) => ({
 import { runAgent, resetAgentToolsNoticeForTests, NO_ANSWER_NUDGE } from './agent';
 import { config } from '../config/index';
 import { sourceOfElements } from '../config/providerFile';
-import { migratedElements } from '../config/providerMigration';
+import { legacyWithChatAddress } from '../providers/__fixtures__/legacySource';
 import { resetProviderSource, setProviderSource } from '../config/providerRegistry';
 
 /** openai behind a LiteLLM proxy, as the providers file holds it (step 3.6a O6: until then OPENAI_BASE_URL did this; the variable is not followed any more). */
-const litellmFile = (): void => setProviderSource(sourceOfElements(migratedElements({ openaiBaseUrl: 'https://litellm.internal/v1' }).elements));
+const litellmFile = (): void => setProviderSource(sourceOfElements(legacyWithChatAddress('openai', 'https://litellm.internal/v1')));
 
 type Item = Record<string, unknown>;
 type Req = { url: string; body: Record<string, unknown> };

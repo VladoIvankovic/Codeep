@@ -72,7 +72,7 @@ const BUILTIN: AgentDef[] = [
     displayName: 'Researcher',
     description: 'Read-only explorer — digs through the codebase / web and returns a tight summary.',
     scope: 'builtin',
-    tools: ['read_file', 'search_code', 'list_files', 'find_files', 'web_search', 'web_read', 'fetch_url'],
+    tools: ['read_file', 'search_code', 'list_files', 'find_files', 'fetch_url'],
     prompt: `You are a research sub-agent. Your job is to investigate and report — never modify anything.
 - Explore the codebase (and the web when relevant) to answer the task precisely.
 - You CANNOT write or edit files or run commands — read and search only.

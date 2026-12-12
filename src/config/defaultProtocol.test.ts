@@ -9,7 +9,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config, keyOriginOf, reconcileSelection, setProvider } from './index';
-import { BUILT_IN_SOURCE, DECLARATION_ORDER, defaultStoredProtocol, offeredStoredProtocols, providerInfo, resetProviderSource, setProviderSource } from './providerRegistry';
+import { BUILT_IN_SOURCE, defaultStoredProtocol, offeredStoredProtocols, providerInfo, resetProviderSource, setProviderSource } from './providerRegistry';
+import { DECLARATION_ORDER } from '../providers/__fixtures__/legacySource';
 import type { ProviderSource } from './providerRegistry';
 import { coherentSelection } from './selection';
 import { resolveDelegateModel } from '../utils/agent';

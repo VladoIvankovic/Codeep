@@ -5,18 +5,15 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import {
-  BUILT_IN_SOURCE, contextWindowFor, DECLARATION_ORDER, DEFAULT_PROVIDER_ID, declaredProviders, defaultStoredProtocol, DISPLAY_ORDER, firstUsableProviderId, isFlatFee, listProviders,
-  MAX_CACHED_PROVIDERS, MAX_RESOLUTIONS_PER_PROVIDER, offeredStoredProtocols, outputLimitFor, protocolIdOf, providerFor, providerIds,
-  providerInfo, providerKind, registryStats, replacementFor, resetProviderSource, resolveFor, setProviderSource, storedProtocolId,
-} from './providerRegistry';
+import { BUILT_IN_SOURCE, contextWindowFor, DEFAULT_PROVIDER_ID, declaredProviders, defaultStoredProtocol, firstUsableProviderId, isFlatFee, listProviders, MAX_CACHED_PROVIDERS, MAX_RESOLUTIONS_PER_PROVIDER, offeredStoredProtocols, outputLimitFor, protocolIdOf, providerFor, providerIds, providerInfo, providerKind, registryStats, replacementFor, resetProviderSource, resolveFor, setBuiltInProvidersForTests, setProviderSource, storedProtocolId } from './providerRegistry';
+import { DECLARATION_ORDER, DISPLAY_ORDER } from '../providers/__fixtures__/legacySource';
 import type { ProviderSource } from './providerRegistry';
-import { LEGACY_PROVIDER_IDS } from './legacyTemplates/generate';
-import { getProviderList, legacyCatalogueForGolden } from './providers';
+import { LEGACY_PROVIDER_IDS } from '../providers/__fixtures__/legacyTemplates/generate';
+import { getProviderList, legacyCatalogueForGolden } from '../providers/__fixtures__/legacyCatalogue';
 import { parse, resolveModel } from '../providers';
 import type { ProviderConfig } from '../providers';
 
-const dir = fileURLToPath(new URL('./legacyTemplates/', import.meta.url));
+const dir = fileURLToPath(new URL('../providers/__fixtures__/legacyTemplates/', import.meta.url));
 const fileText = (id: string): string => readFileSync(`${dir}${id}.json`, 'utf8');
 
 afterEach(() => resetProviderSource());
@@ -711,7 +708,7 @@ describe('providerKind (step 3.3f K1, K12): the kind of a provider from the regi
   });
 });
 
-describe('firstUsableProviderId prefers the default provider (step 3.6a O3)', () => {
+describe('firstUsableProviderId: the first usable provider of the source', () => {
   afterEach(() => resetProviderSource());
   const textOf = (id: string, protocols: unknown[]): string => JSON.stringify({ schemaVersion: 1, providers: [{ id, name: id, protocols }] });
   const usable = [{ protocol: 'openai-chat', baseUrl: 'https://u.example/v1' }];
@@ -721,10 +718,10 @@ describe('firstUsableProviderId prefers the default provider (step 3.6a O3)', ()
     return { ids: () => order.map(([id]) => id), get: (id) => configs.get(id) ?? null };
   };
 
-  it('is z.ai when the source has it and it is usable, wherever it stands (a migrated file starts with anthropic)', () => {
-    expect(DEFAULT_PROVIDER_ID).toBe('z.ai');
+  it('Codeep 4 has no default provider: the first usable one of the file, whatever its id', () => {
+    expect(DEFAULT_PROVIDER_ID).toBe('');
     setProviderSource(sourceOf([['anthropic', usable], ['openai', usable], ['z.ai', usable]]));
-    expect(firstUsableProviderId()).toBe('z.ai');
+    expect(firstUsableProviderId()).toBe('anthropic');
   });
 
   it('else the first usable one in the order of the source: z.ai absent, or z.ai there but unusable (Responses only)', () => {
@@ -734,5 +731,33 @@ describe('firstUsableProviderId prefers the default provider (step 3.6a O3)', ()
     expect(firstUsableProviderId()).toBe('acme');
     setProviderSource(sourceOf([['z.ai', responsesOnly]]));
     expect(firstUsableProviderId()).toBeUndefined();
+  });
+});
+
+describe('Codeep 4 ships no providers: the built-in source is empty', () => {
+  afterEach(() => {
+    setBuiltInProvidersForTests((globalThis as Record<string, unknown>).__codeepTestBuiltInProviders as Parameters<typeof setBuiltInProvidersForTests>[0]);
+    resetProviderSource();
+  });
+
+  it('without a providers.json the registry knows no provider, no model and no default', () => {
+    setBuiltInProvidersForTests(null);
+    resetProviderSource();
+    expect(BUILT_IN_SOURCE.ids()).toEqual([]);
+    expect(providerIds()).toEqual([]);
+    expect(listProviders()).toEqual([]);
+    expect(firstUsableProviderId()).toBeUndefined();
+    expect(DEFAULT_PROVIDER_ID).toBe('');
+    for (const id of ['z.ai', 'openai', 'anthropic', 'ollama', 'custom', '']) {
+      expect(providerFor(id), id).toBeNull();
+      expect(providerInfo(id), id).toBeNull();
+    }
+  });
+
+  it('the program itself never fills it: only the test setup does (the fixtures of 3.14.0)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const text = readFileSync(new URL('./providerRegistry.ts', import.meta.url), 'utf8');
+    expect(text).not.toMatch(/^\s*(import|export)\b[^\n]*(__fixtures__|legacyTemplates)/m);
+    expect(text).not.toMatch(/(require|import)\(\s*['"`][^'"`]*(__fixtures__|legacyTemplates)/);
   });
 });

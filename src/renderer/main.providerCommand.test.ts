@@ -6,7 +6,7 @@
  * The harness (mocks of the TUI and of the key loaders) is the one of main.providers.test.ts.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { runLoginFlow } from './loginFlow';
@@ -162,6 +162,8 @@ beforeEach(() => {
 });
 afterEach(async () => {
   const registry = await import('../config/providerRegistry');
+  // a test of the empty start took the 3.14.0 fixtures away (vitest.setup.ts): the next one runs on them again
+  registry.setBuiltInProvidersForTests((globalThis as Record<string, unknown>).__codeepTestBuiltInProviders as Parameters<typeof registry.setBuiltInProvidersForTests>[0]);
   registry.resetProviderSource();
   const config = await import('../config/index');
   for (const key of SAVED) if (savedConfig[key] !== undefined) config.config.set(key, savedConfig[key] as never);
@@ -206,35 +208,28 @@ describe('codeep provider: through main()', () => {
     expect(stdout.join('')).toContain('codeep provider list  The providers of providers.json');
   });
 
-  // Re-pinned in step 3.6a (it pinned the 3.5b2 flow: `provider` created the file from the 24 templates in DECLARATION_ORDER, and the pickers lost the order of the 3.x menus).
-  // Now main() MIGRATES before the dispatch (3.5b2 review C-CV7): the file exists before the command runs, in DISPLAY_ORDER (decision O3), and the command only adds to it.
-  it('add --yes with no file: main() migrates first, so the command adds to the migrated file; the order of the 3.x menus (DISPLAY_ORDER) stays; the NEXT launch gives no start notice', async () => {
+  // Codeep 4 as shipped: no providers until the user adds one; main() still migrates before the dispatch (3.5b2 review C-CV7), and with nothing of Codeep 3 to carry writes nothing.
+  it('add --yes with no file and nothing of Codeep 3 to carry: the file is created with the one provider the user typed; the NEXT launch gives no start notice', async () => {
+    before = (registry) => registry.setBuiltInProvidersForTests(null);
     const first = await launch('provider', 'list');
-    const { DISPLAY_ORDER, DECLARATION_ORDER } = first.registry;
-    expect(stderr.join('')).toContain(`Codeep 4 created ${providersFile()} with the 24 built-in providers`);
-    expect(JSON.parse(readFileSync(providersFile(), 'utf8')).providers.map((p: { id: string }) => p.id)).toEqual([...DISPLAY_ORDER]);
-    expect(stdout.join('')).not.toContain('No providers file yet');
-    expect(first.registry.listProviders().map((p) => p.id)).toEqual([...DISPLAY_ORDER]);
+    expect(first.code).toBe(0);
+    expect(stderr.join('')).not.toContain('Codeep 4 created');
+    expect(existsSync(providersFile())).toBe(false);
+    expect(first.registry.listProviders()).toEqual([]);
     stdout.length = 0;
     stderr.length = 0;
     const { code } = await launch('provider', 'add', 'acme', '--name', 'Acme', '--url', 'https://acme.example/v1', '--yes');
     expect(code).toBe(0);
-    expect(stdout.join('')).not.toContain('Created ');
-    expect(stdout.join('')).toContain(`Added acme to ${providersFile()}.`);
-    expect(stderr.join('')).not.toContain('Codeep 4 created');
+    expect(stdout.join('')).toMatch(/Created \S*providers\.json\./); // the folder may print through /private (macOS tmpdir), as in the remove test
     const created = JSON.parse(readFileSync(providersFile(), 'utf8'));
-    expect(created.providers).toHaveLength(25);
+    expect(created.providers.map((p: { id: string }) => p.id)).toEqual(['acme']);
     stdout.length = 0;
     stderr.length = 0;
     const next = await launch('keys', 'list');
     expect(next.code).toBe(0);
     expect(stderr.join('')).toBe('');
-    expect(next.registry.providerIds()).toHaveLength(25);
-    // the order of the file: the 3.x menus, then the new one; the fallback provider stays z.ai (O3)
-    expect(next.registry.listProviders().map((p) => p.id)).toEqual([...DISPLAY_ORDER, 'acme']);
-    expect(next.registry.listProviders().map((p) => p.id)).not.toEqual([...DECLARATION_ORDER, 'acme']);
-    expect(next.registry.providerIds()[0]).toBe('anthropic');
-    expect(next.registry.firstUsableProviderId()).toBe('z.ai');
+    expect(next.registry.providerIds()).toEqual(['acme']);
+    expect(next.registry.firstUsableProviderId()).toBe('acme');
   });
 
   it('without --yes and without a terminal nothing is written (exit 1)', async () => {

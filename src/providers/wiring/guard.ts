@@ -153,11 +153,8 @@ export interface Violation {
 /** Paths (relative to the repo, forward slashes) that may use the old functions. */
 export function isOracle(relPath: string): boolean {
   return (
-    relPath === 'src/config/providers.ts' ||
     relPath === 'src/utils/tokenTracker.ts' ||
-    relPath === 'src/utils/catalogueExport.ts' ||
-    relPath.startsWith('src/config/legacyTemplates/') ||
-    relPath.startsWith('src/providers/golden/')
+    relPath.startsWith('src/providers/__fixtures__/')
   );
 }
 

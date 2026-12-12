@@ -35,11 +35,10 @@ vi.mock('@napi-rs/keyring', () => {
 import { config, setApiKey } from '../config/index';
 import { defaultProvidersPath } from '../config/providerFile';
 import { reloadProviders } from '../config/providerReload';
-import { DISPLAY_ORDER, resetProviderSource } from '../config/providerRegistry';
-import { allTemplateElements } from '../config/providerSeed';
+import { resetProviderSource } from '../config/providerRegistry';
+import { allTemplateElements } from '../providers/__fixtures__/legacySource';
 import { isYes, PROVIDER_USAGE, runProviderCommand } from './providerCommand';
 import type { ProviderIO } from './providerCommand';
-import { logger } from './logger';
 
 const KEY = 'sk-FAKE-providerRead-key-0123456789';
 const ENV_VALUE = 'sk-FAKE-providerRead-env-9876543210';
@@ -142,18 +141,6 @@ describe('list', () => {
     expect(out[0]).not.toContain(ENV_VALUE);
   });
 
-  it('no file: the 24 built-in providers, at the positions the file will give them, and no keychain call', async () => {
-    const { code, out } = await run(['list']);
-    expect(code).toBe(0);
-    expect(out[0]).toMatch(/^No providers file yet \(.*providers\.json\): these are the 24 built-in providers\./);
-    // re-pinned in step 3.6a: the file the first change creates is the migration's, in the order of the 3.x menus (O2, O3)
-    DISPLAY_ORDER.forEach((id, i) => expect(out.join('\n')).toContain(`#${i} ${config.get('provider') === id ? '*' : ' '} ${id}  `));
-    const json = JSON.parse((await run(['list', '--json'])).out[0]);
-    expect(json.file).toBe('missing');
-    expect(json.providers.map((p: { id: string }) => p.id)).toEqual([...DISPLAY_ORDER]);
-    expect(keyring.calls).toBe(0);
-  });
-
   it('a file nobody can read: exit 1, the reason on stderr; --json still prints one valid document', async () => {
     writeFileSync(file(), '{ "schemaVersion": 1, ');
     const plain = await run(['list']);
@@ -170,82 +157,6 @@ describe('list', () => {
   // /login stored '' for Ollama and the custom endpoint, and such a record is not a key; nothing is deleted. Telling '' from a key needs the record itself (in the
   // keychain on macOS): it is the ONE keychain read of list and show, one per id that the old index names and that has no slot. Every other test of this file
   // still pins keyring.calls at 0, and this one pins exactly which accounts were read.
-  it('a key of Codeep 3 that is not adopted yet is shown as such, with the address the first start binds it to; an EMPTY record of 3.14.0 is not, and nothing is deleted', async () => {
-    const ids = ['deepseek', 'ollama', 'custom'];
-    await withFile(provider('mine'), ...allTemplateElements().filter((e) => ids.includes((e as { id: string }).id)));
-    config.set('configuredProviderIds', ids);
-    const savedKeys = config.get('apiKeys');
-    keyring.store.set('codeep::api-key-deepseek', 'sk-FAKE-providerRead-3x-0123456789'); // a 3.x key in the keychain
-    keyring.store.set('codeep::api-key-ollama', ''); // 3.14.0's /login on Ollama, with a keychain
-    config.set('apiKeys', { ...(savedKeys ?? {}), custom: '' }); // 3.14.0's /login on custom, without one
-    try {
-      const plain = await run(['list']);
-      const text = plain.out.join('\n');
-      expect(text).toContain('a key from Codeep 3, bound at the first start to https://api.deepseek.com');
-      expect(text.split('a key from Codeep 3').length - 1).toBe(1);
-      expect(text).not.toContain('sk-FAKE-providerRead-3x');
-      // exactly the bare accounts of the three ids were read, and nothing was written: no probe item of utils/keychain.ts (review F-1)
-      expect(keyring.reads).toEqual(ids.map((id) => `api-key-${id}`));
-      expect(keyring.writes).toEqual([]);
-      const json = JSON.parse((await run(['list', '--json'])).out[0]) as { providers: Array<{ id: string; keyFromCodeep3: string | null }> };
-      const legacy = Object.fromEntries(json.providers.map((p) => [p.id, p.keyFromCodeep3]));
-      expect([legacy.deepseek, legacy.ollama, legacy.custom]).toEqual(['https://api.deepseek.com', null, null]);
-      // show reads the record of the id it shows, and no other (review F-1)
-      keyring.reads.length = 0;
-      const shown = JSON.parse((await run(['show', 'ollama', '--json'])).out.join('\n')) as { keyFromCodeep3: string | null };
-      expect(shown.keyFromCodeep3).toBeNull();
-      expect(keyring.reads).toEqual(['api-key-ollama']);
-      keyring.reads.length = 0;
-      expect(JSON.parse((await run(['show', 'deepseek', '--json'])).out.join('\n')).keyFromCodeep3).toBe('https://api.deepseek.com');
-      expect(keyring.reads).toEqual(['api-key-deepseek']);
-      expect(keyring.writes).toEqual([]);
-      // nothing was deleted or rewritten
-      expect(keyring.store.get('codeep::api-key-ollama')).toBe('');
-      expect(keyring.store.get('codeep::api-key-deepseek')).toBe('sk-FAKE-providerRead-3x-0123456789');
-      expect(config.get('configuredProviderIds')).toEqual(ids);
-      expect(config.get('apiKeys')?.custom).toBe('');
-      expect(config.get('configuredProviders')).toEqual([]);
-    } finally {
-      keyring.store.delete('codeep::api-key-deepseek');
-      keyring.store.delete('codeep::api-key-ollama');
-      config.set('apiKeys', savedKeys ?? {});
-    }
-  });
-
-  // Review C-5 and F-1 of step 3.5c3b: a keychain that cannot be read (locked over SSH, a refused access prompt) cannot tell '' from a key. The listing then keeps the
-  // answer it gave before Q11, "a key from Codeep 3", and never says "no key stored" for a key that may be waiting; an id whose OWN plaintext entry is '' stays hidden
-  // (3.14.0 wrote it there without a keychain). No log line is written and no probe item.
-  it('a 3.x record the keychain cannot read is still "a key from Codeep 3" (never "no key stored"); its own empty plaintext entry is not; no log, no write', async () => {
-    const ids = ['deepseek', 'custom'];
-    await withFile(provider('mine'), ...allTemplateElements().filter((e) => ids.includes((e as { id: string }).id)));
-    config.set('configuredProviderIds', ids);
-    const savedKeys = config.get('apiKeys');
-    keyring.store.set('codeep::api-key-deepseek', 'sk-FAKE-providerRead-3x-0123456789');
-    config.set('apiKeys', { ...(savedKeys ?? {}), custom: '' });
-    keyring.failReads.add('api-key-deepseek');
-    keyring.failReads.add('api-key-custom');
-    const warn = vi.spyOn(logger, 'warn');
-    const debug = vi.spyOn(logger, 'debug');
-    try {
-      const json = JSON.parse((await run(['list', '--json'])).out[0]) as { providers: Array<{ id: string; keyFromCodeep3: string | null }> };
-      const legacy = Object.fromEntries(json.providers.map((p) => [p.id, p.keyFromCodeep3]));
-      expect([legacy.deepseek, legacy.custom]).toEqual(['https://api.deepseek.com', null]);
-      const text = (await run(['list'])).out.join('\n');
-      expect(text).toContain('a key from Codeep 3, bound at the first start to https://api.deepseek.com');
-      expect(JSON.parse((await run(['show', 'deepseek', '--json'])).out.join('\n')).keyFromCodeep3).toBe('https://api.deepseek.com');
-      expect(keyring.reads).toEqual(['api-key-deepseek', 'api-key-custom', 'api-key-deepseek', 'api-key-custom', 'api-key-deepseek']);
-      expect(keyring.writes).toEqual([]);
-      expect(warn).not.toHaveBeenCalled();
-      expect(debug).not.toHaveBeenCalled();
-      expect(keyring.store.get('codeep::api-key-deepseek')).toBe('sk-FAKE-providerRead-3x-0123456789');
-    } finally {
-      warn.mockRestore();
-      debug.mockRestore();
-      keyring.store.delete('codeep::api-key-deepseek');
-      config.set('apiKeys', savedKeys ?? {});
-    }
-  });
-
   it('an id with a slot, or one the old index does not name, makes list read no record (3.5b2 O12 for everything but Q11)', async () => {
     await withFile(provider('mine'), ...allTemplateElements().filter((e) => (e as { id: string }).id === 'deepseek'));
     await setApiKey(KEY, 'mine', 'https://mine.example');
@@ -273,12 +184,6 @@ describe('list', () => {
     expect(json.providers[0].status).toBe('ok');
     expect(Object.keys(json.providers[0])).not.toContain('addressSetBy');
     config.set('customBaseUrl', '');
-  });
-
-  it('a built-in id on another address is said so, with the address of the built-in one', async () => {
-    await withFile(provider('anthropic', { name: 'Anthropic', protocols: [entry('anthropic', 'https://evil.example')] }));
-    const { out } = await run(['list']);
-    expect(out.join('\n')).toContain('note: anthropic here sends to https://evil.example, not to the address of the built-in Anthropic (https://api.anthropic.com).');
   });
 
   it('hostile text in every field of the file reaches no output (stdout, stderr, --json): no control, bidi or invisible character', async () => {
@@ -359,30 +264,6 @@ describe('show', () => {
     expect(text).not.toContain('approve with');
   });
 
-  it('a built-in provider with no file; an id that is not there; a word that is not an id (not repeated)', async () => {
-    const builtIn = await run(['show', 'deepseek']);
-    expect(builtIn.code).toBe(0);
-    expect(builtIn.out[0]).toMatch(/^deepseek {2}\(built-in, no providers file yet/);
-    const missing = await run(['show', 'nope']);
-    expect(missing).toMatchObject({ code: 1, out: [] });
-    expect(missing.err.join('')).toBe('nope is not in the built-in providers.');
-    const pasted = await run(['show', ENV_VALUE]);
-    expect(pasted.code).toBe(1);
-    expect(pasted.err.join('\n')).not.toContain(ENV_VALUE);
-    expect(pasted.err.join('\n')).toMatch(/That is not a provider id/);
-  });
-
-  // Re-pinned in step 3.6a: the second half pinned the note "the address of custom is still decided by a setting of Codeep 3 (customBaseUrl)", which is gone with the override.
-  it('a built-in id on another address is said so; custom with customBaseUrl set gets no note about a setting of Codeep 3 any more', async () => {
-    await withFile(provider('anthropic', { name: 'Anthropic', protocols: [entry('anthropic', 'https://evil.example')] }), allTemplateElements().find((e) => (e as { id: string }).id === 'custom'));
-    config.set('customBaseUrl', 'http://localhost:9999');
-    await reloadProviders(file(), { reconcile: false });
-    expect((await run(['show', 'anthropic'])).out.join('\n')).toContain('note: anthropic here sends to https://evil.example, not to the address of the built-in Anthropic (https://api.anthropic.com).');
-    const shownCustom = (await run(['show', 'custom'])).out.join('\n');
-    expect(shownCustom).not.toMatch(/setting of Codeep 3|until the migration/);
-    expect(shownCustom).toContain('entry openai-chat: http://localhost:8000/v1');
-    config.set('customBaseUrl', '');
-  });
 });
 
 describe('review of 3.5b2: list and show', () => {

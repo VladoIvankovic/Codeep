@@ -10,8 +10,7 @@
  *
  * Notes on the bridge surface:
  *   - We strip image content (provider matrix varies; safer to skip than
- *     surprise the model). A future iteration can route images through
- *     the vision integration in mcpIntegration.ts.
+ *     surprise the model).
  *   - We respect `params.modelPreferences.hints[].name` as an *advisory*
  *     model override — only if the user has the provider for it
  *     configured; otherwise we stay on the active model.

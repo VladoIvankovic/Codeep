@@ -8,14 +8,14 @@
  *
  * Two sources of approval (decision L5):
  *   (a) AUTOMATIC: `id` is a BUILT-IN template, `origin` is one of the origins of the protocols of THAT template and the variable is in
- *       the `envKey` of THAT template. It is computed from the built-in source (`BUILT_IN_SOURCE`), NEVER from the provider the registry
+ *       the `envKey` of THAT template. It is computed from the starter entries (config/providerSeed.ts), NEVER from the provider the registry
  *       answers with now: a file that says `id: anthropic, baseUrl: https://evil.example` must not approve its own origin (step 3.5).
  *   (b) PERSISTENT: a triple in the list `approvedEnvKeys` of the standard configuration (objects `{id, origin, variable}`, never a
  *       joined string, so an id or a variable cannot be spliced into another triple). This file only reads and edits a list it is
  *       given; where the list lives, and that it is not read from a configuration inside a project, is config/index.ts and configStore.ts.
  * A different origin or a different variable is a NEW triple. Nothing here reads the environment, the disk or the network.
  */
-import { BUILT_IN_SOURCE } from './providerRegistry';
+import { starterConfig } from './providerSeed';
 import { isPlainOrigin, isSlotId, originOf } from './keyOrigin';
 
 export interface ApprovedTriple {
@@ -38,7 +38,7 @@ function templateOf(id: string): Template | null {
   if (templates.has(id)) return templates.get(id) ?? null;
   let found: Template | null = null;
   try {
-    const provider = BUILT_IN_SOURCE.get(id);
+    const provider = starterConfig(id);
     if (provider !== null && provider.id === id) {
       const origins = new Set<string>();
       for (const entry of provider.protocols) {

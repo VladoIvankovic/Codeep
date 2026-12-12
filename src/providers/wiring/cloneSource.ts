@@ -8,8 +8,8 @@
  *
  * Nothing here imports vitest or a caller; src/providers/wiring/clone.ts and cloneSuite.ts use it.
  */
-import { LEGACY_TEMPLATE_TEXTS } from '../../config/legacyTemplates/bundle';
-import { DECLARATION_ORDER, DISPLAY_ORDER } from '../../config/providerRegistry';
+import { LEGACY_TEMPLATE_TEXTS } from '../__fixtures__/legacyTemplates/bundle';
+import { DECLARATION_ORDER, DISPLAY_ORDER } from '../__fixtures__/legacySource';
 import type { EnumerableProviderSource } from '../../config/providerRegistry';
 import { parse } from '../index';
 import type { ProviderConfig } from '../index';

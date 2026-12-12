@@ -7,9 +7,8 @@ vi.mock('../config/configStore', async (importOriginal) => ({
   configStoreKind: vi.fn(() => store.kind),
 }));
 
-import { config, getApiKey, isEnvApproved, listApprovedEnvKeys, loadApiKey } from '../config/index';
+import { config, getApiKey, listApprovedEnvKeys } from '../config/index';
 import { envApprovalNotice, KEYS_USAGE, runKeysCommand } from './keysCommand';
-import { approveCommand } from '../config/keyApproval';
 import type { KeysIO } from './keysCommand';
 import { sourceOfElements } from '../config/providerFile';
 import { migratedElements } from '../config/providerMigration';
@@ -47,23 +46,6 @@ function proxyFile(): void {
 }
 
 describe('codeep keys approve / revoke / list (decisions L5, L8)', () => {
-  it('approve writes the triple to the configuration, prints it back and never the value; then the variable supplies the key for THAT address only', async () => {
-    process.env.OPENAI_API_KEY = SECRET;
-    proxyFile();
-    expect(getApiKey('openai', PROXY)).toBe(''); // not approved: the variable is not read for a proxy
-    const run = io();
-    expect(await runKeysCommand(['approve', 'openai', `${PROXY}/v1/ignored`, 'OPENAI_API_KEY'], run.io)).toBe(0);
-    expect(run.out).toEqual([`Approved: openai ${PROXY} OPENAI_API_KEY`]);
-    expect(run.err).toEqual([]);
-    expect(listApprovedEnvKeys()).toEqual([{ id: 'openai', origin: PROXY, variable: 'OPENAI_API_KEY' }]);
-    expect(isEnvApproved('openai', PROXY, 'OPENAI_API_KEY')).toBe(true);
-    expect(getApiKey('openai', PROXY)).toBe(SECRET);
-    // another origin, another variable, another provider: new triples
-    expect(getApiKey('openai', 'http://other.example.test')).toBe('');
-    expect(isEnvApproved('openai', PROXY, 'ANTHROPIC_API_KEY')).toBe(false);
-    expect(isEnvApproved('custom', PROXY, 'OPENAI_API_KEY')).toBe(false);
-    expect([...run.out, ...run.err].join('\n')).not.toContain(SECRET);
-  });
 
   it('approve refuses a variable the provider does not read, even a well-formed one that is set', async () => {
     process.env.OPENAI_API_KEY = SECRET;
@@ -133,15 +115,6 @@ describe('codeep keys approve / revoke / list (decisions L5, L8)', () => {
     expect(text).toBe('The third word is not the name of an environment variable (capital letters, digits and underscores).');
   });
 
-  it('a built-in provider at its own address is approved already: nothing is written, and it cannot be revoked', async () => {
-    const run = io();
-    expect(await runKeysCommand(['approve', 'openai', 'https://api.openai.com/v1', 'OPENAI_API_KEY'], run.io)).toBe(0);
-    expect(run.out[0]).toMatch(/^Already approved without asking: openai https:\/\/api\.openai\.com OPENAI_API_KEY/);
-    expect(listApprovedEnvKeys()).toEqual([]);
-    const again = io();
-    expect(await runKeysCommand(['revoke', 'openai', 'https://api.openai.com', 'OPENAI_API_KEY'], again.io)).toBe(1);
-    expect(again.err[0]).toMatch(/needs no approval and cannot be revoked/);
-  });
 
   it('revoke removes exactly that triple; a triple that was never approved changes nothing', async () => {
     await runKeysCommand(['approve', 'openai', PROXY, 'OPENAI_API_KEY'], io().io);
@@ -172,34 +145,7 @@ describe('codeep keys approve / revoke / list (decisions L5, L8)', () => {
     expect(getApiKey('openai', PROXY)).toBe('');
   });
 
-  it('list prints the approvals and, for a provider whose variable is set but not approved, the command that approves it - never a value', async () => {
-    await runKeysCommand(['approve', 'z.ai', PROXY, 'ZAI_API_KEY'], io().io);
-    process.env.OPENAI_API_KEY = SECRET;
-    proxyFile();
-    const run = io();
-    expect(await runKeysCommand(['list'], run.io)).toBe(0);
-    const text = run.out.join('\n');
-    expect(text).toContain(`z.ai ${PROXY} ZAI_API_KEY`);
-    expect(text).toContain(`codeep keys approve openai ${PROXY} OPENAI_API_KEY`);
-    expect(text).not.toContain(SECRET);
-    expect(await runKeysCommand([], io().io)).toBe(0);
-  });
 
-  it('list never prints a variable VALUE, also for an APPROVED triple whose variable is set (review K-1): the exact output is pinned, so a masked or truncated print fails too', async () => {
-    // The approved line is the branch that once printed nothing but names; the variable is set to a sentinel so any print of it, whole or in part, shows.
-    process.env.OPENAI_API_KEY = SECRET;
-    proxyFile();
-    await runKeysCommand(['approve', 'openai', PROXY, 'OPENAI_API_KEY'], io().io);
-    const run = io();
-    expect(await runKeysCommand(['list'], run.io)).toBe(0);
-    expect(run.out).toEqual([
-      'Approved by you (provider, address, variable):',
-      `  openai ${PROXY} OPENAI_API_KEY`,
-      'A built-in provider reads its own variables at its own address without approval.',
-    ]);
-    expect(run.err).toEqual([]);
-    expect([...run.out, ...run.err].join('\n')).not.toContain(SECRET.slice(0, 8));
-  });
 
   it('unknown words and --help print the usage', async () => {
     const run = io();
@@ -213,17 +159,6 @@ describe('codeep keys approve / revoke / list (decisions L5, L8)', () => {
 });
 
 describe('the notice at start (decisions L8, L16)', () => {
-  it('names the exact command, for the ACTIVE provider and its address only, and never the value', async () => {
-    process.env.OPENAI_API_KEY = SECRET;
-    proxyFile();
-    process.env.ANTHROPIC_API_KEY = 'sk-FAKE-anthropic-0123456789';
-    const notice = envApprovalNotice('openai');
-    expect(notice).toBe(`OPENAI_API_KEY is set but is not approved for ${PROXY}. Approve it with \`${approveCommand('openai', PROXY, 'OPENAI_API_KEY')}\`, or run /login to store a key for this address.`);
-    expect(notice).not.toContain(SECRET);
-    // anthropic is at its own address: approved, nothing to say; a provider with no variable set has nothing to say
-    expect(envApprovalNotice('anthropic')).toBeNull();
-    expect(envApprovalNotice('deepseek')).toBeNull();
-  });
 
   it('says nothing once the triple is approved, for a provider with no address, or when no variable is set', async () => {
     expect(envApprovalNotice('openai')).toBeNull();
@@ -235,11 +170,4 @@ describe('the notice at start (decisions L8, L16)', () => {
     expect(envApprovalNotice('constructor')).toBeNull();
   });
 
-  it('an approved variable is used by loadApiKey for the proxy as well (one resolver)', async () => {
-    process.env.OPENAI_API_KEY = SECRET;
-    proxyFile();
-    expect(await loadApiKey('openai', PROXY)).toBe('');
-    await runKeysCommand(['approve', 'openai', PROXY, 'OPENAI_API_KEY'], io().io);
-    expect(await loadApiKey('openai', PROXY)).toBe(SECRET);
-  });
 });

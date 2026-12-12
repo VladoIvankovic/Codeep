@@ -5,10 +5,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyProfile, config, getCurrentProvider, reconcileSelection, setProvider } from './index';
 import type { Profile } from './index';
-import {
-  BUILT_IN_SOURCE, DECLARATION_ORDER, UNUSABLE_RESPONSES_ONLY, declaredProviders, defaultStoredProtocol, firstUsableProviderId, listProviders, offeredStoredProtocols, providerInfo, resetProviderSource,
-  setProviderSource,
-} from './providerRegistry';
+import { BUILT_IN_SOURCE, UNUSABLE_RESPONSES_ONLY, declaredProviders, defaultStoredProtocol, firstUsableProviderId, listProviders, offeredStoredProtocols, providerInfo, resetProviderSource, setProviderSource } from './providerRegistry';
+import { DECLARATION_ORDER } from '../providers/__fixtures__/legacySource';
 import { coherentSelection } from './selection';
 import { sourceFromTexts } from '../providers/wiring/cloneSource';
 
