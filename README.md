@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="promo/sources/tui-current.png" alt="Codeep terminal UI with agent timeline, changed files, checks, and resource estimates" width="1000">
+  <img src="promo/sources/tui-v4.png" alt="Codeep in the terminal: the agent fixes an empty-cart crash in checkout.ts, the test run passes, and Deep Bot marks the run verified" width="700">
 </p>
 
 <p align="center">
