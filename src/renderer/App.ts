@@ -40,6 +40,7 @@ import {
   type LoginProvider,
   type SessionItem,
 } from './handlers';
+import { reviewLines, type ActionReview, type ReviewRow } from './components/ActionReview';
 import { drawSessions, matchingSessions } from './components/SessionPicker';
 import { loginNoteLines } from './components/LoginPanel';
 import clipboardy from 'clipboardy';
@@ -95,6 +96,7 @@ export interface Message {
 }
 
 export interface ConfirmOptions {
+  review?: ActionReview;
   title: string;
   message: string[];
   /** The subject of this decision on the one-line prompt (raw display text, never an action). */
@@ -1824,7 +1826,7 @@ export class App {
       permissionOpen: this.permissionOpen,
       sessionPickerOpen: this.sessionPickerOpen,
       sessionPickerItemCount: this.sessionPickerItems.length,
-      confirmMessageCount: this.confirmOptions?.message.length ?? 0,
+      confirmMessageCount: (this.confirmOptions?.message.length ?? 0) + (this.confirmOptions?.review?.rows.length ?? 0),
       statusOpen: this.statusOpen,
       helpOpen: this.helpOpen,
       exportOpen: this.exportOpen,
@@ -2294,19 +2296,28 @@ export class App {
     let y = startY;
     
     const available = this.screen.getSize().height - startY;
-    const lines = this.confirmOptions.message.flatMap(line => wrapCells(showControlsInline(line), width));
+    const { review, message } = this.confirmOptions;
+    const lines: ReviewRow[] = [];
+    message.forEach((line, i) => {
+      // Keep the consent question (including Telegram availability) last.
+      if (review && i === message.length - 1) lines.push(...reviewLines(review.rows, width));
+      for (const text of wrapCells(showControlsInline(line), width)) lines.push({ text, tone: 'detail' });
+    });
     const compact = available < lines.length + 5;
-    const body = compact ? lines.filter(line => line !== '') : lines;
+    const body = compact ? lines.filter(line => line.text !== '') : lines;
     // Keep the decision and keys visible. Long details can be paged without
     // changing the selected answer; resizing clamps back onto a real page.
     const pageRows = Math.max(1, available - 3);
     const pages = Math.max(1, Math.ceil(body.length / pageRows));
     this.confirmPage = Math.min(this.confirmPage, pages - 1);
-    if (!compact) this.screen.horizontalLine(y++, '─', PRIMARY_COLOR);
+    if (!compact) this.screen.horizontalLine(y++, '─', palette.separator);
     const pageHint = pages > 1 ? ` · ↑↓ ${this.confirmPage + 1}/${pages}` : '';
-    this.screen.writeLine(y++, truncateMiddle(showControlsInline(this.confirmOptions.title), width - stringWidth(pageHint)) + pageHint, PRIMARY_COLOR + style.bold);
+    const title = review ? review.label : showControlsInline(this.confirmOptions.title);
+    this.screen.writeLine(y++, truncateMiddle(title, width - stringWidth(pageHint)) + pageHint,
+      (review ? palette.warning : PRIMARY_COLOR) + style.bold);
+    const tones = { detail: '', warning: palette.warning, remove: PRIMARY_COLOR, add: palette.tileTeal };
     for (const line of body.slice(this.confirmPage * pageRows, (this.confirmPage + 1) * pageRows)) {
-      this.screen.writeLine(y++, line, fg.white);
+      this.screen.writeLine(y++, line.text, tones[line.tone]);
     }
     if (!compact) y++;
     const yesLabel = showControlsInline(this.confirmOptions.confirmLabel || 'Yes');
@@ -2828,47 +2839,29 @@ export class App {
    * Render inline permission dialog
    */
   private renderInlinePermission(startY: number, width: number): void {
+    const compact = width < 66;
     const options = [
-      { level: 'read', label: 'Read Only', desc: 'AI can read files, no modifications' },
-      { level: 'write', label: 'Read & Write', desc: 'AI can read and modify files (Agent mode)' },
-      { level: 'none', label: 'No Access', desc: 'Chat without project context' },
+      ['Read Only', compact ? 'View files only' : 'Read files without changing them'],
+      ['Read & Write', compact ? 'Allow edits' : 'Read and change files with Agent mode'],
+      ['No Access', compact ? 'Chat only' : 'Chat without the project files'],
     ];
-    
     let y = startY;
-    
-    // Separator line
-    this.screen.horizontalLine(y++, '─', PRIMARY_COLOR);
-    
-    // Title
+    this.screen.horizontalLine(y++, '─', palette.separator);
     this.screen.writeLine(y++, 'Folder Access', PRIMARY_COLOR + style.bold);
-    
-    // Project path
-    const displayPath = truncateMiddle(showControlsInline(this.permissionPath), width - 9);
-    this.screen.writeLine(y++, `Project: ${displayPath}`, palette.path);
-    
-    // Description
-    const desc = this.permissionIsProject ? 'This looks like a project folder.' : 'Grant access to enable AI assistance.';
+    const path = truncateMiddle(showControlsInline(this.permissionPath), width - 9);
+    this.screen.writeLine(y++, `Project: ${path}`, palette.path);
     if (this.screen.getSize().height - startY >= 9) {
-      this.screen.writeLine(y++, desc, fg.white);
+      this.screen.writeLine(y++, this.permissionIsProject ? 'Choose access for this project.' : 'Choose access for this folder.', palette.secondaryText);
       y++;
     }
-    
-    // Options
-    for (let i = 0; i < options.length; i++) {
-      const opt = options[i];
-      const isSelected = i === this.permissionIndex;
-      const prefix = isSelected ? '► ' : '  ';
-      
-      const labelStyle = isSelected ? PRIMARY_COLOR + style.bold : '';
-      this.screen.write(2, y, prefix + opt.label.padEnd(16), labelStyle);
-      this.screen.write(22, y, opt.desc, fg.gray);
-      y++;
-    }
-    
-    // Footer
-    this.screen.writeLine(y, '↑↓ navigate • Enter select • Esc skip', fg.gray);
+    options.forEach(([label, detail], i) => {
+      const active = this.permissionIndex === i;
+      this.screen.write(2, y, (active ? '► ' : '  ') + label, active ? PRIMARY_COLOR + style.bold : '');
+      this.screen.write(20, y++, detail, i === 1 ? palette.warning : active ? style.bold : palette.secondaryText);
+    });
+    this.screen.writeLine(y, '↑↓ navigate • Enter select • Esc skip', palette.hint);
   }
-  
+
   /**
    * Render inline paste info below status bar
    */

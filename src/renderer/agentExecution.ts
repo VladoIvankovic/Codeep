@@ -22,6 +22,7 @@ import { trustBearingWrite, forgetHooksDirectory, type TrustBearingWrite } from 
 import { shellCommandEnv } from '../utils/shell';
 import { wrapCells } from './layout';
 import { stripAnsi } from './ansi';
+import { actionReview } from './components/ActionReview';
 import { showControls, showControlsInline } from '../utils/controlChars';
 import type { VerifyResult } from '../utils/verify';
 import { safeText } from '../providers/util';
@@ -94,11 +95,12 @@ export function requestToolConfirmation(
   // No quickAnswer: approving an agent's action takes Enter.
   app.showConfirm({
     title: '⚠️  Confirm Action',
+    review: actionReview(tool, parameters),
     target,
     message: [
-      `The agent wants to execute:`,
+      `  Tool · ${showControlsInline(tool)}`,
       '',
-      `  ${showControlsInline(tool)}`,
+      '  Target',
       ...wrapConfirmTarget(target, (process.stdout.columns || 80) - 4).map(line => `  ${line}`),
       '',
       'Allow this action?',
@@ -428,11 +430,12 @@ export async function executeAgentTask(
         answer: new Promise<PermissionOutcome | null>((resolve) => {
           app.showConfirm({
             title: '⚠️  Confirm Action',
+            review: actionReview(toolCall.tool, toolCall.parameters, !!trustBearing),
             target,
             message: [
-              'The agent wants to execute:',
+              `  Tool · ${showControlsInline(toolCall.tool)}`,
               '',
-              `  ${showControls(toolCall.tool)}`,
+              '  Target',
               ...targetLines,
               // What the file does, not that it is "sensitive": someone
               // deciding in one second needs the consequence, not a label.

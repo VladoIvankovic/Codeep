@@ -246,3 +246,21 @@ describe('a key meant for the question before', () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 });
+
+it('pages an edit without granting access or changing the default answer', async () => {
+  const { app, internals, send, later, drawn } = startApp();
+  const onConfirm = vi.fn(), onCancel = vi.fn();
+  app.showConfirm({
+    title: 'Confirm Action', message: ['edit_file', 'Allow this action?'],
+    review: { label: 'Replace text', rows: Array.from({length: 60}, (_, i) => ({tone: 'add', text: 'line ' + i})) },
+    confirmLabel: 'Allow', cancelLabel: 'Deny', onConfirm, onCancel,
+  });
+  const first = await drawn();
+  expect(first).toContain('  + line 0');
+  later();
+  send('\x1b[B');
+  expect(await drawn()).not.toContain('  + line 0');
+  expect(internals.confirmSelection).toBe('no');
+  expect(onConfirm).not.toHaveBeenCalled();
+  expect(onCancel).not.toHaveBeenCalled();
+});
