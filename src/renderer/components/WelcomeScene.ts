@@ -24,7 +24,7 @@ function terrain(light: boolean) {
     if (!light && y < 9 && (x*37 + y*13) % 61 === 7) c = 7;
     if (y >= 7 && x > 12 - (y-7)*2) c = 2;
     if ((x-20)**2 + (y-9)**2 <= 59) c = 1;
-    if ((y === 10 && x > 5 && x < 22) || (y === 6 && x > 28 && x < 41)) c = 0;
+    if (y === 6 && x > 28 && x < 41) c = 0;
     if (y >= Math.min(9+Math.abs(x-12),12+Math.abs(x-23),7+Math.abs(x-37))) c = 3;
     if (y >= 14+Math.round(2*Math.cos(x*.41)) && x+y > 21) c = 4;
     if (y >= 18+Math.round(2*Math.sin(x*.31)) && x+y > 23) c = 5;
