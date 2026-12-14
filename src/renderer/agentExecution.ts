@@ -24,6 +24,7 @@ import { wrapCells } from './layout';
 import { stripAnsi } from './ansi';
 import { showControls, showControlsInline } from '../utils/controlChars';
 import type { VerifyResult } from '../utils/verify';
+import { safeText } from '../providers/util';
 import type { TimelineCheck } from './components/AgentTimeline';
 import { alwaysAllowLabel, sessionPermissionMemory } from '../utils/permissionScope';
 import { ProjectContext } from '../utils/project';
@@ -612,9 +613,18 @@ export async function executeAgentTask(
 
         const actionType = getActionType(toolName);
 
+        const { old_text: before, new_text: after } = toolCall.parameters;
+        // Keep only a bounded excerpt of a confirmed single-line replacement.
+        const change = result.success && actionType === 'edit'
+          && typeof before === 'string' && typeof after === 'string'
+          && !/[\r\n]/.test(before) && !/[\r\n]/.test(after)
+          ? { before: safeText(before, 200), after: safeText(after, 200) }
+          : undefined;
         app.recordAgentAction({
           type: actionType,
-          target,
+          target: target || String(toolCall.parameters.pattern ?? ''),
+          preview: dryRun,
+          change,
           result: result.success ? 'success' : 'error',
         });
       },

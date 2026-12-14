@@ -20,6 +20,7 @@ import {
   formatElapsed,
   truncateMiddle,
   type TimelineActivity,
+  type TimelineAction,
   type TimelineCheck,
   type TimelineStageStatus,
 } from './components/AgentTimeline';
@@ -215,7 +216,7 @@ export class App {
   private isAgentRunning = false;
   private agentIteration = 0;
   private agentMaxIterations = 0;
-  private agentActions: Array<{ type: string; target: string; result: string }> = [];
+  private agentActions: TimelineAction[] = [];
   private agentThinking = '';
   private agentWaitingForAI = false;
   /** Auto-verify's build/test checks are running. */
@@ -595,7 +596,7 @@ export class App {
    * used to go through updateAgentProgress(0, …), which set the step to 0: a
    * second tool in the same reply then ran under "step 0/50" and an empty bar.
    */
-  recordAgentAction(action: { type: string; target: string; result: string }): void {
+  recordAgentAction(action: TimelineAction): void {
     this.agentActions.push(action);
     this.scheduleRender();
   }
@@ -2032,16 +2033,16 @@ export class App {
       13,
       workspaceTop,
       truncateMiddle(task, Math.max(8, leftWidth - 15)),
-      fg.white,
+      style.bold,
     );
-    this.screen.horizontalLine(workspaceTop + 1, '─', fg.gray);
+    this.screen.write(0, workspaceTop + 1, '─'.repeat(leftWidth), palette.separator);
 
     this.screen.writeLine(workspaceTop + 2, '');
     this.screen.write(1, workspaceTop + 2, 'AGENT', PRIMARY_COLOR + style.bold);
     const runLabel = this.agentRunningChecks ? 'Verifying the changes'
       : this.agentWaitingForAI ? 'Choosing the next step'
       : 'Executing a tool';
-    this.screen.write(9, workspaceTop + 2, runLabel, fg.white);
+    this.screen.write(9, workspaceTop + 2, runLabel, style.bold);
     const stepLabel = this.agentMaxIterations > 0
       ? `step ${this.agentIteration}/${this.agentMaxIterations}`
       : `step ${this.agentIteration}`;
@@ -2049,97 +2050,51 @@ export class App {
       this.screen.write(leftWidth - stepLabel.length - 1, workspaceTop + 2, stepLabel, fg.gray);
     }
 
-    const expandedTimeline = workspaceBottom - workspaceTop >= 30;
-    let y = workspaceTop + 4;
-    if (expandedTimeline) {
-      this.screen.write(4, y, 'PLAN (HIGH LEVEL)', PRIMARY_COLOR + style.bold);
-      this.screen.write(22, y++, 'Inspect the relevant project context', fg.white);
-      this.screen.write(22, y++, 'Apply focused changes with permission checks', fg.white);
-      this.screen.write(22, y++, 'Run verification and summarize the result', fg.white);
-      this.screen.write(4, y, '─'.repeat(Math.max(8, leftWidth - 6)), fg.gray);
-      y += 2;
+    const activity = this.agentActivityLine(timeline.activity);
+    if (activity) {
+      this.screen.write(1, workspaceTop + 3, '◆', palette.warning);
+      this.screen.write(4, workspaceTop + 3, activity.head, style.bold);
+      const x = 5 + activity.head.length;
+      this.screen.write(x, workspaceTop + 3, truncateMiddle(safeText(activity.detail, 300), leftWidth - x - 2), palette.secondaryText);
     }
 
+    let y = workspaceTop + 5;
     for (const stage of timeline.stages) {
-      if (y + 1 > workspaceBottom) break;
-      const marker = stage.status === 'done' ? '●' : stage.status === 'active' ? '◆' : '○';
-      const markerStyle = this.timelineStatusStyle(stage.status);
-      this.screen.write(1, y, marker, markerStyle);
-      this.screen.write(2, y + 1, '│', stage.status === 'pending' ? fg.gray : markerStyle);
-      if (expandedTimeline && y + 2 <= workspaceBottom) {
-        this.screen.write(2, y + 2, '│', stage.status === 'pending' ? fg.gray : markerStyle);
-      }
-      this.screen.write(4, y, stage.id.padEnd(8), markerStyle + (stage.status === 'active' ? style.bold : ''));
-      this.screen.write(
-        13,
-        y,
-        truncateMiddle(stage.summary, Math.max(8, leftWidth - 24)),
-        stage.status === 'pending' ? fg.gray : fg.white,
-      );
-      const stateLabel = stage.status;
-      if (leftWidth > 50) {
-        this.screen.write(leftWidth - stateLabel.length - 1, y, stateLabel, markerStyle);
-      }
-      this.screen.write(
-        13,
-        y + 1,
-        truncateMiddle(stage.detail, Math.max(8, leftWidth - 16)),
-        fg.gray,
-      );
-      y += expandedTimeline ? 3 : 2;
+      const marker = { done: '●', active: '◆', pending: '○', failed: '×', incomplete: '!' }[stage.status];
+      const ink = this.timelineStatusStyle(stage.status);
+      this.screen.write(1, y, marker, ink);
+      this.screen.write(4, y, stage.id, ink + (stage.status === 'active' ? style.bold : ''));
+      this.screen.write(13, y, truncateMiddle(stage.detail, leftWidth - 26),
+        stage.status === 'pending' ? palette.hint : '');
+      this.screen.write(leftWidth - stage.status.length - 1, y++, stage.status, ink);
+    }
 
-      if (stage.status === 'active' && y + 2 <= workspaceBottom) {
-        const activity = this.agentActivityLine(timeline.activity);
-        if (activity) {
-          this.screen.write(13, y, activity.head, PRIMARY_COLOR);
-          this.screen.write(
-            13 + activity.head.length + 1,
-            y,
-            activity.isTool
-              ? formatActionTarget(activity.detail, Math.max(12, leftWidth - activity.head.length - 17))
-              : activity.detail,
-            fg.white,
-          );
-          y++;
-        }
-        if (this.agentMaxIterations > 0) {
-          const barWidth = Math.max(8, Math.min(36, leftWidth - 28));
-          const bar = agentProgressBar(this.agentIteration, this.agentMaxIterations, barWidth);
-          const percent = `${Math.round(timeline.progress * 100)}%`;
-          this.screen.write(13, y, percent.padStart(4), palette.warning);
-          this.screen.write(19, y, bar, palette.warning);
-          y++;
-        }
-        if (expandedTimeline && y + 3 <= workspaceBottom) {
-          this.screen.write(13, y, 'RECENT ACTIVITY', PRIMARY_COLOR + style.bold);
-          this.screen.write(
-            29,
-            y,
-            '─'.repeat(Math.max(4, leftWidth - 31)),
-            fg.gray,
-          );
-          y++;
-
-          const recentActivity = this.agentLog.slice(-3);
-          if (recentActivity.length === 0) {
-            this.screen.write(13, y++, 'Waiting for the first completed action', fg.gray);
-          } else {
-            for (const entry of recentActivity) {
-              if (y > workspaceBottom) break;
-              const isError = entry.startsWith('✗') || entry.startsWith('!');
-              const isActive = entry.startsWith('◆');
-              const entryStyle = isError ? fg.red : isActive ? PRIMARY_COLOR : palette.success;
-              this.screen.write(13, y, entry.slice(0, 1), entryStyle + style.bold);
-              this.screen.write(
-                15,
-                y++,
-                truncateMiddle(entry.slice(2), Math.max(8, leftWidth - 17)),
-                isActive ? fg.white : fg.gray,
-              );
-            }
-          }
-          y++;
-        }
+    y++;
+    this.screen.write(1, y, 'ACTIVITY', PRIMARY_COLOR + style.bold);
+    this.screen.write(11, y++, '─'.repeat(leftWidth - 13), palette.separator);
+    if (!this.agentActions.length) {
+      this.screen.write(4, y, 'Waiting for the first completed action', palette.hint);
+    }
+    // Fit whole entries from newest to oldest, then paint in execution order.
+    let room = workspaceBottom - y + 1;
+    let first = this.agentActions.length;
+    while (first > 0) {
+      const cost = this.agentActions[first - 1].change ? 3 : 1;
+      if (cost > room) break;
+      room -= cost;
+      first--;
+    }
+    for (const action of this.agentActions.slice(first)) {
+      const ok = action.result === 'success';
+      const label = action.type === 'command' ? 'Run' : action.type.charAt(0).toUpperCase() + action.type.slice(1);
+      const title = action.preview ? 'Preview ' + label : label;
+      this.screen.write(1, y, ok ? '✓' : '✗', ok ? palette.success : fg.red);
+      this.screen.write(4, y, title, style.bold);
+      const x = Math.max(13, title.length + 5);
+      this.screen.write(x, y++, truncateMiddle(safeText(action.target, 300), leftWidth - x - 2), palette.secondaryText);
+      if (action.change) {
+        this.screen.write(x, y++, '− ' + truncateMiddle(action.change.before, leftWidth - x - 4), palette.primary);
+        this.screen.write(x, y++, '+ ' + truncateMiddle(action.change.after, leftWidth - x - 4), palette.success);
       }
     }
 
@@ -2174,7 +2129,7 @@ export class App {
 
     this.screen.write(x, y++, `FILES (${timeline.files.length})`, PRIMARY_COLOR + style.bold);
     if (timeline.files.length === 0) {
-      this.screen.write(x, y++, 'No file changes yet', fg.gray);
+      this.screen.write(x, y++, 'No file changes yet', palette.hint);
     } else {
       for (const file of timeline.files.slice(-6)) {
         if (y > bottom - 7) break;
@@ -2185,7 +2140,7 @@ export class App {
           x + 2,
           y++,
           formatActionTarget(file.target, contentWidth - 2),
-          file.result === 'error' ? fg.red : fg.white,
+          file.result === 'error' ? fg.red : '',
         );
       }
     }
@@ -2195,14 +2150,14 @@ export class App {
       this.screen.write(x, y++, 'CHECKS', PRIMARY_COLOR + style.bold);
       if (timeline.checks.length === 0) {
         const activeCheck = timeline.activity?.kind === 'checks' ? 'Running checks' : 'No checks recorded';
-        this.screen.write(x, y++, activeCheck, timeline.currentStage === 'VERIFY' ? fg.yellow : fg.gray);
+        this.screen.write(x, y++, activeCheck, timeline.currentStage === 'VERIFY' ? fg.yellow : palette.hint);
       } else {
         for (const check of timeline.checks.slice(-3)) {
           if (y > bottom - 3) break;
           const symbol = check.result === 'passed' ? '✓' : check.result === 'failed' ? '!' : '·';
           const color = check.result === 'passed' ? palette.success : check.result === 'failed' ? fg.red : palette.warning;
           this.screen.write(x, y, symbol, color + style.bold);
-          this.screen.write(x + 2, y++, truncateMiddle(`${check.target}: ${check.result}`, contentWidth - 2), fg.white);
+          this.screen.write(x + 2, y++, truncateMiddle(`${check.target}: ${check.result}`, contentWidth - 2), '');
         }
       }
     }
@@ -2214,11 +2169,11 @@ export class App {
       this.screen.write(x, contextY, 'CONTEXT', PRIMARY_COLOR + style.bold);
       if (contextY + 1 <= bottom) {
         const project = status.projectPath.split('/').filter(Boolean).pop() || status.projectPath;
-        this.screen.write(x, contextY + 1, truncateMiddle(project, contentWidth), fg.white);
+        this.screen.write(x, contextY + 1, truncateMiddle(project, contentWidth), '');
       }
       if (contextY + 2 <= bottom) {
         const branch = status.branch ? `branch ${status.branch}` : `${status.provider} · ${status.model}`;
-        this.screen.write(x, contextY + 2, truncateMiddle(branch, contentWidth), fg.gray);
+        this.screen.write(x, contextY + 2, truncateMiddle(branch, contentWidth), palette.hint);
       }
     }
   }
@@ -2249,15 +2204,15 @@ export class App {
    */
   private agentActivityLine(
     activity: TimelineActivity | null,
-  ): { head: string; detail: string; isTool: boolean } | null {
+  ): { head: string; detail: string } | null {
     if (!activity) return null;
     if (activity.kind === 'tool') {
       if (!activity.target) return null;
-      return { head: `${getActionLabel(activity.type)}:`, detail: activity.target, isTool: true };
+      return { head: `${getActionLabel(activity.type)}:`, detail: activity.target };
     }
     const waited = formatElapsed(Date.now() - (this.agentPhaseStartedAt ?? Date.now()));
     const head = activity.kind === 'checks' ? 'Running checks ·' : 'Waiting for the model ·';
-    return { head, detail: waited, isTool: false };
+    return { head, detail: waited };
   }
 
   private currentAgentTask(): string {

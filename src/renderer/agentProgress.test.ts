@@ -288,6 +288,26 @@ describe('the agent screen while auto-verify runs the checks', () => {
   });
 });
 
+describe('Agent Run activity', () => {
+  it('only shows confirmed edits and keeps the code pair together on a short screen', async () => {
+    const app = makeApp();
+    let frame = '';
+    vi.mocked(runAgent).mockImplementationOnce(async (_task, _context, opts) => {
+      const failed = call('edit_file', { path: 'bad.ts', old_text: 'old', new_text: 'never applied' });
+      opts?.onToolResult?.({ ...ok(failed), success: false }, failed);
+      runTool(opts, call('edit_file', { path: 'cart.ts', old_text: 'sum()', new_text: 'sum(0)' }));
+      frame = timeline(app, 132, 26).join('\n');
+      return done;
+    });
+    await executeAgentTask('fix the cart', false, makeCtx(app));
+    expect(frame).toContain('FILES (1)');
+    expect(frame).toContain('bad.ts');
+    expect(frame).not.toContain('never applied');
+    expect(frame).toContain('− sum()');
+    expect(frame).toContain('+ sum(0)');
+  });
+});
+
 describe('the stages of a second request', () => {
   it('start again at PLAN, with none of the first request\'s files', async () => {
     const app = makeApp();

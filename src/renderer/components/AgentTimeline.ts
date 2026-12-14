@@ -7,6 +7,8 @@ export interface TimelineAction {
   type: string;
   target: string;
   result: string;
+  preview?: boolean;
+  change?: { before: string; after: string };
 }
 
 export interface TimelineStage {
@@ -120,7 +122,7 @@ export function buildAgentTimelineModel(args: {
   const readActions = args.actions.filter(action => READ_TYPES.has(action.type));
   const fileActions = args.actions.filter(
     (action): action is TimelineAction & { type: TimelineFile['type'] } =>
-      EDIT_TYPES.has(action.type),
+      EDIT_TYPES.has(action.type) && action.result === 'success',
   );
   const verifyStatus = runningChecks ? 'active' : checks.length === 0 ? 'pending'
     : checks.some(c => c.result === 'failed') ? 'failed'
@@ -156,7 +158,7 @@ export function buildAgentTimelineModel(args: {
       status: stageStatus('EDIT', fileActions.some(action => action.result === 'success')),
       summary: 'Apply focused changes to the workspace',
       detail: fileActions.length > 0
-        ? `${uniqueByTarget(fileActions).length} file${uniqueByTarget(fileActions).length === 1 ? '' : 's'} touched`
+        ? `${uniqueByTarget(fileActions).length} file${uniqueByTarget(fileActions).length === 1 ? '' : 's'} ${fileActions.some(action => action.preview) ? 'previewed' : 'changed'}`
         : 'No file changes yet',
     },
     {
