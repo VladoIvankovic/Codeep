@@ -40,6 +40,7 @@ import {
   type LoginProvider,
   type SessionItem,
 } from './handlers';
+import { expandedNotice } from './components/Notification';
 import { reviewLines, type ActionReview, type ReviewRow } from './components/ActionReview';
 import { drawSessions, matchingSessions } from './components/SessionPicker';
 import { compactLoginNotes, loginNoteLines } from './components/LoginPanel';
@@ -664,7 +665,7 @@ export class App {
       if (imageData) {
         this.notify('Image detected — sending to vision model...');
         this.options.onImagePaste(imageData).catch((err: Error) => {
-          this.notify(`Image error: ${err.message}`);
+          this.notifyWarn(`Image error: ${err.message}`);
         });
         return;
       }
@@ -680,7 +681,7 @@ export class App {
       }
     } catch (err) {
       const error = err as Error;
-      this.notify(`Clipboard error: ${error.message || 'unknown'}`);
+      this.notifyWarn(`Clipboard error: ${error.message || 'unknown'}`);
     }
   }
   
@@ -1913,8 +1914,14 @@ export class App {
       this.renderPersistentHeader(width);
     }
 
-    // Messages
-    const messagesHeight = Math.max(1, messagesEnd - messagesStart + 1);
+    // Transient details stay out of chat history and never cover a decision.
+    const chatRows = Math.max(1, messagesEnd - messagesStart + 1);
+    const notice = panel === 'chat' && !panelHeight && !this.yourTurn && !this.scrollOffset
+      ? expandedNotice(this.notification, this.notificationIsWarn, width, Math.min(7, chatRows - 2),
+          width - 2 - (this.options.yolo?.() ? YOLO_BADGE.length : 0))
+      : null;
+    const noticeRows = notice ? 1 + notice.lines.length + Number(!!notice.hint) : 0;
+    const messagesHeight = chatRows - noticeRows;
     const messagesToRender = this.getVisibleMessages(messagesHeight, width - 2);
     
     const state = this.botState();
@@ -1932,7 +1939,7 @@ export class App {
       drawSignature(this.screen, width, y, LOGO_LINES, state, false);
       y += BOT_ROWS + 1;
     } else if (roomForArt && width >= 60) {
-      drawBot(this.screen, 2, separatorLine - BOT_ROWS, state, this.spinnerFrame);
+      drawBot(this.screen, 2, separatorLine - noticeRows - BOT_ROWS, state, this.spinnerFrame);
     }
     for (const line of messagesToRender) {
       if (y > messagesEnd) break;
@@ -1947,6 +1954,13 @@ export class App {
     
     // writeRaw clears whole rows, so paint the right column last.
     if (scene) drawWelcomeScene(this.screen, width - SCENE_WIDTH - 2, messagesStart, state);
+    if (notice) {
+      const color = this.notificationIsWarn ? palette[this.notificationRole] : palette.primary;
+      let row = separatorLine - noticeRows;
+      this.screen.write(1, row++, (this.notificationIsWarn ? '!  ' : '·  ') + notice.title, color + style.bold);
+      for (const line of notice.lines) this.screen.write(4, row++, line);
+      if (notice.hint) this.screen.write(4, row, notice.hint, color);
+    }
     drawBotDivider(this.screen, separatorLine, state, this.yourTurn, this.spinnerFrame);
     
     // Input (don't render cursor when menu/settings is open)
@@ -1955,7 +1969,7 @@ export class App {
     
     
     // Status bar
-    this.renderStatusBar(statusLine, width, true);
+    this.renderStatusBar(statusLine, width, true, !!notice);
     
     // Inline menu renders BELOW status bar
     if (this.menuOpen && this.menuItems.length > 0) {
@@ -2343,35 +2357,46 @@ export class App {
     const available = this.screen.getSize().height - startY;
     const { review, message } = this.confirmOptions;
     const lines: ReviewRow[] = [];
-    message.forEach((line, i) => {
-      // Keep the consent question (including Telegram availability) last.
-      if (review && i === message.length - 1) lines.push(...reviewLines(review.rows, width));
+    // Only tool reviews guarantee a final consent question. Pin it when it
+    // fits, otherwise page every line so no part of the question is lost.
+    const details = review ? message.slice(0, -1) : message;
+    for (const line of details) {
       for (const text of wrapCells(showControlsInline(line), width)) lines.push({ text, tone: 'detail' });
-    });
-    const compact = available < lines.length + 5;
+    }
+    if (review) lines.push(...reviewLines(review.rows, width));
+    let question = review && message.length ? wrapCells(showControlsInline(message[message.length - 1]), width) : [];
+    if (question.length > available - 4) {
+      for (const text of question) lines.push({ text, tone: 'detail' });
+      question = [];
+    }
+
+    const compact = available < lines.length + question.length + 5;
     const body = compact ? lines.filter(line => line.text !== '') : lines;
-    // Keep the decision and keys visible. Long details can be paged without
-    // changing the selected answer; resizing clamps back onto a real page.
-    const pageRows = Math.max(1, available - 3);
+    const pageRows = Math.max(1, available - (compact ? 3 : 5) - question.length);
     const pages = Math.max(1, Math.ceil(body.length / pageRows));
     this.confirmPage = Math.min(this.confirmPage, pages - 1);
     if (!compact) this.screen.horizontalLine(y++, '─', palette.separator);
-    const pageHint = pages > 1 ? ` · ↑↓ ${this.confirmPage + 1}/${pages}` : '';
+    const pageHint = pages > 1 ? `↑↓ ${this.confirmPage + 1}/${pages}` : review ? 'Action review' : '';
     const title = review ? review.label : showControlsInline(this.confirmOptions.title);
-    this.screen.writeLine(y++, truncateMiddle(title, width - stringWidth(pageHint)) + pageHint,
+    const hint = pages > 1 || stringWidth(title) + pageHint.length + 6 <= width ? pageHint : '';
+    this.screen.write(2, y, truncateMiddle(title, width - hint.length - 5),
       (review ? palette.warning : PRIMARY_COLOR) + style.bold);
+    if (hint) this.screen.write(width - hint.length - 2, y, hint, palette.hint);
+    y++;
     const tones = { detail: '', warning: palette.warning, remove: PRIMARY_COLOR, add: palette.tileTeal };
     for (const line of body.slice(this.confirmPage * pageRows, (this.confirmPage + 1) * pageRows)) {
       this.screen.writeLine(y++, line.text, tones[line.tone]);
     }
-    if (!compact) y++;
+    // Keep controls in the same position even on a shorter last page.
+    y = startY + available - 2 - question.length;
+    for (const line of question) this.screen.writeLine(y++, stringWidth(line) <= width - 2 ? '  ' + line : line, style.bold);
     const yesLabel = showControlsInline(this.confirmOptions.confirmLabel || 'Yes');
     const noLabel = showControlsInline(this.confirmOptions.cancelLabel || 'No');
     const extraLabel = showControlsInline(this.confirmOptions.extraOption?.label || '');
 
-    const yesStyle   = this.confirmSelection === 'yes'   ? PRIMARY_COLOR + style.bold : fg.gray;
-    const noStyle    = this.confirmSelection === 'no'    ? PRIMARY_COLOR + style.bold : fg.gray;
-    const extraStyle = this.confirmSelection === 'extra' ? PRIMARY_COLOR + style.bold : fg.gray;
+    const yesStyle   = this.confirmSelection === 'yes'   ? PRIMARY_COLOR + style.bold : palette.secondaryText;
+    const noStyle    = this.confirmSelection === 'no'    ? PRIMARY_COLOR + style.bold : palette.secondaryText;
+    const extraStyle = this.confirmSelection === 'extra' ? PRIMARY_COLOR + style.bold : palette.secondaryText;
 
     const yesButton   = this.confirmSelection === 'yes'   ? `► ${yesLabel}` : `  ${yesLabel}`;
     const noButton    = this.confirmSelection === 'no'    ? `► ${noLabel}`  : `  ${noLabel}`;
@@ -2395,7 +2420,7 @@ export class App {
     const footer = confirmFooter(this.confirmOptions);
     this.screen.writeLine(y, footer.length <= width ? footer
       : this.confirmOptions.quickAnswer ? '←→ select · y/n quick · Enter · Esc'
-      : '←→ select · Enter confirm · Esc cancel', fg.gray);
+      : '←→ select · Enter confirm · Esc cancel', palette.hint);
   }
 
   /**
@@ -2796,24 +2821,29 @@ export class App {
     const compact = width < 66;
     const options = [
       ['Read Only', compact ? 'View files only' : 'Read files without changing them'],
-      ['Read & Write', compact ? 'Allow edits' : 'Read and change files with Agent mode'],
-      ['No Access', compact ? 'Chat only' : 'Chat without the project files'],
+      ['Read & Write', compact ? 'Allow edits' : 'Allow the agent to read and change files'],
+      ['No Access', compact ? 'Chat only' : 'Chat without sharing project files'],
     ];
+    const available = this.screen.getSize().height - startY;
     let y = startY;
     this.screen.horizontalLine(y++, '─', palette.separator);
-    this.screen.writeLine(y++, 'Folder Access', PRIMARY_COLOR + style.bold);
-    const path = truncateMiddle(showControlsInline(this.permissionPath), width - 9);
-    this.screen.writeLine(y++, `Project: ${path}`, palette.path);
-    if (this.screen.getSize().height - startY >= 9) {
-      this.screen.writeLine(y++, this.permissionIsProject ? 'Choose access for this project.' : 'Choose access for this folder.', palette.secondaryText);
-      y++;
-    }
+    this.screen.write(2, y, 'Folder Access', PRIMARY_COLOR + style.bold);
+    this.screen.write(width - 7, y++, `${this.permissionIndex + 1} / 3`, palette.hint);
+    const scope = this.permissionIsProject ? 'Project' : 'Folder';
+    this.screen.write(2, y, scope, palette.secondaryText);
+    this.screen.write(12, y++, truncateMiddle(showControlsInline(this.permissionPath), width - 14), palette.path);
+    if (available >= 9) y++;
     options.forEach(([label, detail], i) => {
       const active = this.permissionIndex === i;
-      this.screen.write(2, y, (active ? '► ' : '  ') + label, active ? PRIMARY_COLOR + style.bold : '');
+      if (active) this.screen.write(2, y, '❯', PRIMARY_COLOR);
+      this.screen.write(4, y, label, active ? PRIMARY_COLOR + style.bold : '');
       this.screen.write(20, y++, detail, i === 1 ? palette.warning : active ? style.bold : palette.secondaryText);
     });
-    this.screen.writeLine(y, '↑↓ navigate • Enter select • Esc skip', palette.hint);
+    const footer = startY + available - 1;
+    if (footer - y >= 2) {
+      this.screen.write(2, footer - 1, 'Only Read & Write allows file edits.', palette.secondaryText);
+    }
+    this.screen.write(2, footer, '↑↓ Move   Enter Select   Esc skip', palette.hint);
   }
 
   /**
@@ -2964,7 +2994,7 @@ export class App {
    * @param canScroll false when the caller renders instead of the transcript
    *   rather than above it, so there is nothing on screen for PgDn to move.
    */
-  private renderStatusBar(y: number, width: number, canScroll: boolean): void {
+  private renderStatusBar(y: number, width: number, canScroll: boolean, expanded = false): void {
     // Clear the line first
     this.screen.writeLine(y, '');
 
@@ -2978,11 +3008,11 @@ export class App {
       left = YOLO_BADGE.length;
     }
 
-    if (this.notification) {
+    if (this.notification && !expanded) {
       // Keep warning roles independently themeable; ordinary notices are informational.
       const notifColor = this.notificationIsWarn ? palette[this.notificationRole] : palette.path;
       const maxLen = width - 2 - left;
-      const msg = truncateNotification(this.notification, maxLen);
+      const msg = truncateNotification(showControlsInline(this.notification), maxLen);
       this.screen.write(left, y, notifColor + ' ' + msg + style.reset);
       return;
     }

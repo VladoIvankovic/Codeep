@@ -257,9 +257,12 @@ it('pages an edit without granting access or changing the default answer', async
   });
   const first = await drawn();
   expect(first).toContain('  + line 0');
+  expect(first).toContain('  Allow this action?');
   later();
   send('\x1b[B');
-  expect(await drawn()).not.toContain('  + line 0');
+  const second = await drawn();
+  expect(second).not.toContain('  + line 0');
+  expect(second).toContain('  Allow this action?');
   expect(internals.confirmSelection).toBe('no');
   expect(onConfirm).not.toHaveBeenCalled();
   expect(onCancel).not.toHaveBeenCalled();

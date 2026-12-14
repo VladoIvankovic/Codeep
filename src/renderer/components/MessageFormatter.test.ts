@@ -220,3 +220,37 @@ describe('formatMessage', () => {
     expect(texts.some(t => t.includes('Outro'))).toBe(true);
   });
 });
+
+describe('Responsive Markdown', () => {
+  it('aligns wide characters and keeps escaped and inline pipes inside cells', () => {
+    const rows = stripLines(formatTextLines([
+      '| File | Value |', '| --- | ---: |', '| 界 | `a | b` |', '| x\\|y | 12 |',
+    ].join('\n'), 38, '  ', ''));
+    expect(rows).toHaveLength(4);
+    expect(rows[1]).toContain('┼');
+    expect(rows[2]).toContain('a | b');
+    expect(rows[3]).toContain('x|y');
+    expect(new Set(rows.map(stringWidth)).size).toBe(1);
+  });
+
+  it('stacks wide tables without losing a value or its header', () => {
+    const rows = stripLines(formatTextLines('A|B|C|D|E|F\n---|---|---|---|---|---\n1|2|3|4|5|last', 38, '  ', ''));
+    expect(rows.slice(-2)).toEqual(['  F:', '  last']);
+  });
+
+  it('keeps multiline spans styled without exposing emphasis markers', () => {
+    for (const prefix of ['## ', '> ', '1. ', '- ', '']) {
+      const rows = stripLines(formatTextLines(prefix + '**' + '界'.repeat(50) + '**', 38, '  ', ''));
+      expect(rows.every(row => stringWidth(row) <= 38)).toBe(true);
+      expect(rows.join('')).not.toContain('**');
+      expect(rows.join('').match(/界/g)).toHaveLength(50);
+    }
+  });
+
+  it('keeps the language, block number and filename while streaming', () => {
+    const rows = stripLines(formatMessage('assistant', '```ts:src/very/long/nested/directory/total.ts\nlet x', 38, { current: 0 }, true));
+    const label = rows.find(row => row.includes('ts [1]'))!;
+    expect(label).toMatch(/….*total\.ts$/);
+    expect(stringWidth(label)).toBeLessThanOrEqual(38);
+  });
+});

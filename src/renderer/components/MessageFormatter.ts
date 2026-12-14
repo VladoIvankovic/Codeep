@@ -17,7 +17,7 @@
  * palette instead of being washed by the body colour.
  */
 
-import { charWidth, fg, style, stringWidth, visibleLength } from '../ansi';
+import { charWidth, elideMiddle, fg, style, stringWidth, visibleLength } from '../ansi';
 import { wrapCells, cutToCells } from '../layout';
 import { compactMark } from './mascot';
 import { SYNTAX, highlightCode } from '../highlight';
@@ -172,10 +172,113 @@ export function wordWrap(text: string, maxWidth: number): string[] {
 
 // ─── Text lines ───────────────────────────────────────────────────────────────
 
+// Wrap after parsing Markdown so spans can cross a row boundary. Each row
+// must carry its own styles because scrolling can hide the preceding row.
+function styledRows(value: string, room: number, base = '', inline = applyInlineMarkdown(value)): string[] {
+  const { formatted } = inline;
+  if (visibleLength(formatted) <= room) {
+    return [base + formatted.split(style.reset).join(style.reset + base) + style.reset];
+  }
+  const rows: string[] = [];
+  let active = base, row = base, used = 0;
+  const flush = () => {
+    rows.push(row + style.reset);
+    row = active;
+    used = 0;
+  };
+  for (const word of formatted.split(' ')) {
+    if (used && used + 1 + visibleLength(word) > room) flush();
+    if (used) { row += ' '; used++; }
+    for (const token of word.match(/\x1b\[[0-9;]*m|[\s\S]/gu) ?? []) {
+      if (token.startsWith('\x1b[')) {
+        active = token === style.reset ? base : active + token;
+        row += token === style.reset ? token + base : token;
+      } else {
+        const cells = charWidth(token);
+        if (used && used + cells > room) flush();
+        row += token;
+        used += cells;
+      }
+    }
+  }
+  flush();
+  return rows;
+}
+
+function tableCells(line: string): string[] {
+  const cells = [''];
+  let code = false;
+  const text = line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '');
+  for (const token of text.match(/\\\||[\s\S]/gu) ?? []) {
+    if (token === '`') code = !code;
+    if (token === '|' && !code) cells.push('');
+    else cells[cells.length - 1] += token === '\\|' ? '|' : token;
+  }
+  return cells.map(cell => cell.trim());
+}
+
+function tableAt(source: string[], start: number, room: number) {
+  const separator = source[start + 1];
+  if (!separator?.includes('|') || !/^[ |:\t-]+$/.test(separator)) return;
+  const rules = tableCells(separator);
+  if (rules.length < 2 || !rules.every(rule => /^:?-{3,}:?$/.test(rule))) return;
+  const header = tableCells(source[start]);
+  if (header.length !== rules.length) return;
+  const data = [header];
+  let end = start + 2;
+  while (source[end]?.includes('|')) {
+    const cells = tableCells(source[end]);
+    if (cells.length !== header.length) break;
+    data.push(cells);
+    end++;
+  }
+
+  const rows: string[] = [];
+  const space = room - 3 * (header.length - 1);
+  if (space < header.length * 5) {
+    // When columns would be unreadable, pair each value with its own heading.
+    for (const record of data.slice(1)) {
+      if (rows.length) rows.push('');
+      record.forEach((value, i) => {
+        rows.push(...styledRows(header[i] + ':', room, palette.heading + style.bold));
+        rows.push(...styledRows(value, room));
+      });
+    }
+    return rows.length ? { rows, end } : undefined;
+  }
+  const widths = header.map(() => 3);
+  for (const record of data) record.forEach((value, i) => {
+    widths[i] = Math.max(widths[i], visibleLength(applyInlineMarkdown(value).formatted));
+  });
+  // Cap the widest columns first, leaving short values on one line.
+  let remaining = space;
+  const order = widths.map((_, i) => i).sort((a, b) => widths[a] - widths[b]);
+  order.forEach((col, i) => {
+    widths[col] = Math.min(widths[col], Math.floor(remaining / (order.length - i)));
+    remaining -= widths[col];
+  });
+  const divider = palette.separator + ' │ ' + style.reset;
+  data.forEach((record, r) => {
+    const cells = record.map((value, i) => styledRows(value, widths[i], r ? '' : palette.heading + style.bold));
+    const height = Math.max(...cells.map(cell => cell.length));
+    for (let j = 0; j < height; j++) {
+      rows.push(cells.map((cell, i) => {
+        const value = cell[j] ?? '';
+        const pad = widths[i] - visibleLength(value);
+        const left = rules[i].endsWith(':') ? rules[i].startsWith(':') ? Math.floor(pad / 2) : pad : 0;
+        return ' '.repeat(left) + value + ' '.repeat(pad - left);
+      }).join(divider));
+    }
+    if (!r) rows.push(palette.separator + widths.map(w => '─'.repeat(w)).join('─┼─') + style.reset);
+  });
+  return { rows, end };
+}
+
 /**
  * Format a chunk of prose (text between code fences) into styled lines.
  *
  * Recognises, per line:
+ *   - pipe tables with a delimiter row
  *   - ATX headings (`#` … `######`)
  *   - horizontal rules (`---`, `***`, `___`)
  *   - blockquotes (`> …`, nestable)
@@ -203,16 +306,19 @@ export function formatTextLines(
     const prefixStyle = i === 0 ? firstStyle : '';
     const isRaw = i === 0 ? rawPrefix : false;
 
-    // Heading: ## or ### etc.
-    const headingMatch = line.match(/^(#{1,6})\s+(.+)$/);
-    if (headingMatch) {
-      const level = headingMatch[1].length;
-      const headingText = headingMatch[2];
-      const headingColor = level <= 2 ? palette.heading : palette.subheading;
-      lines.push({
-        text: prefix + headingColor + style.bold + headingText + '\x1b[0m',
-        style: prefixStyle,
-        raw: true,
+    const room = Math.max(2, maxWidth - Math.max(2, visibleLength(prefix)));
+    const table = line.includes('|') && tableAt(contentLines, i, room);
+    if (table) {
+      table.rows.forEach((row, j) => lines.push({ text: (j ? '  ' : prefix) + row, style: j ? '' : prefixStyle, raw: true }));
+      i = table.end - 1;
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,6})\s+(.+)$/);
+    if (heading) {
+      const color = heading[1].length <= 2 ? palette.heading : palette.subheading;
+      styledRows(heading[2], room, color + style.bold).forEach((row, j) => {
+        lines.push({ text: (j ? '  ' : prefix) + row, style: j ? '' : prefixStyle, raw: true });
       });
       continue;
     }
@@ -228,71 +334,28 @@ export function formatTextLines(
       continue;
     }
 
-    // Blockquote: `> text` — render with a left accent bar (PRIMARY_COLOR)
-    // and the body in a dimmer grey so it visually sits behind regular text.
-    // Strips one level of `> ` so nested quotes render with their own bar.
-    const quoteMatch = line.match(/^(\s*)>\s?(.*)$/);
-    if (quoteMatch) {
-      const indent = quoteMatch[1];
-      const quoteText = quoteMatch[2];
-      const { formatted, hasFormatting } = applyInlineMarkdown(quoteText);
-      const body = hasFormatting ? formatted : quoteText;
-      // Vertical bar + space, then dim grey body. Skip if the body is
-      // empty so an isolated `>` renders cleanly.
-      const barred = PRIMARY_COLOR + '│' + '\x1b[0m' + (body ? ' ' + palette.secondaryText + body + '\x1b[0m' : '');
-      lines.push({
-        text: prefix + indent + barred,
-        style: prefixStyle,
-        raw: true,
+    const quote = line.match(/^(\s*)>\s?(.*)$/);
+    const list = line.match(/^(\s*)([-*]|\d{1,9}\.)\s+(.+)$/);
+    if (quote || list) {
+      const indent = (quote?.[1] ?? list![1]).slice(0, Math.floor(room / 3));
+      const bullet = quote ? '│' : list![2].replace(/^[-*]$/, '▸');
+      const marker = indent + (quote ? PRIMARY_COLOR : palette.hint) + bullet + style.reset + ' ';
+      const body = quote ? quote[2] : list![3];
+      const size = visibleLength(marker);
+      styledRows(body, Math.max(2, room - size), quote ? palette.secondaryText : '').forEach((row, j) => {
+        lines.push({
+          text: (j ? '  ' : prefix) + (j && !quote ? ' '.repeat(size) : marker) + row,
+          style: j ? '' : prefixStyle, raw: true,
+        });
       });
       continue;
     }
 
-    // List items: - item or * item or numbered 1. item
-    const listMatch = line.match(/^(\s*)([-*]|\d+\.)\s+(.+)$/);
-    if (listMatch) {
-      const indent = listMatch[1];
-      const bullet = listMatch[2];
-      const content = listMatch[3];
-      const { formatted, hasFormatting } = applyInlineMarkdown(content);
-      const bulletChar = bullet === '-' || bullet === '*' ? '\u25b8' : bullet;
-      if (hasFormatting) {
-        lines.push({
-          text: prefix + indent + fg.gray + bulletChar + '\x1b[0m' + ' ' + formatted,
-          style: prefixStyle,
-          raw: true,
-        });
-      } else {
-        lines.push({
-          text: prefix + indent + bulletChar + ' ' + content,
-          style: prefixStyle,
-        });
-      }
-      continue;
-    }
-
-    // Regular text with possible inline markdown
-    const { formatted, hasFormatting } = applyInlineMarkdown(line);
-
-    if (hasFormatting) {
-      // Use original (no-ANSI) line to measure and wrap, then apply markdown per segment
-      if (stringWidth(line) > maxWidth - visibleLength(prefix)) {
-        const wrapped = wordWrap(line, maxWidth - visibleLength(prefix));
-        for (let j = 0; j < wrapped.length; j++) {
-          const { formatted: segFormatted } = applyInlineMarkdown(wrapped[j]);
-          lines.push({
-            text: (j === 0 ? prefix : '  ') + segFormatted,
-            style: j === 0 ? prefixStyle : '',
-            raw: true,
-          });
-        }
-      } else {
-        lines.push({
-          text: prefix + formatted,
-          style: prefixStyle,
-          raw: true,
-        });
-      }
+    const inline = applyInlineMarkdown(line);
+    if (inline.hasFormatting) {
+      styledRows(line, room, '', inline).forEach((row, j) => {
+        lines.push({ text: (j ? '  ' : prefix) + row, style: j ? '' : prefixStyle, raw: true });
+      });
     } else {
       // Plain text - word wrap as before
       if (stringWidth(line) > maxWidth - visibleLength(prefix)) {
@@ -354,6 +417,7 @@ export function formatCodeBlock(
   lang: string,
   maxWidth: number,
   blockNum?: number,
+  filename?: string,
 ): RenderedLine[] {
   const lines: RenderedLine[] = [];
   const codeLines = code.split('\n');
@@ -367,7 +431,10 @@ export function formatCodeBlock(
   const number = blockNum ? ` [${blockNum}]` : '';
   if (lang || blockNum) {
     const label = cutToCells(lang, maxWidth - 5 - number.length);
-    lines.push({ text: '  ╭─ ' + label + number, style: SYNTAX.codeLang + style.bold });
+    const title = '  ╭─ ' + label + number;
+    const remaining = maxWidth - stringWidth(title) - 3;
+    const file = filename && remaining >= 6 ? ' · ' + elideMiddle(filename, remaining) : '';
+    lines.push({ text: title + file, style: SYNTAX.codeLang + style.bold });
   }
 
   // Wrap source in terminal cells before highlighting. Continuations share
@@ -438,11 +505,10 @@ export function formatMessage(
 
     counter.current++;
     const rawLang = (match[1] || 'text').trim();
-    let lang = rawLang;
-    if (rawLang.includes(':') || rawLang.includes('.')) {
-      lang = rawLang.split('.').pop() || rawLang;
-    }
-    lines.push(...formatCodeBlock(match[2], lang, maxWidth, counter.current));
+    const tagged = rawLang.match(/^([\w+#-]+)(?::|\s+)(.+\.[\w-]+)$/);
+    const filename = tagged?.[2] ?? (rawLang.includes('.') ? rawLang : undefined);
+    const lang = tagged?.[1] ?? (filename ? filename.split('.').pop() : rawLang) ?? 'text';
+    lines.push(...formatCodeBlock(match[2], lang, maxWidth, counter.current, filename));
     lastIndex = match.index + match[0].length;
     if (content[lastIndex] === '\n') lastIndex++;
     isFirstLine = false;

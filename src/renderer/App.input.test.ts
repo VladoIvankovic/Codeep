@@ -254,6 +254,27 @@ describe('Chat frame and pickers', () => {
     return { app, rows, send };
   }
 
+  it('shows temporary recovery help without sending the notice to chat', () => {
+    const { app, rows } = chat(40, 10);
+    app.notifyWarn('Error: API key not configured');
+    const page = rows().join('\n');
+    expect(page).toContain('API key not configured');
+    expect(page).toContain('/login');
+    expect(app.getMessages()).toEqual([]);
+    app.notify('Saved');
+    expect(rows().join('\n')).not.toContain('/login');
+    expect(rows()[9]).toContain('Saved');
+  });
+
+  it('keeps the recovery command visible and escapes controls in provider notices', () => {
+    const { app, rows } = chat(40, 10);
+    app.notifyWarn('Error: Remote \x1b[8m rejected the request. ' + 'Detail. '.repeat(30) + 'Try /provider.');
+    const page = rows().join('\n');
+    expect(page).toContain('\\x1b[8m');
+    expect(page).toContain('/provider');
+    expect(page).not.toContain('/login');
+  });
+
   it('opens the command palette with / and keeps the selected command visible after scrolling', () => {
     const { rows, send } = chat(40, 10);
     send('/');
