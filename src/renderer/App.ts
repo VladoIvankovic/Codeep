@@ -11,6 +11,7 @@ import { charWidth, fg, stringWidth, style } from './ansi';
 import { getActionColor, formatActionTarget, getActionLabel } from './components/ActionFormatting';
 import { PRIMARY_COLOR, SPINNER_FRAMES, LOGO_LINES, spinnerTileStyle } from './components/uiConstants';
 import { onPaletteChange, palette } from './palette';
+import { drawWelcomeScene, fitsScene, SCENE_WIDTH } from './components/WelcomeScene';
 import { BOT_ROWS, compactMark, drawBot, drawBotDivider, drawSignature, type BotState, type RestingState } from './components/mascot';
 import { paintBootFrame } from './components/Intro';
 import { bottomPanelHeight, chatLayout, scrollWindow, formatTokenCount, statusBarRightHint, activePanel, computeInputDisplay, agentProgressBar, truncateNotification, shouldShowPasteDialog, buildPasteInfo, LOGIN_FIXED_ROWS, loginWindowRows, cutToCells, wrapCells, drawnProviderName, type LayoutSnapshot } from './layout';
@@ -1801,7 +1802,13 @@ export class App {
     // Art only uses leftover rows; never reduce the transcript window to fit it.
     const roomForArt = messagesHeight - messagesToRender.length >= BOT_ROWS + 1;
     let y = messagesStart;
-    if (welcome && roomForArt) {
+    const scene = welcome && fitsScene(width, messagesHeight, this.screen.colorDepth, messagesToRender);
+    if (scene) {
+      this.screen.write(2, y, 'Welcome to Codeep', style.bold);
+      this.screen.write(2, y + 1, 'What are we ', style.bold);
+      this.screen.write(14, y + 1, 'building today?', palette.primary + style.bold);
+      y += 3;
+    } else if (welcome && roomForArt) {
       drawSignature(this.screen, width, y, LOGO_LINES, state, false);
       y += BOT_ROWS + 1;
     } else if (roomForArt && width >= 60) {
@@ -1811,13 +1818,15 @@ export class App {
       if (y > messagesEnd) break;
       if (line.raw) {
         // Line contains pre-formatted ANSI codes (e.g., syntax highlighted code)
-        this.screen.writeRaw(y, line.text, line.style);
+        this.screen.writeRaw(y, scene && line === messagesToRender[0] ? '  ' + line.text : line.text, line.style);
       } else {
         this.screen.writeLine(y, line.text, line.style);
       }
       y++;
     }
     
+    // writeRaw clears whole rows, so paint the right column last.
+    if (scene) drawWelcomeScene(this.screen, width - SCENE_WIDTH - 2, messagesStart, state);
     drawBotDivider(this.screen, separatorLine, state, this.yourTurn);
     
     // Input (don't render cursor when menu/settings is open)
