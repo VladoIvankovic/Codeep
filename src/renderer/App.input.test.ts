@@ -242,7 +242,7 @@ describe('a /settings field and one read from the terminal', () => {
   });
 });
 
-describe('Deep Bot in the chat frame', () => {
+describe('Chat frame and pickers', () => {
   function chat(width: number, height: number) {
     const { app, internals, send } = startApp();
     const screen = internals.screen as unknown as { width: number; height: number; buffer: { char: string }[][] };
@@ -253,6 +253,34 @@ describe('Deep Bot in the chat frame', () => {
     };
     return { app, rows, send };
   }
+
+  it('opens the command palette with / and keeps the selected command visible after scrolling', () => {
+    const { rows, send } = chat(40, 10);
+    send('/');
+    expect(rows().join('\n')).toContain('Command palette');
+    for (let i = 0; i < 10; i++) send('\x1b[B');
+    const page = rows();
+    expect(page.join('\n')).toContain('11 / ');
+    expect(page.some(row => row.includes('❯') && row.includes('/'))).toBe(true);
+    expect(page[9]).toContain('Esc Close');
+  });
+
+  it('filters models by description, displays an empty state and keeps selection distinct from current', () => {
+    const { app, rows, send } = chat(100, 16);
+    const pick = vi.fn();
+    const items = [{ key: 'a', label: 'Alpha' }, { key: 'b', label: 'Beta', description: 'Coding' }];
+    app.showSelect('Select model', items, 'a', pick, 'model');
+    send('\x1b[B');
+    expect(rows().find(row => row.includes('Alpha'))).toContain('Current');
+    expect(rows().find(row => row.includes('❯') && row.includes('Beta'))).toContain('Coding');
+    send('z');
+    expect(rows().join('\n')).toContain('No matches');
+    send('\x7f');
+    send('c');
+    expect(rows().join('\n')).not.toContain('Alpha');
+    send('\r');
+    expect(pick).toHaveBeenCalledWith(items[1]);
+  });
 
   it('only uses spare space for welcome art; resizing never costs a notice or a shortcut', () => {
     const { app, rows } = chat(40, 10);

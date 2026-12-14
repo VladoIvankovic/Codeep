@@ -9,7 +9,8 @@
 // passed into render so this module doesn't import the registry itself.
 
 import type { Screen } from '../Screen';
-import { fg, style } from '../ansi';
+import { style, stringWidth } from '../ansi';
+import { cutToCells } from '../layout';
 import { PRIMARY_COLOR } from './uiConstants';
 import { palette } from '../palette';
 
@@ -108,49 +109,21 @@ export function renderCommandAutocomplete(
   descriptions: Record<string, string>,
 ): void {
   const items = state.items;
-  const maxVisible = Math.min(items.length, 8);
-
-  let y = startY;
-
-  // Separator line
-  screen.horizontalLine(y++, '─', PRIMARY_COLOR);
-
-  // Title
-  screen.writeLine(y++, 'Commands', PRIMARY_COLOR + style.bold);
-
-  // Items with descriptions
-  const visibleStart = Math.max(0, state.index - maxVisible + 1);
-  const visibleItems = items.slice(visibleStart, visibleStart + maxVisible);
-
-  for (let i = 0; i < visibleItems.length; i++) {
-    const item = visibleItems[i];
-    const actualIndex = visibleStart + i;
-    const isSelected = actualIndex === state.index;
-    const desc = descriptions[item] || '';
-
-    const prefix = isSelected ? '► ' : '  ';
-    const cmdText = ('/' + item).padEnd(18);
-
-    if (isSelected) {
-      screen.write(0, y, prefix, PRIMARY_COLOR);
-      screen.write(prefix.length, y, cmdText, PRIMARY_COLOR + style.bold);
-      screen.write(prefix.length + cmdText.length, y, desc, fg.white);
-    } else {
-      screen.write(0, y, prefix, '');
-      screen.write(prefix.length, y, cmdText, palette.success);
-      screen.write(prefix.length + cmdText.length, y, desc, fg.gray);
-    }
-    y++;
-  }
-
-  // Footer
-  const scrollInfo =
-    items.length > maxVisible
-      ? ` (${visibleStart + 1}-${visibleStart + visibleItems.length}/${items.length})`
-      : '';
-  screen.writeLine(
-    y,
-    `↑↓ navigate • Tab/Enter select • Esc cancel${scrollInfo}`,
-    fg.gray,
-  );
+  const { width, height } = screen.getSize();
+  const count = Math.min(items.length, 8, height - startY - 3);
+  if (count < 1) return;
+  const first = Math.max(0, Math.min(state.index - Math.floor(count / 2), items.length - count));
+  const counter = `${state.index + 1} / ${items.length}`;
+  screen.horizontalLine(startY, '─', palette.separator);
+  screen.write(2, startY + 1, 'Command palette', PRIMARY_COLOR + style.bold);
+  screen.write(width - counter.length - 2, startY + 1, counter, palette.hint);
+  const column = Math.min(Math.floor(width / 2), Math.max(20, ...items.map(name => stringWidth(name) + 7)));
+  items.slice(first, first + count).forEach((item, i) => {
+    const active = first + i === state.index;
+    const y = startY + 2 + i;
+    if (active) screen.write(2, y, '❯', PRIMARY_COLOR);
+    screen.write(4, y, cutToCells('/' + item, column - 5), active ? PRIMARY_COLOR + style.bold : palette.path);
+    screen.write(column, y, cutToCells(descriptions[item] ?? '', width - column - 1), active ? style.bold : palette.secondaryText);
+  });
+  screen.write(2, startY + 2 + count, '↑↓ Move   Tab/Enter Insert   Esc Close', palette.hint);
 }

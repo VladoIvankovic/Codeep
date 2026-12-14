@@ -277,7 +277,7 @@ export class App {
 
   // Inline menu state (renders below input/status)
   private menuOpen = false;
-  private setupMenu = false;
+  private menuKind?: 'server' | 'model';
   private setupField?: 'address' | 'model';
   private menuTitle = '';
   /** Filtered view shown to the user; derived from `menuItemsAll` + `menuFilter`. */
@@ -795,7 +795,7 @@ export class App {
       label,
     }));
     
-    this.setupMenu = false;
+    this.menuKind = undefined;
     this.menuTitle = title;
     this.menuItems = selectItems;
     this.menuCurrentValue = '';
@@ -1059,9 +1059,9 @@ export class App {
     items: SelectItem[],
     currentValue: string,
     callback: (item: SelectItem) => void,
-    setup?: 'server',
+    kind?: 'server' | 'model',
   ): void {
-    this.setupMenu = setup === 'server';
+    this.menuKind = kind;
     this.menuTitle = title;
     this.menuItemsAll = items;
     this.menuItems = items;
@@ -1757,10 +1757,16 @@ export class App {
     this.screen.clear();
 
     const panel = this.focusedPanel();
-    const setup = panel === 'menu' && this.setupMenu ? 'server'
+    const setup = panel === 'menu' && this.menuKind === 'server' ? 'server'
       : panel === 'login' && this.textPlain ? this.setupField : undefined;
     if (setup) {
       this.renderProviderSetup(setup, width, height);
+      this.screen.render();
+      return;
+    }
+
+    if (panel === 'menu' && this.menuKind === 'model') {
+      this.renderModelPicker(width, height);
       this.screen.render();
       return;
     }
@@ -1800,7 +1806,7 @@ export class App {
       mentionItemCount: this.mention.items.length,
     } satisfies LayoutSnapshot);
     // A question always keeps distinct rows for its badge, prompt and safety status.
-    const layout = chatLayout(height, this.yourTurn ? Math.min(height - 3, panelHeight) : panelHeight);
+    const layout = chatLayout(height, this.yourTurn || panel === 'autocomplete' ? Math.min(height - 3, panelHeight) : panelHeight);
     const headerHeight = width >= 60 && height >= 16 ? 2 : 0;
     const messagesStart = Math.min(layout.messagesEnd, headerHeight);
     const messagesEnd = layout.messagesEnd;
@@ -2450,6 +2456,39 @@ export class App {
     }
   }
   
+  private renderModelPicker(width: number, height: number): void {
+    const screen = this.screen;
+    const x = Math.max(2, Math.floor((width - 96) / 2));
+    const room = width - 2 * x;
+    const count = Math.min(12, height - 7, this.menuItems.length);
+    const top = Math.max(0, Math.floor((height - Math.min(12, this.menuItemsAll.length) - 7) / 2));
+    const first = Math.max(0, Math.min(this.menuIndex - Math.floor(count / 2), this.menuItems.length - count));
+    const counter = `${this.menuItems.length ? this.menuIndex + 1 : 0} / ${this.menuItems.length}`;
+    screen.showCursor(false);
+    screen.write(x, top, 'CODEEP', PRIMARY_COLOR + style.bold);
+    screen.write(x + 9, top, truncateMiddle(safeText(this.menuTitle), room - counter.length - 11), style.bold);
+    screen.write(x + room - counter.length, top, counter, palette.hint);
+    const query = this.menuFilter;
+    screen.write(x, top + 2, query ? '❯ ' + editFieldTail(safeText(query, query.length), room - 3) + '█' : '❯ Filter by name or description', query ? style.bold : palette.hint);
+    screen.write(x, top + 3, '─'.repeat(room), palette.separator);
+    const column = Math.floor(room * 0.53);
+    if (!count) screen.write(x, top + 4, 'No matches. Esc clears the filter.', palette.warning);
+    this.menuItems.slice(first, first + count).forEach((item, i) => {
+      const y = top + 4 + i;
+      const selected = first + i === this.menuIndex;
+      const current = item.key === this.menuCurrentValue;
+      const label = safeText(item.label, item.label.length);
+      const detail = room >= 68 && item.description && stringWidth(label) <= column - 4;
+      if (selected) screen.write(x, y, '❯', PRIMARY_COLOR);
+      screen.write(x + 2, y, truncateMiddle(label, detail ? column - 4 : room - 11), selected ? PRIMARY_COLOR + style.bold : '');
+      if (detail) screen.write(x + column, y, cutToCells(safeText(item.description ?? '', room), room - column - 9), palette.secondaryText);
+      if (current) screen.write(x + room - 7, y, 'Current', palette.success);
+    });
+    const footer = top + 5 + Math.max(1, count);
+    screen.write(x, footer, '─'.repeat(room), palette.separator);
+    screen.write(x, footer + 1, '↑↓ Move   Enter Select   Esc ' + (query ? 'Clear' : 'Close'), palette.hint);
+  }
+
   /** The three public fields only. Review and masked login keep their own panels. */
   private renderProviderSetup(step: 'server' | 'address' | 'model', width: number, height: number): void {
     const screen = this.screen;
@@ -2581,11 +2620,15 @@ export class App {
     
     let y = startY;
     
-    // Separator line
-    this.screen.horizontalLine(y++, '─', PRIMARY_COLOR);
-    
-    // Title
-    this.screen.writeLine(y++, 'Settings', PRIMARY_COLOR + style.bold);
+    this.screen.horizontalLine(y++, '─', palette.separator);
+    this.screen.writeLine(y, 'Settings', PRIMARY_COLOR + style.bold);
+    if (len) {
+      const counter = `${selected + 1} / ${len}`;
+      this.screen.write(width - counter.length - 2, y, counter, palette.hint);
+      if (this.settingsState.editing) this.screen.write(11, y, 'Editing', palette.path);
+      else if (width >= 72) this.screen.write(11, y, cutToCells(rows[selected].label, width - 25), style.bold);
+    }
+    y++;
     
     // Settings items
     let drawn = 0;
@@ -2596,7 +2639,7 @@ export class App {
       
       const prefix = isSelected ? '► ' : '  ';
       // where the value starts, in cells: the pointer, the label and ': '
-      const valueX = 4 + stringWidth(setting.label) + 2;
+      const valueX = 6 + stringWidth(setting.label);
       const editingThis = this.settingsState.editing && isSelected;
       // Hint for selected item: what its keys do (step 3.5c3a A7; a text row has nothing to toggle)
       const hint = setting.type === 'number' ? '(←/→ adjust)'
@@ -2631,7 +2674,7 @@ export class App {
         }
       }
 
-      const labelStyle = isSelected ? PRIMARY_COLOR + style.bold : fg.white;
+      const labelStyle = isSelected ? PRIMARY_COLOR + style.bold : '';
       // Teal reads the same for "being edited" (path) and "set" (success) in the default palette, so
       // editing is also underlined: it must not depend on the colour alone.
       const valueStyle = editingThis ? palette.path + style.underline : palette.success;
@@ -2652,7 +2695,9 @@ export class App {
 
     // Footer: the rows drawn, of how many (step 3.5c3a A7: it said (21-33/31) at the end of the list)
     const scrollInfo = len > maxVisible ? ` (${scrollOffset + 1}-${scrollOffset + drawn}/${len})` : '';
-    this.screen.writeLine(y, `↑↓ navigate • ←/→ adjust • Esc close${scrollInfo}`, fg.gray);
+    const keys = this.settingsState.editing ? 'Enter save • Esc cancel'
+      : width < 60 ? '↑↓ move • Esc close' : '↑↓ navigate • ←/→ adjust • Esc close';
+    this.screen.writeLine(y, keys + scrollInfo, palette.hint);
   }
   
   /**
@@ -2799,7 +2844,7 @@ export class App {
       const isSelected = i === this.permissionIndex;
       const prefix = isSelected ? '► ' : '  ';
       
-      const labelStyle = isSelected ? PRIMARY_COLOR + style.bold : fg.white;
+      const labelStyle = isSelected ? PRIMARY_COLOR + style.bold : '';
       this.screen.write(2, y, prefix + opt.label.padEnd(16), labelStyle);
       this.screen.write(22, y, opt.desc, fg.gray);
       y++;

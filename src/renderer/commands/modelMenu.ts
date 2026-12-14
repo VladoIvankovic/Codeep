@@ -109,7 +109,7 @@ export async function showModelMenu(ctx: AppCommandContext): Promise<void> {
     config.set('model', item.key);
     ctx.app.notify(`Model: ${item.key}`);
   });
-  const show = (items: MenuItem[]): void => ctx.app.showSelect(`Select ${name} model (${items.length})`, items, opened.model, pick);
+  const show = (items: MenuItem[]): void => ctx.app.showSelect(`Select ${name} model (${items.length})`, items, opened.model, pick, 'model');
   const listed = listedItems(info);
   // The request is the one the Ollama health check makes too (./modelListRequest.ts, step 3.5c2 O6): the selected entry, models.endpoint, the key loaded and
   // awaited first (O5), the recipe of SCHEMA 16.3, fetchModelList.

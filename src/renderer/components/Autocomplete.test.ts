@@ -28,10 +28,10 @@ describe('filterCommands', () => {
     expect(filterCommands('/status ', COMMANDS)).toBeNull();
   });
 
-  it('returns an empty list for a bare slash (no query yet)', () => {
+  it('opens the full command palette for a bare slash', () => {
     const out = filterCommands('/', COMMANDS);
     expect(out).not.toBeNull();
-    expect(out!.items).toEqual([]);
+    expect(out!.items).toEqual(COMMANDS);
   });
 
   it('prefix-matches case-insensitively', () => {
@@ -50,13 +50,9 @@ describe('filterCommands', () => {
     expect(out!.index).toBe(0);
   });
 
-  it('caps the result list at 8 items', () => {
-    // Build a command list where every entry shares a prefix so the cap
-    // actually binds. The filter must keep the first 8 in source order.
+  it('keeps matches beyond the visible window and ranks exact names first', () => {
     const many = Array.from({ length: 20 }, (_, i) => `s${i}`);
-    const out = filterCommands('/s', many);
-    expect(out!.items).toHaveLength(8);
-    expect(out!.items).toEqual(many.slice(0, 8));
+    expect(filterCommands('/s', [...many, 's'])!.items).toEqual(['s', ...many]);
   });
 
   it('returns an empty list when nothing matches', () => {

@@ -1,7 +1,7 @@
 /**
  * Autocomplete logic for the `/`-command picker.
  *
- * Extracted from `App.ts` so the filter rule (prefix match, 8-item cap,
+ * Extracted from `App.ts` so the filter rule (prefix match,
  * only triggered for command-shaped input) can be unit-tested without
  * the editor / render machinery.
  */
@@ -28,7 +28,7 @@ export interface AutocompleteResult {
  *   - Input must not contain a space (the user is still typing the
  *     command name, not an argument).
  *   - Match case-insensitively on the text after the `/`.
- *   - Cap at 8 results so the dropdown never grows past the panel.
+ *   - Keep every match. Only the visible window is capped.
  *
  * @param value   The raw editor value (e.g. `/h`, `/lo`, `/hel world`).
  * @param commands  The full command-name list (from `COMMAND_DESCRIPTIONS`).
@@ -44,18 +44,10 @@ export function filterCommands(
   }
 
   const query = value.slice(1).toLowerCase();
-  if (query.length === 0) {
-    // Empty query after the slash — the original App.ts code required
-    // `query.length > 0`, so an empty `/` keeps the dropdown closed.
-    return { items: [], index: 0 };
-  }
-
-  const items = commands
-    .filter((cmd) => cmd.startsWith(query))
-    .slice(0, 8);
-
-  if (items.length === 0) return { items: [], index: 0 };
-
+  const items = commands.filter(cmd => cmd.startsWith(query));
+  // An exact command wins over a longer name with the same prefix.
+  const exact = items.indexOf(query);
+  if (exact > 0) items.unshift(...items.splice(exact, 1));
   return { items, index: 0 };
 }
 
