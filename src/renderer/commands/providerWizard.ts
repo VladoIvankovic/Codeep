@@ -150,10 +150,10 @@ export function idFor(address: string, kind: string, taken: readonly string[]): 
 }
 
 /** Asks one plain line; resolves null on Esc, on a newer wizard or on a run. */
-function ask(ctx: AppCommandContext, signal: AbortSignal, prompt: string, initial: string): Promise<string | null> {
+function ask(ctx: AppCommandContext, signal: AbortSignal, step: 'address' | 'model', prompt: string, initial: string): Promise<string | null> {
   return new Promise(resolve => {
     if (signal.aborted || !ctx.app.showText) { resolve(null); return; }
-    ctx.app.showText(prompt, initial, value => resolve(signal.aborted || runIsGoing(ctx) ? null : value));
+    ctx.app.showText(prompt, initial, value => resolve(signal.aborted || runIsGoing(ctx) ? null : value), step);
   });
 }
 
@@ -166,12 +166,12 @@ async function addQuestions(ctx: AppCommandContext, signal: AbortSignal): Promis
     // showSelect does not call back on Esc: nothing waits on this promise but the questions after it
     ctx.app.showSelect('Add a provider', CONNECTIONS.map(c => ({ key: c.key, label: c.label, description: c.description })), '', item => {
       resolve(CONNECTIONS.find(c => c.key === item.key) ?? null);
-    });
+    }, 'server');
   });
   if (picked === null || signal.aborted || runIsGoing(ctx)) return;
-  const address = await ask(ctx, signal, 'Address of the API (its base URL, for most servers ending in /v1)', picked.address);
+  const address = await ask(ctx, signal, 'address', 'Address of the API (its base URL, for most servers ending in /v1)', picked.address);
   if (address === null || address === '' || address === picked.address && picked.address === 'https://') { if (address !== null) ctx.app.notify('Nothing was written: no address.'); return; }
-  const model = await ask(ctx, signal, 'Default model id (Enter to choose one later with /model)', '');
+  const model = await ask(ctx, signal, 'model', 'Default model id (Enter to choose one later with /model)', '');
   if (model === null) return;
   if (!stillSelected(opened)) { ctx.app.notify('Providers changed. Start /provider add again.'); return; }
   const kind = kindFor(address, picked.kind);

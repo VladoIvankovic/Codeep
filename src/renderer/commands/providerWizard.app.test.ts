@@ -17,7 +17,7 @@ function dimensions(width: number, height: number) {
   Object.defineProperty(process.stdout, 'rows', { configurable: true, value: height });
 }
 let running: App | undefined;
-function start(width: number, height: number) {
+function start(width: number, height: number, command = '/provider remove alpha') {
   writeFileSync(file, before);
   dimensions(width, height);
   let now = 100000;
@@ -41,7 +41,7 @@ function start(width: number, height: number) {
   app.start();
   running = app;
   const key = (s: string) => { now += QUESTION_ARM_MS + 1; ui.input.feed(s); };
-  key('/provider remove alpha\r');
+  key(command + '\r');
   return { app, ui, key, done: () => done, refresh, screen: () => ui.screen.buffer.map(row => row.map(c => c.char).join('')).join('\n') };
 }
 afterEach(async () => {
@@ -118,5 +118,38 @@ describe('native provider write confirmation', () => {
     expect(await h.done()).toBe(true);
     expect(readFileSync(file, 'utf8')).toBe(before);
     expect(h.refresh).not.toHaveBeenCalled();
+  });
+});
+
+describe('Provider setup', () => {
+  it.each([[40, 10], [92, 24]])('keeps fields separate from login at %i×%i', async (width, height) => {
+    const h = start(width, height, '/provider add');
+    await tick();
+    expect(h.screen()).toContain('Choose a server');
+    expect(h.screen()).toContain('Ollama on this computer');
+    if (width >= 92) expect(h.screen()).toContain('Local models, no key needed');
+    for (const char of 'ollama') h.key(char);
+    await tick();
+    expect(h.screen()).toContain('Filter: ollama');
+    h.key('\r');
+    await tick();
+    await tick();
+    expect(h.screen()).toContain('Enter the API base URL');
+    expect(h.screen()).toContain('http://localhost:11434/v1');
+    expect(h.screen()).toContain('No API keys here');
+    h.key('\r');
+    await tick();
+    await tick();
+    expect(h.screen()).toContain('Set a default model');
+    expect(h.screen()).toContain('Enter Review');
+    expect(h.screen()).not.toContain('Enter your API key');
+    h.key('\r');
+    await tick();
+    await tick();
+    expect(h.ui.confirmOptions).not.toBeNull();
+    expect(h.ui.confirmSelection).toBe('no');
+    h.key('\x1b');
+    await tick();
+    expect(readFileSync(file, 'utf8')).toBe(before);
   });
 });

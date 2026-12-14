@@ -277,6 +277,8 @@ export class App {
 
   // Inline menu state (renders below input/status)
   private menuOpen = false;
+  private setupMenu = false;
+  private setupField?: 'address' | 'model';
   private menuTitle = '';
   /** Filtered view shown to the user; derived from `menuItemsAll` + `menuFilter`. */
   private menuItems: SelectItem[] = [];
@@ -793,6 +795,7 @@ export class App {
       label,
     }));
     
+    this.setupMenu = false;
     this.menuTitle = title;
     this.menuItems = selectItems;
     this.menuCurrentValue = '';
@@ -1023,7 +1026,8 @@ export class App {
    * Ask for one plain line (an address, a model id), shown as typed and starting from `initial`. Enter gives the trimmed line ('' allowed), Esc gives null.
    * The same panel as showSecret, without the mask and the length check.
    */
-  showText(prompt: string, initial: string, callback: (value: string | null) => void): void {
+  showText(prompt: string, initial: string, callback: (value: string | null) => void, field?: 'address' | 'model'): void {
+    this.setupField = field;
     this.loginProviders = [{ id: 'text', name: prompt }];
     this.loginProviderIndex = 0;
     this.loginStep = 'apikey';
@@ -1054,8 +1058,10 @@ export class App {
     title: string,
     items: SelectItem[],
     currentValue: string,
-    callback: (item: SelectItem) => void
+    callback: (item: SelectItem) => void,
+    setup?: 'server',
   ): void {
+    this.setupMenu = setup === 'server';
     this.menuTitle = title;
     this.menuItemsAll = items;
     this.menuItems = items;
@@ -1108,12 +1114,8 @@ export class App {
     this.handleChatKey(event);
   }
   
-  /**
-   * Handle chat screen keys
-   */
-  private handleChatKey(event: KeyEvent): void {
-    // Dispatch to whichever inline panel currently owns focus.
-    const panel = activePanel({
+  private focusedPanel() {
+    return activePanel({
       pasteInfoOpen: this.pasteDialog.open,
       permissionOpen: this.permissionOpen,
       sessionPickerOpen: this.sessionPickerOpen,
@@ -1127,6 +1129,13 @@ export class App {
       menuOpen: this.menuOpen,
       showAutocomplete: this.autocomplete.open,
     });
+  }
+
+  /**
+   * Handle chat screen keys
+   */
+  private handleChatKey(event: KeyEvent): void {
+    const panel = this.focusedPanel();
     // A key that arrives as a question appears is not its answer, nor is one
     // that follows it without a pause: the wait starts again with every key.
     if ((panel === 'permission' || panel === 'sessionPicker' || panel === 'confirm')
@@ -1747,6 +1756,15 @@ export class App {
 
     this.screen.clear();
 
+    const panel = this.focusedPanel();
+    const setup = panel === 'menu' && this.setupMenu ? 'server'
+      : panel === 'login' && this.textPlain ? this.setupField : undefined;
+    if (setup) {
+      this.renderProviderSetup(setup, width, height);
+      this.screen.render();
+      return;
+    }
+
     if (this.shouldRenderAgentTimeline(width, height)) {
       this.renderAgentTimelineScreen(width, height);
       return;
@@ -2342,7 +2360,7 @@ export class App {
     // Login open
     if (this.loginOpen) {
       this.screen.write(0, y, '> ', fg.gray);
-      const msg = this.loginStep === 'provider' 
+      const msg = this.textPlain ? 'Enter a value below...' : this.loginStep === 'provider'
         ? 'Select a provider below...' 
         : 'Enter your API key below...';
       this.screen.write(2, y, msg, palette.attention);
@@ -2432,6 +2450,58 @@ export class App {
     }
   }
   
+  /** The three public fields only. Review and masked login keep their own panels. */
+  private renderProviderSetup(step: 'server' | 'address' | 'model', width: number, height: number): void {
+    const screen = this.screen;
+    const roomy = height >= 17;
+    const left = Math.max(2, Math.floor((width - 84) / 2));
+    const room = width - 2 * left;
+    const top = roomy ? Math.floor((height - 15) / 2) : 0;
+    const index = step === 'server' ? 0 : step === 'address' ? 1 : 2;
+    screen.showCursor(false);
+    screen.write(left, top, 'CODEEP', PRIMARY_COLOR + style.bold);
+    screen.write(left + 9, top, 'Provider setup', style.bold);
+    screen.write(left + room - 5, top, (index + 1) + ' / 3', palette.hint);
+    let y = top + 1;
+    if (roomy) {
+      y++;
+      ['Server', 'Address', 'Model'].forEach((label, i) => {
+        screen.write(left + i * 12, y, (i === index ? '◆ ' : i < index ? '● ' : '○ ') + label,
+          i === index ? PRIMARY_COLOR + style.bold : i < index ? palette.success : palette.hint);
+      });
+      y += 2;
+    }
+    const title = ['Choose a server', 'Enter the API base URL', 'Set a default model'][index];
+    screen.write(left, y++, title, style.bold);
+    const withBot = roomy && room >= 68;
+    if (withBot) drawBot(screen, left + room - 12, top + 2, 'ready');
+    if (step === 'server') {
+      const filter = safeText(this.menuFilter, this.menuFilter.length);
+      screen.write(left, y++, filter ? 'Filter: ' + editFieldTail(filter, room - (withBot ? 23 : 9)) + '█' : 'Type to filter', palette.hint);
+      if (roomy) y++;
+      if (!this.menuItems.length) screen.write(left, y, 'No matches. Esc clears the filter.', palette.warning);
+      this.menuItems.forEach((item, i) => {
+        const selected = this.menuIndex === i;
+        screen.write(left, y++, (selected ? '❯ ' : '  ') + item.label, selected ? PRIMARY_COLOR + style.bold : '');
+        if (roomy) screen.write(left + 2, y++, truncateMiddle(item.description ?? '', room - 2), palette.secondaryText);
+      });
+    } else {
+      const address = step === 'address';
+      screen.write(left, y++, address ? 'Most base URLs end in /v1.' : 'Enter a model ID or leave blank.', palette.secondaryText);
+      if (roomy) y += 2;
+      const value = safeText(this.loginApiKey, this.loginApiKey.length);
+      screen.write(left, y++, '❯ ' + editFieldTail(value, room - 3) + '█', style.bold);
+      screen.write(left, y++, '─'.repeat(room), palette.separator);
+      screen.write(left, y++, address ? 'No API keys here. Use /login.' : 'Change it later with /model.', palette.path);
+      if (this.loginError) screen.write(left, y, truncateMiddle(this.loginError, room), palette.warning);
+    }
+    const bottom = roomy ? top + 14 : height - 1;
+    screen.write(left, bottom - 1, '─'.repeat(room), palette.separator);
+    const hints = step === 'server' ? '↑↓ Move   Enter Select   Esc ' + (this.menuFilter ? 'Clear' : 'Cancel')
+      : 'Ctrl+V Paste  Enter ' + (step === 'model' ? 'Review' : 'Next') + '  Esc Cancel';
+    screen.write(left, bottom, hints, palette.hint);
+  }
+
   /**
    * Render inline menu below status bar
    */
