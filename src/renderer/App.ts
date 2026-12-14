@@ -1837,7 +1837,7 @@ export class App {
       drawSignature(this.screen, width, y, LOGO_LINES, state, false);
       y += BOT_ROWS + 1;
     } else if (roomForArt && width >= 60) {
-      drawBot(this.screen, 2, separatorLine - BOT_ROWS, state);
+      drawBot(this.screen, 2, separatorLine - BOT_ROWS, state, this.spinnerFrame);
     }
     for (const line of messagesToRender) {
       if (y > messagesEnd) break;
@@ -1852,7 +1852,7 @@ export class App {
     
     // writeRaw clears whole rows, so paint the right column last.
     if (scene) drawWelcomeScene(this.screen, width - SCENE_WIDTH - 2, messagesStart, state);
-    drawBotDivider(this.screen, separatorLine, state, this.yourTurn);
+    drawBotDivider(this.screen, separatorLine, state, this.yourTurn, this.spinnerFrame);
     
     // Input (don't render cursor when menu/settings is open)
     this.renderInput(inputLine, width, this.menuOpen || this.settingsOpen);
@@ -2399,28 +2399,18 @@ export class App {
       return;
     }
 
-    // Loading/streaming state — show typed input if any, else spinner
-    if (this.isLoading || this.isStreaming) {
-      if (inputValue) {
-        const promptSymbol = '❯ ';
-        const maxInputWidth = width - promptSymbol.length - 1;
-        const displayInput = inputValue.length <= maxInputWidth ? inputValue : '…' + inputValue.slice(-(maxInputWidth - 1));
-        this.screen.write(0, y, promptSymbol, PRIMARY_COLOR);
-        this.screen.write(promptSymbol.length, y, displayInput + ' ');
-        const cursorX = promptSymbol.length + Math.min(cursorPos, maxInputWidth);
-        if (!hideCursor) {
-          this.screen.setCursor(cursorX, y);
-          this.screen.showCursor(true);
-        }
+    // Typed replies use the same scrolling editor during a stream.
+    if ((this.isLoading || this.isStreaming) && !inputValue) {
+      if (this.isStreaming && this.streamingContent) {
+        this.screen.write(0, y, '❯ ', PRIMARY_COLOR);
+        this.screen.write(2, y, 'Type a follow-up · Enter interrupts', palette.hint);
       } else {
-        const spinner = SPINNER_FRAMES[this.spinnerFrame];
-        const message = this.isStreaming && this.streamingContent ? 'Writing...' : 'Thinking...';
-        this.screen.write(0, y, `${spinner} ${message} (type to interrupt)`, palette.warning);
-        this.screen.showCursor(false);
+        this.screen.write(0, y, SPINNER_FRAMES[this.spinnerFrame] + ' Thinking…', palette.warning);
       }
+      this.screen.showCursor(false);
       return;
     }
-    
+
     // Build prompt prefix
     const display = computeInputDisplay({
       value: inputValue,
@@ -2432,7 +2422,7 @@ export class App {
     // Show placeholder when input is empty
     if (display.isEmpty) {
       this.screen.write(0, y, display.promptSymbol, PRIMARY_COLOR);
-      this.screen.write(display.promptSymbol.length, y, this.awaitingClarification ? 'Answer above or type "proceed"' : display.placeholder, this.awaitingClarification ? palette.attention : fg.gray);
+      this.screen.write(display.promptSymbol.length, y, this.awaitingClarification ? 'Answer above or type "proceed"' : display.placeholder, this.awaitingClarification ? palette.attention : palette.hint);
 
       if (!hideCursor) {
         this.screen.setCursor(display.promptSymbol.length, y);
@@ -2445,7 +2435,7 @@ export class App {
 
     // Prompt symbol in primary color, input text in white
     this.screen.write(0, y, display.promptSymbol, PRIMARY_COLOR);
-    this.screen.write(display.promptSymbol.length, y, display.displayValue, fg.white);
+    this.screen.write(display.promptSymbol.length, y, display.displayValue, '');
     
     // Hide cursor when menu/settings is open
     if (hideCursor) {
@@ -3177,28 +3167,21 @@ export class App {
       ? `${formatTokenCount(stats.totalTokens)} tok`
       : '';
 
+    const end = width - stringWidth(rightText) - 1;
     let leftX = left + 1;
-    if (modelName) {
-      this.screen.write(leftX, y, PRIMARY_COLOR + modelName + style.reset);
-      leftX += modelName.length + 2;
-      this.screen.write(leftX - 1, y, '·', fg.gray);
-      leftX += 1;
+    const model = truncateMiddle(modelName, Math.max(0, end - leftX));
+    if (model) {
+      this.screen.write(leftX, y, PRIMARY_COLOR + model + style.reset);
+      leftX += stringWidth(model);
     }
-    // Thinking-effort tier, right beside the model (the CLI twin of the Mac
-    // app's effort chip). Only present when set + supported — see getStatus.
-    if (status.reasoningEffort) {
-      this.screen.write(leftX, y, fg.yellow + status.reasoningEffort + style.reset);
-      leftX += status.reasoningEffort.length + 2;
-      this.screen.write(leftX - 1, y, '·', fg.gray);
-      leftX += 1;
+    for (const [part, ink] of [[status.reasoningEffort ?? '', fg.yellow], [msgCount, fg.gray], [tokenStr, fg.gray]]) {
+      if (!part) continue;
+      const gap = leftX > left + 1 ? 3 : 0;
+      if (leftX + gap + stringWidth(part) > end) break;
+      if (gap) this.screen.write(leftX, y, ' · ', fg.gray);
+      this.screen.write(leftX + gap, y, part, ink);
+      leftX += gap + stringWidth(part);
     }
-    this.screen.write(leftX, y, msgCount, fg.gray);
-    leftX += msgCount.length;
-    if (tokenStr) {
-      this.screen.write(leftX, y, ' · ', fg.gray);
-      this.screen.write(leftX + 3, y, tokenStr, fg.gray);
-    }
-
     this.screen.write(width - rightText.length, y, rightText, fg.gray);
   }
   
@@ -3230,7 +3213,7 @@ export class App {
     }
 
     if (this.isStreaming && this.streamingContent) {
-      const streamLines = formatMessageFn('assistant', this.streamingContent + '▊', width, this.codeBlockCounter);
+      const streamLines = formatMessageFn('assistant', this.streamingContent + '▊', width, this.codeBlockCounter, true);
       allLines.push(...streamLines);
     }
 

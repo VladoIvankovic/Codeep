@@ -18,16 +18,18 @@ export type RestingState = Extract<BotState, 'ready' | 'success' | 'error' | 'sl
 
 export const BOT_WIDTH = 12;
 export const BOT_ROWS = 5;
-export function botPixels(state: BotState): readonly string[] {
+export function botPixels(state: BotState, frame = 0): readonly string[] {
   const [a, b, c] = VISORS[state];
+  const glance = state === 'thinking' && frame >= 4;
+  const blink = state === 'coding' && frame >= 4;
   return [
     '.....TT.....',
     '..RRRRRRRR..',
     '.RRRRRRRRRR.',
     '.RKKKKKKKKR.',
-    `TR${a}RT`,
-    `TR${b}RT`,
-    `.R${c}R.`,
+    `TR${glance ? 'KYKKKYKK' : a}RT`,
+    `TR${glance ? 'KYKKKKKK' : b}RT`,
+    `.R${blink ? 'KTKKKKKK' : c}R.`,
     '.RRRRRRRRRR.',
     '..RRR..RRR..',
   ];
@@ -52,8 +54,8 @@ function drawPixels(screen: Canvas, x: number, y: number, pixels: readonly strin
   }
 }
 
-export function drawBot(screen: Canvas, x: number, y: number, state: BotState): void {
-  drawPixels(screen, x, y, botPixels(state));
+export function drawBot(screen: Canvas, x: number, y: number, state: BotState, frame = 0): void {
+  drawPixels(screen, x, y, botPixels(state, frame));
 }
 
 /** The same signature in three cells for single-line surfaces. */
@@ -95,10 +97,13 @@ const BADGES = {
 } satisfies Record<BotState, [string, PaletteRole, string, PaletteRole]>;
 
 /** Always one existing divider row; never competes with the editor, toast or safety badge. */
-export function drawBotDivider(screen: Pick<Screen, 'write' | 'horizontalLine'>, y: number, state: BotState, yourTurn = false): void {
+export function drawBotDivider(screen: Pick<Screen, 'write' | 'horizontalLine'>, y: number, state: BotState, yourTurn = false, frame = 0): void {
   const [eyes, eyeRole, label, role] = BADGES[yourTurn ? 'ready' : state];
   screen.horizontalLine(y, '─', palette.separator);
-  screen.write(1, y, ` ${eyes.padEnd(5)} `, palette[eyeRole]);
+  const face = !yourTurn && frame >= 4
+    ? state === 'thinking' ? '[· ▮]' : state === 'coding' ? '[> ]' : eyes
+    : eyes;
+  screen.write(1, y, ` ${face.padEnd(5)} `, palette[eyeRole]);
   screen.write(8, y, 'Deep Bot', palette.providerName + style.bold);
   screen.write(16, y, ` · ${yourTurn ? 'Your turn' : label} `, yourTurn ? palette.attention : palette[role]);
 }

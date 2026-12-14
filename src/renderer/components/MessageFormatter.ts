@@ -17,7 +17,9 @@
  * palette instead of being washed by the body colour.
  */
 
-import { fg, style, stringWidth } from '../ansi';
+import { charWidth, fg, style, stringWidth, visibleLength } from '../ansi';
+import { wrapCells, cutToCells } from '../layout';
+import { compactMark } from './mascot';
 import { SYNTAX, highlightCode } from '../highlight';
 import { palette } from '../palette';
 // The shared brand colour, not a copy of its literal: a copy here would stay
@@ -148,13 +150,9 @@ export function wordWrap(text: string, maxWidth: number): string[] {
     // Hard-break words wider than maxWidth (e.g. long file paths with no spaces)
     if (wordW > maxWidth) {
       if (currentLine) { lines.push(currentLine); currentLine = ''; }
-      // Slice the word into maxWidth chunks
-      let remaining = word;
-      while (stringWidth(remaining) > maxWidth) {
-        lines.push(remaining.slice(0, maxWidth));
-        remaining = remaining.slice(maxWidth);
-      }
-      currentLine = remaining;
+      const chunks = wrapCells(word, maxWidth);
+      currentLine = chunks.pop() ?? '';
+      for (const chunk of chunks) lines.push(chunk);
       continue;
     }
     if (stringWidth(currentLine) + wordW + 1 > maxWidth && currentLine) {
@@ -278,8 +276,8 @@ export function formatTextLines(
 
     if (hasFormatting) {
       // Use original (no-ANSI) line to measure and wrap, then apply markdown per segment
-      if (stringWidth(line) > maxWidth - prefix.length) {
-        const wrapped = wordWrap(line, maxWidth - prefix.length);
+      if (stringWidth(line) > maxWidth - visibleLength(prefix)) {
+        const wrapped = wordWrap(line, maxWidth - visibleLength(prefix));
         for (let j = 0; j < wrapped.length; j++) {
           const { formatted: segFormatted } = applyInlineMarkdown(wrapped[j]);
           lines.push({
@@ -297,8 +295,8 @@ export function formatTextLines(
       }
     } else {
       // Plain text - word wrap as before
-      if (stringWidth(line) > maxWidth - prefix.length) {
-        const wrapped = wordWrap(line, maxWidth - prefix.length);
+      if (stringWidth(line) > maxWidth - visibleLength(prefix)) {
+        const wrapped = wordWrap(line, maxWidth - visibleLength(prefix));
         for (let j = 0; j < wrapped.length; j++) {
           const lineIsRaw = j === 0 ? isRaw : false;
           lines.push({
@@ -322,11 +320,31 @@ export function formatTextLines(
 
 // ─── Code block ───────────────────────────────────────────────────────────────
 
+// Keep every space in source, including indentation. Split a token only
+// when it cannot fit on a line by itself.
+function sourceRows(source: string, room: number): string[] {
+  const rows: string[] = [];
+  let row = '', width = 0, split = 0;
+  for (const ch of source) {
+    const cells = charWidth(ch);
+    if (width + cells > room) {
+      const end = split && width - stringWidth(row.slice(0, split)) + cells <= room ? split : row.length;
+      rows.push(row.slice(0, end));
+      row = row.slice(end);
+      width = stringWidth(row);
+      split = 0;
+    }
+    row += ch;
+    width += cells;
+    if (ch === ' ' && row.trimStart()) split = row.length;
+  }
+  return [...rows, row];
+}
+
 /**
  * Format a fenced code block: language label + block number on the first
  * line, then each source line indented and syntax-highlighted via
- * `highlightCode`. A trailing blank line separates the block from the
- * next paragraph.
+ * `highlightCode`. A corner marks the last row.
  *
  * `blockNum` is the 1-based number shown in the label; omitted when the
  * caller is rendering a non-chat context (e.g. a paste preview).
@@ -345,24 +363,25 @@ export function formatCodeBlock(
     codeLines.pop();
   }
 
-  // Language label with the block number
-  const label = blockNum ? (lang ? `  ${lang} [${blockNum}]` : `  [${blockNum}]`) : (lang ? '  ' + lang : '');
-  if (label) {
-    lines.push({ text: label, style: SYNTAX.codeLang, raw: false });
+  const digits = String(codeLines.length).length;
+  const number = blockNum ? ` [${blockNum}]` : '';
+  if (lang || blockNum) {
+    const label = cutToCells(lang, maxWidth - 5 - number.length);
+    lines.push({ text: '  ╭─ ' + label + number, style: SYNTAX.codeLang + style.bold });
   }
 
-  // Code lines with highlighting and indent
-  for (const codeLine of codeLines) {
-    const highlighted = highlightCode(codeLine, lang);
-    lines.push({
-      text: '    ' + highlighted,
-      style: '',
-      raw: true,  // Don't apply additional styling, code is pre-highlighted
+  // Wrap source in terminal cells before highlighting. Continuations share
+  // their source line number and never advance the block counter.
+  const room = Math.max(2, maxWidth - digits - 6);
+  codeLines.forEach((source, i) => {
+    const parts = sourceRows(source.replace(/\t/g, '  '), room);
+    parts.forEach((part, j) => {
+      const row = (j ? '↳' : String(i + 1)).padStart(digits);
+      const gutter = palette.hint + '  │ ' + row + '  ' + style.reset;
+      lines.push({ text: gutter + highlightCode(part, lang), style: '', raw: true });
     });
-  }
-
-  // Empty line after code block
-  lines.push({ text: '', style: '', raw: false });
+  });
+  lines.push({ text: '  ╰─', style: palette.separator });
 
   return lines;
 }
@@ -377,7 +396,7 @@ export function formatCodeBlock(
  * markdown), fenced regions go through `formatCodeBlock`. The fenced-block
  * regex is non-greedy and stops at the first closing fence, so streaming
  * input with an as-yet-unclosed fence still renders correctly (the open
- * tail is treated as plain text until the closer arrives).
+ * tail is highlighted while streaming).
  *
  * `counter` is incremented once per fenced block encountered — callers
  * thread the same `BlockCounter` across consecutive `formatMessage`
@@ -388,33 +407,31 @@ export function formatMessage(
   content: string,
   maxWidth: number,
   counter: BlockCounter,
+  streaming = false,
 ): RenderedLine[] {
   const lines: RenderedLine[] = [];
 
-  // Role-specific prefix — user gets primary color bar, assistant gets dim header, system gets diamond
-  const contIndent = '   ';
-  let firstPrefix: string;
+  const contIndent = '  ';
   const firstStyle = '';
-
+  let firstPrefix = contIndent;
   if (role === 'user') {
-    firstPrefix = PRIMARY_COLOR + '\u258c ' + style.reset;
+    lines.push({ text: PRIMARY_COLOR + '▌ ' + style.reset + style.bold + 'You' + style.reset, style: '', raw: true });
   } else if (role === 'assistant') {
-    lines.push({ text: PRIMARY_COLOR + '\u254c\u254c' + style.reset + palette.assistantLabel + ' codeep' + style.reset, style: '', raw: true });
-    firstPrefix = ' ';
+    lines.push({ text: compactMark() + palette.assistantLabel + style.bold + ' codeep' + style.reset, style: '', raw: true });
   } else {
-    firstPrefix = PRIMARY_COLOR + '\u25b8 ' + style.reset;
+    firstPrefix = PRIMARY_COLOR + '▸ ' + style.reset;
   }
 
-  const codeBlockRegex = /```([^\n]*)\n([\s\S]*?)```/g;
+  const codeBlockRegex = streaming ? /```([^\n]*)\n([\s\S]*?)(?:```|$)/g : /```([^\n]*)\n([\s\S]*?)```/g;
   let lastIndex = 0;
   let match;
   let isFirstLine = true;
 
   while ((match = codeBlockRegex.exec(content)) !== null) {
-    const textBefore = content.slice(lastIndex, match.index);
+    const textBefore = content.slice(lastIndex, match.index).replace(/\n$/, '');
     if (textBefore) {
-      const prefix = isFirstLine ? firstPrefix : (role === 'user' ? contIndent : ' ');
-      const textLines = formatTextLines(textBefore, maxWidth, prefix, firstStyle, role === 'user' && isFirstLine);
+      const prefix = isFirstLine ? firstPrefix : contIndent;
+      const textLines = formatTextLines(textBefore, maxWidth, prefix, firstStyle, role === 'system' && isFirstLine);
       lines.push(...textLines);
       isFirstLine = false;
     }
@@ -427,13 +444,14 @@ export function formatMessage(
     }
     lines.push(...formatCodeBlock(match[2], lang, maxWidth, counter.current));
     lastIndex = match.index + match[0].length;
+    if (content[lastIndex] === '\n') lastIndex++;
     isFirstLine = false;
   }
 
   const textAfter = content.slice(lastIndex);
   if (textAfter) {
-    const prefix = isFirstLine ? firstPrefix : (role === 'user' ? contIndent : ' ');
-    const textLines = formatTextLines(textAfter, maxWidth, prefix, firstStyle, role === 'user' && isFirstLine);
+    const prefix = isFirstLine ? firstPrefix : contIndent;
+    const textLines = formatTextLines(textAfter, maxWidth, prefix, firstStyle, role === 'system' && isFirstLine);
     lines.push(...textLines);
   }
 

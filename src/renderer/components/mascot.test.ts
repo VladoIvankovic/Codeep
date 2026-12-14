@@ -14,6 +14,16 @@ function canvas(colorDepth = 24) {
 }
 
 describe('Deep Bot', () => {
+  it('animates the visor only while busy', () => {
+    for (const state of states) {
+      const first = botPixels(state);
+      const next = botPixels(state, 4);
+      expect(first.slice(0, 4)).toEqual(next.slice(0, 4));
+      expect(first.slice(7)).toEqual(next.slice(7));
+      expect(first.join() !== next.join()).toBe(state === 'thinking' || state === 'coding');
+    }
+  });
+
   it('keeps its 12 × 9 silhouette and changes its visor, not just its colour', () => {
     const ready = botPixels('ready');
     expect(ready).toEqual([

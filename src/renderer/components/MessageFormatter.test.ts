@@ -1,3 +1,4 @@
+import { stringWidth } from '../ansi';
 import { describe, it, expect } from 'vitest';
 import {
   applyInlineMarkdown,
@@ -125,28 +126,42 @@ describe('formatTextLines', () => {
 });
 
 describe('formatCodeBlock', () => {
+  it('preserves long source lines and wide characters across continuations', () => {
+    const source = '  return ' + '界'.repeat(30) + ' + value;';
+    const rows = stripLines(formatCodeBlock(source, 'ts', 38, 1));
+    expect(rows.every(row => stringWidth(row) <= 38)).toBe(true);
+    expect(rows[2]).toContain('↳');
+    expect(rows.slice(1, -1).map(row => row.slice(7)).join('')).toBe(source);
+  });
+
+  it('formats an unfinished fence while streaming', () => {
+    const rows = stripLines(formatMessage('assistant', '```ts\nconst x = 1', 40, { current: 0 }, true));
+    expect(rows).toContain('  ╭─ ts [1]');
+    expect(rows).toContain('  │ 1  const x = 1');
+  });
+
   it('renders the language label and the source', () => {
     const lines = formatCodeBlock('const x = 1', 'ts', 80, 1);
-    // Label line, code line, trailing blank.
+    // Label line, code line, closing corner.
     expect(lines).toHaveLength(3);
-    expect(strip(lines[0].text)).toBe('  ts [1]');
-    expect(strip(lines[1].text)).toBe('    const x = 1');
+    expect(strip(lines[0].text)).toBe('  ╭─ ts [1]');
+    expect(strip(lines[1].text)).toBe('  │ 1  const x = 1');
     expect(lines[1].raw).toBe(true);
-    expect(lines[2].text).toBe('');
+    expect(lines[2].text).toBe('  ╰─');
   });
 
   it('omits the label when lang is empty and blockNum is absent', () => {
     const lines = formatCodeBlock('x', '', 80);
-    // No label line — just code + trailing blank.
+    // No label line — just code + closing corner.
     expect(lines).toHaveLength(2);
-    expect(strip(lines[0].text)).toBe('    x');
+    expect(strip(lines[0].text)).toBe('  │ 1  x');
   });
 
   it('drops a single trailing blank line from the source', () => {
     const lines = formatCodeBlock('foo\n', 'ts', 80, 1);
-    // Label + foo + trailing blank (the source's trailing \n was stripped).
+    // Label + foo + closing corner (the source's trailing \n was stripped).
     expect(lines).toHaveLength(3);
-    expect(strip(lines[1].text)).toBe('    foo');
+    expect(strip(lines[1].text)).toBe('  │ 1  foo');
   });
 });
 
@@ -198,8 +213,8 @@ describe('formatMessage', () => {
     const content = 'Intro\n```ts\ncode\n```\nOutro';
     const lines = formatMessage('assistant', content, 80, counter);
     const texts = stripLines(lines);
-    expect(texts).toContain('  ts [1]');
-    expect(texts).toContain('    code');
+    expect(texts).toContain('  ╭─ ts [1]');
+    expect(texts).toContain('  │ 1  code');
     // Intro and Outro are both present.
     expect(texts.some(t => t.includes('Intro'))).toBe(true);
     expect(texts.some(t => t.includes('Outro'))).toBe(true);
