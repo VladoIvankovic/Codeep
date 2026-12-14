@@ -10,7 +10,7 @@
  * The text is wrapped at word boundaries to the room on the line. The origin is never broken across lines: it goes through safeText, and when it is wider than a
  * line it is cut in the MIDDLE ("https://ab...end.of.the.host"), so the end of the host, the part that tells a lookalike apart, stays in view (critic F10).
  */
-import { charWidth, stringWidth } from '../ansi';
+import { charWidth, elideMiddle, stringWidth } from '../ansi';
 import { safeText } from '../../providers/index';
 import { isPlainHttp, PLAIN_HTTP_WARNING } from '../../config/plainHttp';
 import type { LoginProvider } from '../handlers';
@@ -25,30 +25,6 @@ export interface NoteLine {
 const ORIGIN_MAX = 4096;
 /** Room kept after the origin on its line for the punctuation that follows it (`,` `).` `.`). */
 const AFTER_ORIGIN = 3;
-
-/** `text` in at most `room` cells: whole when it fits, else its start, an ellipsis (one cell) and the longest end that fits; the end gets two thirds of the room. */
-export function elideMiddle(text: string, room: number): string {
-  if (stringWidth(text) <= room) return text;
-  if (room <= 1) return '\u2026';
-  const chars = Array.from(text);
-  const headRoom = Math.floor((room - 1) / 3);
-  let head = '';
-  let used = 0;
-  for (const ch of chars) {
-    if (used + charWidth(ch) > headRoom) break;
-    head += ch;
-    used += charWidth(ch);
-  }
-  let tail = '';
-  let tailUsed = 0;
-  for (let i = chars.length - 1; i >= 0; i--) {
-    const w = charWidth(chars[i]);
-    if (used + 1 + tailUsed + w > room) break;
-    tail = chars[i] + tail;
-    tailUsed += w;
-  }
-  return `${head}\u2026${tail}`;
-}
 
 /** `text` broken into lines of at most `room` cells at its spaces; a word wider than a line is broken where the line is full. */
 export function wrapWords(text: string, room: number): string[] {
@@ -112,5 +88,19 @@ export function loginNoteLines(item: LoginProvider, room: number): NoteLine[] {
     parts.push({ text: `warning: ${shown} ${PLAIN_HTTP_WARNING}`, role: 'warning' });
   }
   for (const part of parts) for (const text of wrapWords(part.text, room)) lines.push({ text, role: part.role });
+  return lines;
+}
+
+/** At most three lines, leaving room for the key, validation error and shortcuts at 40 × 10. */
+export function compactLoginNotes(item: LoginProvider, room: number): NoteLine[] {
+  if (item.refusal !== undefined || typeof item.keyOrigin !== 'string') {
+    return loginNoteLines(item, room).slice(0, 3);
+  }
+  const label = item.keyOptional ? 'Optional key sent only to:' : item.noApiKey ? 'No key required' : 'Key sent only to:';
+  const lines: NoteLine[] = [
+    { text: label, role: 'info' },
+    { text: elideMiddle(safeText(item.keyOrigin, ORIGIN_MAX), room), role: 'info' },
+  ];
+  if (isPlainHttp(item.keyOrigin)) lines.push({ text: 'Warning: HTTP is unencrypted.', role: 'warning' });
   return lines;
 }

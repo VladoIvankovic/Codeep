@@ -42,7 +42,7 @@ import {
 } from './handlers';
 import { reviewLines, type ActionReview, type ReviewRow } from './components/ActionReview';
 import { drawSessions, matchingSessions } from './components/SessionPicker';
-import { loginNoteLines } from './components/LoginPanel';
+import { compactLoginNotes, loginNoteLines } from './components/LoginPanel';
 import clipboardy from 'clipboardy';
 import { readImageFromClipboard } from '../utils/clipboard.js';
 import { estimateResourceImpact, formatResourceImpact } from '../utils/resourceImpact';
@@ -1875,8 +1875,33 @@ export class App {
       mentionPickerOpen: this.mention.open,
       mentionItemCount: this.mention.items.length,
     } satisfies LayoutSnapshot);
+    if ((panel === 'login' && !this.secretPrompt && !this.textPlain) || panel === 'logout') {
+      const room = Math.max(0, height - panelHeight);
+      const top = Math.max(0, Math.floor((room - 8) / 2));
+      const start = Math.min(room, top + 9);
+      this.screen.showCursor(false);
+      if (start >= 4) {
+        const logout = panel === 'logout';
+        const picking = this.loginStep === 'provider';
+        const title = logout ? 'Sign out' : picking ? 'Sign in' : 'API key';
+        const marked = this.loginProviders[this.loginProviderIndex];
+        const detail = logout ? 'Connected providers'
+          : !picking ? '02 / 02   Masked input'
+          : marked?.refusal ? 'Unavailable'
+          : marked?.noApiKey && !marked.keyOptional ? 'No key required'
+          : '01 / 02   Provider';
+        this.screen.write(1, top + 1, 'CODEEP', PRIMARY_COLOR + style.bold);
+        this.screen.write(10, top + 1, title, style.bold);
+        this.screen.write(1, top + 2, detail, fg.gray);
+        if (start >= BOT_ROWS + 2) drawBot(this.screen, width - 15, top + 1, 'ready');
+      }
+      if (panel === 'logout') this.renderInlineLogout(start, width);
+      else this.renderInlineLogin(start, width, height - start);
+      this.screen.render();
+      return;
+    }
     // A question always keeps distinct rows for its badge, prompt and safety status.
-    const layout = chatLayout(height, this.yourTurn || panel === 'autocomplete' ? Math.min(height - 3, panelHeight) : panelHeight);
+    const layout = chatLayout(height, this.yourTurn || panel === 'autocomplete' || this.mention.open ? Math.min(height - 3, panelHeight) : panelHeight);
     const headerHeight = width >= 60 && height >= 16 ? 2 : 0;
     const messagesStart = Math.min(layout.messagesEnd, headerHeight);
     const messagesEnd = layout.messagesEnd;
@@ -3153,14 +3178,17 @@ export class App {
     };
 
     // Separator line
-    this.screen.horizontalLine(y++, '─', palette.path);
+    this.screen.horizontalLine(y++, '─', palette.separator);
     
     if (this.loginStep === 'provider') {
       // Provider selection
       this.screen.writeLine(y++, 'Select Provider', palette.path + style.bold);
       const providers = this.loginProviders;
-      const noteRows = this.loginNoteRowCount(width);
-      drawNotes(this.loginLinesFor(providers[this.loginProviderIndex], width), noteRows);
+      const fullRows = this.loginNoteRowCount(width);
+      const compact = fullRows > available - LOGIN_FIXED_ROWS - 1;
+      const noteRows = compact ? 3 : fullRows;
+      const marked = providers[this.loginProviderIndex];
+      drawNotes(compact && marked ? compactLoginNotes(marked, width - 1) : this.loginLinesFor(marked, width), noteRows);
       y++;
 
       // The window: what the layout gave the panel, and never more than the screen has below the title and the lines under it
@@ -3189,14 +3217,16 @@ export class App {
         this.screen.write(0, y, prefix, isSelected ? palette.success : '');
         this.screen.write(2, y, shownName + ' '.repeat(longestName + 2 - stringWidth(shownName)), isSelected ? palette.success + style.bold : fg.white);
         if (provider.description && descBudget > 0) {
-          this.screen.write(descStartX, y, cutToCells(provider.description, descBudget), isSelected ? fg.white : fg.gray);
+          this.screen.write(descStartX, y, cutToCells(safeText(provider.description, width), descBudget), isSelected ? fg.white : fg.gray);
         }
         y++;
       }
 
       y++;
       const scrollInfo = providers.length > windowRows ? ` (${visibleStart + 1}-${visibleStart + visible.length}/${providers.length})` : '';
-      this.screen.writeLine(y, `↑↓ Navigate • Enter Select • Esc Cancel${scrollInfo}`, fg.gray);
+      this.screen.writeLine(y, width >= 39 + scrollInfo.length
+        ? `↑↓ Navigate • Enter Select • Esc Cancel${scrollInfo}`
+        : `↑↓ Move  Enter Pick  Esc${scrollInfo}`, fg.gray);
     } else {
       // API key entry
       const selectedProvider = this.loginProviders[this.loginProviderIndex];
@@ -3204,7 +3234,8 @@ export class App {
       const heading = this.secretPrompt || (selectedProvider?.keyOptional ? `API key for ${name} (optional)` : `Enter API Key for ${name}`);
       this.screen.writeLine(y++, heading, palette.path + style.bold);
       const lines = this.loginLinesFor(selectedProvider, width);
-      drawNotes(lines, lines.length);
+      const notes = selectedProvider && lines.length + 7 > available ? compactLoginNotes(selectedProvider, width - 1) : lines;
+      drawNotes(notes, notes.length);
       y++;
       
       // API key input (masked)
@@ -3231,7 +3262,9 @@ export class App {
       }
       // Esc closes the Telegram token's panel: it has no list to go back to (step 3.5c3b L2)
       hints.push('Enter Submit', this.secretPrompt ? 'Esc Cancel' : 'Esc Back');
-      this.screen.writeLine(y, hints.join(' • '), fg.gray);
+      const hint = hints.join(' • ');
+      const short = selectedProvider?.subscribeUrl ? '^V Paste  ^B Get  Enter Send  Esc Back' : '^V Paste  Enter Submit  Esc Back';
+      this.screen.writeLine(y, !this.secretPrompt && stringWidth(hint) > width ? short : hint, fg.gray);
     }
   }
   

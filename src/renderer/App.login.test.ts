@@ -362,3 +362,29 @@ describe('a sentence longer than the status bar is shown whole, in the chat (the
     expect(drawn).toContain(sentence);
   });
 });
+
+describe('Compact provider access', () => {
+  it('keeps the HTTP destination, warning and masked field visible at 40 × 10', async () => {
+    const { ctx, send, frame } = startApp([provider('plain-x', 'Plain', 'http://gpu.example.test:9000/v1')], 'plain-x');
+    await handleCommand('login', [], ctx);
+    expect(frame(40, 10).text.join('\n')).toContain('→ Plain');
+    send(ENTER);
+    for (const char of 'demo') send(char);
+    const screen = frame(40, 10).text.join('\n');
+    expect(screen).toContain('http://gpu.example.test:9000');
+    expect(screen).toContain('unencrypted');
+    expect(screen).toContain('Key: ****');
+    expect(screen).not.toContain('demo');
+    expect(screen).toContain('Esc Back');
+  });
+
+  it('keeps both sign-out actions and the hint visible while scrolling', () => {
+    const { app, send, frame } = startApp(MANY, 'p01-x');
+    app.showLogoutPicker(MANY.map(({ id, name }) => ({ id, name, isCurrent: false })), () => {});
+    for (let i = 0; i < MANY.length; i++) send(DOWN);
+    const rows = frame(40, 10).text;
+    expect(rows).toContain('→ Logout from all providers');
+    expect(rows).toContain('  Cancel');
+    expect(rows[9]).toContain('Esc');
+  });
+});

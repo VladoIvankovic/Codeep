@@ -6,7 +6,7 @@ import { Screen } from '../Screen';
 import { fg, stringWidth, style } from '../ansi';
 import { KeyEvent } from '../Input';
 import { palette } from '../palette';
-import { drawnProviderName, logoutWindowRows } from '../layout';
+import { drawnProviderName, LOGOUT_FIXED_ROWS, logoutWindowRows } from '../layout';
 
 // Primary color: #f02a30 (Codeep red)
 
@@ -41,7 +41,7 @@ export function renderLogoutPanel(
   let y = startY;
 
   // Separator line
-  screen.horizontalLine(y++, '─', palette.path);
+  screen.horizontalLine(y++, '─', palette.separator);
 
   // Title
   screen.writeLine(y++, 'Select provider to logout:', palette.path + style.bold);
@@ -55,7 +55,7 @@ export function renderLogoutPanel(
 
   // Provider options: a window of the list, centred on the mark (step 3.5c3b L5; the layout gives the panel the window, "Logout from all", "Cancel" and the hint)
   const count = state.logoutProviders.length;
-  const windowRows = Math.max(1, logoutWindowRows(count));
+  const windowRows = Math.max(1, Math.min(logoutWindowRows(count), screen.getSize().height - startY - LOGOUT_FIXED_ROWS));
   const marked = Math.min(state.logoutIndex, count - 1);
   const visibleStart = count > windowRows ? Math.max(0, Math.min(marked - Math.floor(windowRows / 2), count - windowRows)) : 0;
   const visibleEnd = Math.min(count, visibleStart + windowRows);
@@ -90,7 +90,9 @@ export function renderLogoutPanel(
 
   y++;
   const scrollInfo = count > windowRows ? ` (${visibleStart + 1}-${visibleEnd}/${count})` : '';
-  screen.writeLine(y, `↑↓ Navigate • Enter Select • Esc Cancel${scrollInfo}`, fg.gray);
+  screen.writeLine(y, width >= 39 + scrollInfo.length
+        ? `↑↓ Navigate • Enter Select • Esc Cancel${scrollInfo}`
+        : `↑↓ Move  Enter Pick  Esc${scrollInfo}`, fg.gray);
 }
 
 /**

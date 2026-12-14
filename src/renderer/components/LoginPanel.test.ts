@@ -3,7 +3,8 @@
  * Screen); here the words, the wrapping, the middle cut of a long origin and the http:// rule are pinned one by one.
  */
 import { describe, expect, it } from 'vitest';
-import { elideMiddle, loginNoteLines, wrapWords } from './LoginPanel';
+import { elideMiddle } from '../ansi';
+import { loginNoteLines, wrapWords } from './LoginPanel';
 import type { LoginProvider } from '../handlers';
 import { stringWidth } from '../ansi';
 import { templateOrigin } from '../../config/keyApproval';

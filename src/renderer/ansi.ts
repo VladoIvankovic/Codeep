@@ -350,3 +350,27 @@ export function wordWrap(str: string, width: number): string[] {
   
   return lines;
 }
+
+/** `text` in at most `room` cells: whole when it fits, else its start, an ellipsis (one cell) and the longest end that fits; the end gets two thirds of the room. */
+export function elideMiddle(text: string, room: number): string {
+  if (stringWidth(text) <= room) return text;
+  if (room <= 1) return '\u2026';
+  const chars = Array.from(text);
+  const headRoom = Math.floor((room - 1) / 3);
+  let head = '';
+  let used = 0;
+  for (const ch of chars) {
+    if (used + charWidth(ch) > headRoom) break;
+    head += ch;
+    used += charWidth(ch);
+  }
+  let tail = '';
+  let tailUsed = 0;
+  for (let i = chars.length - 1; i >= 0; i--) {
+    const w = charWidth(chars[i]);
+    if (used + 1 + tailUsed + w > room) break;
+    tail = chars[i] + tail;
+    tailUsed += w;
+  }
+  return `${head}\u2026${tail}`;
+}

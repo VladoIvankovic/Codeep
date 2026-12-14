@@ -10,11 +10,9 @@
 // App keeps the editor mutations (setValue/setCursorPos) as side effects;
 // this module owns the state shape, navigation, selection math, and render.
 
+import { renderSuggestionList } from './SuggestionList';
 import type { Screen } from '../Screen';
-import { fg, style } from '../ansi';
-import { PRIMARY_COLOR } from './uiConstants';
 import type { MentionSuggestion } from '../../utils/mentions';
-import { palette } from '../palette';
 
 export interface MentionPickerState {
   open: boolean;
@@ -124,53 +122,10 @@ export function renderMentionPicker(
   state: MentionPickerState,
   startY: number,
 ): void {
-  const items = state.items;
-  const maxVisible = Math.min(items.length, 8);
-
-  let y = startY;
-
-  // Separator line
-  screen.horizontalLine(y++, '─', PRIMARY_COLOR);
-
-  // Title
-  screen.writeLine(
-    y++,
-    'Add file to context (@mention)',
-    PRIMARY_COLOR + style.bold,
-  );
-
-  // Items: `path` + directory detail
-  const visibleStart = Math.max(0, state.index - maxVisible + 1);
-  const visibleItems = items.slice(visibleStart, visibleStart + maxVisible);
-
-  for (let i = 0; i < visibleItems.length; i++) {
-    const item = visibleItems[i];
-    const actualIndex = visibleStart + i;
-    const isSelected = actualIndex === state.index;
-
-    const prefix = isSelected ? '► ' : '  ';
-    const pathText = ('@' + item.label).padEnd(40);
-
-    if (isSelected) {
-      screen.write(0, y, prefix, PRIMARY_COLOR);
-      screen.write(prefix.length, y, pathText, PRIMARY_COLOR + style.bold);
-      screen.write(prefix.length + pathText.length, y, item.detail, fg.white);
-    } else {
-      screen.write(0, y, prefix, '');
-      screen.write(prefix.length, y, pathText, palette.path);
-      screen.write(prefix.length + pathText.length, y, item.detail, fg.gray);
-    }
-    y++;
-  }
-
-  // Footer
-  const scrollInfo =
-    items.length > maxVisible
-      ? ` (${visibleStart + 1}-${visibleStart + visibleItems.length}/${items.length})`
-      : '';
-  screen.writeLine(
-    y,
-    `↑↓ navigate • Tab select • Esc cancel${scrollInfo}`,
-    fg.gray,
-  );
+  const rows = state.items.map(({ label }) => {
+    const path = label.replace(/[\x00-\x1f\x7f-\x9f]/g, '�');
+    const slash = path.lastIndexOf('/');
+    return { name: path.slice(slash + 1), detail: path.slice(0, slash + 1) || './' };
+  });
+  renderSuggestionList(screen, startY, 'file', state.index, rows);
 }

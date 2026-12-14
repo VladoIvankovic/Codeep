@@ -60,13 +60,12 @@ describe('which role each place reads', () => {
    * place is legitimately added, moved or removed, change the table with it.
    */
   const ROLE_USES: Record<string, [success: number, path: number]> = {
-    'App.ts': [12, 11], // Includes Agent Run, provider setup, current model and settings editor.
+    'App.ts': [12, 10], // Includes Agent Run, provider setup, current model and settings editor.
     'components/ActionFormatting.ts': [1, 2],
-    'components/CommandAutocomplete.ts': [0, 1],
     'components/Export.ts': [4, 0],
     'components/Intro.ts': [0, 1], // Tagline beneath the pixel signature.
-    'components/Logout.ts': [2, 3],
-    'components/MentionPicker.ts': [0, 1],
+    'components/Logout.ts': [2, 2],
+    'components/SuggestionList.ts': [0, 1],
     'components/PasteDialog.ts': [1, 1],
     'components/SelectScreen.ts': [1, 0],
     'components/SessionPicker.ts': [0, 1],

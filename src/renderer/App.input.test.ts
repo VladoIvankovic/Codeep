@@ -265,6 +265,23 @@ describe('Chat frame and pickers', () => {
     expect(page[9]).toContain('Esc Close');
   });
 
+  it('keeps filenames, parent folders and Tab visible on a short terminal', () => {
+    const { app, rows, send } = chat(40, 10);
+    const items = Array.from({ length: 14 }, (_, i) => {
+      const detail = `src/components/feature-${i}`;
+      const label = `${detail}/index.ts`;
+      return { label, insertPath: label, detail };
+    });
+    Object.assign(app, { mention: { open: true, items, index: 0, atStart: 0 } });
+    for (let i = 0; i < 13; i++) send('\x1b[B');
+    const page = rows();
+    expect(page.join('\n')).toContain('14 / 14');
+    expect(page.find(row => row.includes('❯') && row.includes('@index'))).toMatch(/@index.ts.*feature-13\//);
+    expect(page[9]).toContain('Tab Insert   Esc Close');
+    send('\t');
+    expect(rows().join('\n')).not.toContain('Add file to context');
+  });
+
   it('filters models by description, displays an empty state and keeps selection distinct from current', () => {
     const { app, rows, send } = chat(100, 16);
     const pick = vi.fn();
