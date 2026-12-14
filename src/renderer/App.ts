@@ -2895,11 +2895,11 @@ export class App {
     this.screen.write(0, y, lineLeft + titleColored + lineRight);
     y++;
 
-    // Rolling log (last 5 actions)
-    const LOG_LINES = 5;
-    const padded = [...this.agentLog];
-    while (padded.length < LOG_LINES) padded.unshift('');
-    for (let i = 0; i < LOG_LINES; i++) {
+    // Leave room for the summary and stop hint on a short terminal.
+    const logRows = Math.min(5, this.screen.getSize().height - y - 2);
+    const padded = this.agentLog.slice(-logRows);
+    while (padded.length < logRows) padded.unshift('');
+    for (let i = 0; i < logRows; i++) {
       this.screen.writeLine(y, '');
       const entry = padded[i];
       if (entry) {
@@ -3127,7 +3127,7 @@ export class App {
         // Cache miss — formatiraj i spremi
         const startBlock = this.codeBlockCounter.current;
         const msgLines = msg.role === 'welcome'
-          ? formatWelcomeMessage(msg.content)
+          ? formatWelcomeMessage(msg.content, width + 2)
           : formatMessageFn(msg.role, msg.content, width, this.codeBlockCounter);
         const blockCount = this.codeBlockCounter.current - startBlock;
         this.messageCache[i] = { lines: msgLines, width, startBlock, blockCount };

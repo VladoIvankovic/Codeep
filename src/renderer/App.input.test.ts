@@ -390,6 +390,18 @@ describe('Chat frame and pickers', () => {
     expect(pick).toHaveBeenCalledWith(null);
   });
 
+  it('keeps the reply, latest activity and stop shortcut separate at 40 × 10', () => {
+    const { app, rows } = chat(40, 10);
+    app.setAgentRunning(true);
+    for (let n = 1; n <= 5; n++) app.addAgentLog('✓ Read file' + n);
+    const page = rows();
+    expect(page[1]).toContain('Reply to agent');
+    expect(page[3]).toContain('AGENT');
+    expect(page[7]).toContain('file5');
+    expect(page[9]).toContain('Esc to stop');
+    app.setAgentRunning(false);
+  });
+
   it('only uses spare space for welcome art; resizing never costs a notice or a shortcut', () => {
     const { app, rows } = chat(40, 10);
     app.addMessage({ role: 'welcome', content: 'Codeep v1  ·  A  ·  M\n\n  Project  /repo\n  ⚠  Agent Mode ON\n\n  /help  ·  Esc cancel' });

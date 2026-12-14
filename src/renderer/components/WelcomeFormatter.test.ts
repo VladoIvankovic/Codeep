@@ -1,9 +1,26 @@
 import { describe, it, expect } from 'vitest';
 import { formatWelcomeMessage } from './WelcomeFormatter';
 import { PRIMARY_COLOR } from './uiConstants';
-import { fg } from '../ansi';
+import { fg, visibleLength } from '../ansi';
 
 describe('formatWelcomeMessage', () => {
+  it('fits the model, project, access and warnings into 40 columns', () => {
+    const lines = formatWelcomeMessage([
+      'Codeep v4.0.0  ·  Ollama  ·  qwen2.5-coder:7b',
+      '  Project  /Users/example/Projects/long-folder-name/Codeep',
+      '  Access   Read & Write  ·  Agent enabled',
+      '  Access   Read Only  ·  /grant to enable Agent',
+      '  ⚠  Agent Mode ON  —  messages auto-execute as agent tasks',
+      '  ⚠  YOLO  —  agent actions run without asking, for this launch only',
+    ].join('\n'), 40);
+    expect(lines.every(line => visibleLength(line.text) <= 40)).toBe(true);
+    expect(lines[0].text).toContain('qwen2.5-coder:7b');
+    expect(lines[1].text).toContain('/Codeep');
+    expect(lines[2].text).toContain('Agent enabled');
+    expect(lines[3].text).toContain('/grant');
+    expect(lines[5].text).toContain('no approval');
+  });
+
   it('renders a blank line as an empty line and keeps the trailing newline', () => {
     const out = formatWelcomeMessage('');
     // Empty body → split yields [''], becomes one blank line, plus the

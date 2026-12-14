@@ -80,7 +80,7 @@ export function bottomPanelHeight(s: LayoutSnapshot): number {
     return previewLines + 6; // title + preview + extra line indicator + options
   }
   if (s.isAgentRunning && !s.confirmOpen && !s.permissionOpen) {
-    return 9; // Agent progress box: top + 5 log lines + stats + bottom + 1 margin
+    return Math.min(9, s.height - 3); // Keep the divider, reply and status on separate rows.
   }
   if (s.permissionOpen) {
     return 10; // Permission dialog
