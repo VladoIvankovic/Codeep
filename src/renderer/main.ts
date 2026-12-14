@@ -302,6 +302,7 @@ function getStatus(): StatusInfo {
     reasoningEffort,
     projectPath,
     branch: getHeaderBranch(),
+    hasProjectContext: projectContext !== null,
     hasWriteAccess,
     sessionId,
     messageCount: app ? app.getMessages().length : 0,

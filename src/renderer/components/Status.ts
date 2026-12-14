@@ -18,6 +18,7 @@ export interface StatusInfo {
   projectPath: string;
   branch?: string;
   hasWriteAccess: boolean;
+  hasProjectContext?: boolean;
   sessionId: string;
   messageCount: number;
   tokenStats?: {

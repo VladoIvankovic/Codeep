@@ -108,7 +108,7 @@ export const COMMANDS: CommandDef[] = [
   { name: 'multiline', description: 'Toggle multi-line input mode', category: 'general' },
 
   // ── sessions ───────────────────────────────────────────────────────────────
-  { name: 'sessions', aliases: ['session'], description: 'List and load sessions', category: 'sessions' },
+  { name: 'sessions', aliases: ['session'], description: 'Search and resume saved sessions', category: 'sessions' },
   { name: 'new', description: 'Start new session', category: 'sessions' },
   { name: 'rename', description: 'Rename current session', category: 'sessions', usage: ['<name>'] },
   {
@@ -317,7 +317,7 @@ export const HELP_LAYOUT: HelpCategorySpec[] = [
   {
     title: 'General',
     items: [
-      { key: '/help', description: 'Show this help' },
+      { key: '/help [query]', description: 'Search commands and keyboard shortcuts' },
       { key: '/status', description: 'Current status' },
       { key: '/settings', description: 'Open settings' },
       { key: '/version', description: 'Show version' },
@@ -334,7 +334,7 @@ export const HELP_LAYOUT: HelpCategorySpec[] = [
   {
     title: 'Sessions',
     items: [
-      { key: '/sessions', description: 'List and load sessions' },
+      { key: '/sessions', description: 'Search and resume saved sessions' },
       { key: '/new', description: 'Start new session' },
       { key: '/rename <name>', description: 'Rename current session' },
       { key: '/recall <query>', description: 'Search across ALL saved sessions (cross-session)',
@@ -404,6 +404,7 @@ export const HELP_LAYOUT: HelpCategorySpec[] = [
     title: 'Settings',
     items: [
       { key: '/provider', description: 'Change AI provider' },
+      { key: '/provider add', description: 'Set up a server, API address and default model' },
       { key: '/model', description: 'Change model' },
       { key: '/provider use <id> [protocol]', description: 'Switch provider, and its protocol (openai-chat or anthropic) when it offers two' },
       { key: '/model <name>', description: 'Load saved profile (e.g. /model fast)' },

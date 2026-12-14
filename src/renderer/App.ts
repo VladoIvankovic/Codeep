@@ -57,7 +57,7 @@ import { estimateResourceImpact, formatResourceImpact } from '../utils/resourceI
 // from the single source of truth in `./commands/registry.ts`.
 import { COMMAND_DESCRIPTIONS } from './commands/registry';
 
-import { helpCategories, keyboardShortcuts } from './components/Help';
+import { drawReferencePanel } from './components/ReferencePanel';
 import { StatusInfo } from './components/Status';
 
 import { handleSettingsKey, shownSettingValue, type SettingItem, type SettingsState } from './components/Settings';
@@ -246,7 +246,8 @@ export class App {
   
   // Inline help state
   private helpOpen = false;
-  private helpScrollIndex = 0;
+  private helpQuery: string | null = null;
+  private reference = { first: 0, page: 1, max: 0 };
 
   // Inline status state
   private statusOpen = false;
@@ -1451,6 +1452,10 @@ export class App {
    * Handle inline status keys
    */
   private handleInlineStatusKey(event: KeyEvent): void {
+    if (['up', 'down', 'pageup', 'pagedown'].includes(event.key)) {
+      this.scrollReference(event);
+      return;
+    }
     handleInlineStatusKey(event, {
       close: () => { this.statusOpen = false; },
       render: () => this.scheduleRender(),
@@ -1461,14 +1466,31 @@ export class App {
    * Handle help screen keys
    */
   private handleInlineHelpKey(event: KeyEvent): void {
+    const query = this.helpQuery;
+    if (query === null && event.key === '/') this.helpQuery = '';
+    else if (query !== null && event.key === 'escape') this.helpQuery = null;
+    else if (query !== null && event.key === 'backspace') this.helpQuery = Array.from(query).slice(0, -1).join('');
+    else if (query !== null && !event.ctrl && !event.alt && (event.isPaste || Array.from(event.key).length === 1)) {
+      this.helpQuery = safeText(query + event.key, 128);
+    } else {
+      this.scrollReference(event);
+      return;
+    }
+    this.reference.first = 0;
+    this.scheduleRender();
+  }
+
+  private scrollReference(event: KeyEvent): void {
     handleInlineHelpKey(event, {
-      scrollIndex: this.helpScrollIndex,
-      setScrollIndex: (v) => { this.helpScrollIndex = v; },
+      scrollIndex: this.reference.first,
+      maxScroll: this.reference.max,
+      pageSize: this.reference.page,
+      setScrollIndex: (v) => { this.reference.first = v; },
       close: () => { this.helpOpen = false; },
       render: () => this.scheduleRender(),
     });
   }
-  
+
   /**
    * Handle inline settings keys
    */
@@ -1715,12 +1737,14 @@ export class App {
     switch (command) {
       case 'help':
         this.helpOpen = true;
-        this.helpScrollIndex = 0;
+        this.helpQuery = args.length ? args.join(' ') : null;
+        this.reference.first = 0;
         this.scheduleRender();
         break;
         
       case 'status':
         this.statusOpen = true;
+        this.reference.first = 0;
         this.scheduleRender();
         break;
         
@@ -1789,6 +1813,12 @@ export class App {
     this.screen.clear();
 
     const panel = this.focusedPanel();
+    if (panel === 'help' || panel === 'status') {
+      this.reference = drawReferencePanel(this.screen, this.reference.first,
+        panel === 'help' ? { query: this.helpQuery } : { status: this.options.getStatus() });
+      this.screen.render();
+      return;
+    }
     if (panel === 'sessionPicker') {
       drawSessions(this.screen, {
         items: this.sessionMatches, total: this.sessionPickerItems.length, index: this.sessionPickerIndex, query: this.sessionQuery,
@@ -1910,16 +1940,6 @@ export class App {
     // Inline settings renders BELOW status bar
     if (this.settingsOpen) {
       this.renderInlineSettings(statusLine + 1, width, height - statusLine - 1);
-    }
-    
-    // Inline help renders BELOW status bar
-    if (this.helpOpen) {
-      this.renderInlineHelp(statusLine + 1, width, height - statusLine - 1);
-    }
-
-    // Inline status renders BELOW status bar
-    if (this.statusOpen) {
-      this.renderInlineStatus(statusLine + 1, width);
     }
     
     // Inline export renders BELOW status bar
@@ -2724,97 +2744,6 @@ export class App {
     const keys = this.settingsState.editing ? 'Enter save • Esc cancel'
       : width < 60 ? '↑↓ move • Esc close' : '↑↓ navigate • ←/→ adjust • Esc close';
     this.screen.writeLine(y, keys + scrollInfo, palette.hint);
-  }
-  
-  /**
-   * Render inline help below status bar
-   */
-  private renderInlineStatus(startY: number, width: number): void {
-    const status = this.options.getStatus();
-    let y = startY;
-
-    // Separator line
-    this.screen.horizontalLine(y++, '─', PRIMARY_COLOR);
-
-    // Title
-    this.screen.writeLine(y++, 'Status', PRIMARY_COLOR + style.bold);
-
-    const items = [
-      { label: 'Version', value: 'v' + status.version, color: fg.white },
-      { label: 'Provider', value: status.provider, color: fg.white },
-      { label: 'Model', value: status.model, color: fg.white },
-      { label: 'Agent Mode', value: status.agentMode.toUpperCase(), color: status.agentMode === 'on' ? palette.success : status.agentMode === 'manual' ? fg.yellow : fg.gray },
-      { label: 'Project', value: status.projectPath, color: fg.white },
-      { label: 'Write Access', value: status.hasWriteAccess ? 'Yes' : 'No', color: status.hasWriteAccess ? palette.success : fg.red },
-      { label: 'Session', value: status.sessionId || 'New', color: fg.white },
-      { label: 'Messages', value: status.messageCount.toString(), color: fg.white },
-      { label: 'Platform', value: process.platform, color: fg.white },
-      { label: 'Node', value: process.version, color: fg.white },
-      { label: 'Terminal', value: width + 'x' + this.screen.getSize().height, color: fg.white },
-    ];
-
-    const labelWidth = Math.max(...items.map(i => i.label.length)) + 2;
-    for (const item of items) {
-      this.screen.write(2, y, item.label + ':', fg.gray);
-      this.screen.write(2 + labelWidth, y, item.value, item.color);
-      y++;
-    }
-
-    y++;
-    this.screen.writeLine(y, 'Esc close', fg.gray);
-  }
-
-  private renderInlineHelp(startY: number, width: number, availableHeight: number): void {
-    // Build all help items
-    const allItems: Array<{ text: string; isHeader: boolean }> = [];
-    
-    for (const category of helpCategories) {
-      allItems.push({ text: category.title, isHeader: true });
-      for (const item of category.items) {
-        allItems.push({ text: `  ${item.key.padEnd(22)} ${item.description}`, isHeader: false });
-      }
-    }
-    
-    // Add keyboard shortcuts
-    allItems.push({ text: 'Keyboard Shortcuts', isHeader: true });
-    for (const shortcut of keyboardShortcuts) {
-      allItems.push({ text: `  ${shortcut.key.padEnd(22)} ${shortcut.description}`, isHeader: false });
-    }
-    
-    const maxVisible = availableHeight - 3;
-    const visibleItems = allItems.slice(this.helpScrollIndex, this.helpScrollIndex + maxVisible);
-    
-    let y = startY;
-    
-    // Separator line
-    this.screen.horizontalLine(y++, '─', PRIMARY_COLOR);
-    
-    // Title
-    this.screen.writeLine(y++, 'Help - Commands & Shortcuts', PRIMARY_COLOR + style.bold);
-    
-    // Help items
-    for (const item of visibleItems) {
-      if (item.isHeader) {
-        this.screen.writeLine(y, item.text, fg.yellow + style.bold);
-      } else {
-        // Highlight command part
-        const match = item.text.match(/^(\s*)(\S+)(\s+)(.*)$/);
-        if (match) {
-          const [, indent, cmd, space, desc] = match;
-          this.screen.write(0, y, indent, '');
-          this.screen.write(indent.length, y, cmd, palette.success);
-          this.screen.write(indent.length + cmd.length, y, space + desc, fg.white);
-        } else {
-          this.screen.writeLine(y, item.text, fg.white);
-        }
-      }
-      y++;
-    }
-    
-    // Footer
-    const scrollInfo = allItems.length > maxVisible ? ` (${this.helpScrollIndex + 1}-${Math.min(this.helpScrollIndex + maxVisible, allItems.length)}/${allItems.length})` : '';
-    this.screen.writeLine(y++, `↑↓ scroll • PgUp/PgDn fast scroll • Esc close${scrollInfo}`, fg.gray);
-    this.screen.writeLine(y, 'Full guides → codeep.dev/docs    ·    /docs <command>  (e.g. /docs personality)', palette.path);
   }
   
   /**

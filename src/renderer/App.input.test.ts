@@ -282,6 +282,31 @@ describe('Chat frame and pickers', () => {
     expect(pick).toHaveBeenCalledWith(items[1]);
   });
 
+  it('searches help by command and clears the query before exiting', () => {
+    const { rows, send } = chat(80, 24);
+    send('/help provider add\r');
+    expect(rows().join('\n')).toContain('/provider add');
+    send('\x1b');
+    expect(rows().join('\n')).toContain('General');
+    for (const key of '/keyboard') send(key);
+    expect(rows().join('\n')).toContain('Keyboard Shortcuts');
+    send('\x1b');
+    send('q');
+    expect(rows().join('\n')).not.toContain('Keyboard Shortcuts');
+  });
+
+  it('pages to the last status row at the smallest supported size', () => {
+    const { rows, send } = chat(40, 10);
+    send('/status \r');
+    expect(rows().join('\n')).toContain('Connection');
+    for (let i = 0; i < 6; i++) { send('\x1b[6~'); rows(); }
+    const last = rows().join('\n');
+    expect(last).toContain('40 × 10');
+    expect(last).toContain('Esc Close');
+    send('q');
+    expect(rows().join('\n')).not.toContain('40 × 10');
+  });
+
   const sessions = [
     { name: 'first', title: 'Checkout', messageCount: 6, createdAt: '2026-03-04' },
     { name: 'second', title: 'Android build', messageCount: 4, createdAt: '2026-03-03' },

@@ -30,6 +30,8 @@ export function handleInlineStatusKey(event: KeyEvent, ctx: StatusHandlerContext
 
 export interface HelpHandlerContext {
   scrollIndex: number;
+  maxScroll?: number;
+  pageSize?: number;
   setScrollIndex(v: number): void;
   close(): void;
   render(): void;
@@ -42,23 +44,13 @@ export function handleInlineHelpKey(event: KeyEvent, ctx: HelpHandlerContext): v
     return;
   }
 
-  let totalItems = 0;
-  for (const cat of helpCategories) {
-    totalItems += 1 + cat.items.length;
-  }
-  totalItems += 1 + keyboardShortcuts.length;
-
-  if (event.key === 'down') {
-    ctx.setScrollIndex(Math.min(ctx.scrollIndex + 1, Math.max(0, totalItems - 5)));
-    ctx.render();
-  } else if (event.key === 'up') {
-    ctx.setScrollIndex(Math.max(0, ctx.scrollIndex - 1));
-    ctx.render();
-  } else if (event.key === 'pagedown') {
-    ctx.setScrollIndex(Math.min(ctx.scrollIndex + 5, Math.max(0, totalItems - 5)));
-    ctx.render();
-  } else if (event.key === 'pageup') {
-    ctx.setScrollIndex(Math.max(0, ctx.scrollIndex - 5));
+  const page = ctx.pageSize ?? 5;
+  const max = ctx.maxScroll ?? Math.max(0, helpCategories.reduce((n, group) => n + group.items.length + 1,
+    keyboardShortcuts.length + 1) - page);
+  const delta = event.key === 'down' ? 1 : event.key === 'up' ? -1
+    : event.key === 'pagedown' ? page : event.key === 'pageup' ? -page : 0;
+  if (delta) {
+    ctx.setScrollIndex(Math.max(0, Math.min(max, ctx.scrollIndex + delta)));
     ctx.render();
   }
 }
