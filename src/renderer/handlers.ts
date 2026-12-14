@@ -194,6 +194,7 @@ export function handleInlinePermissionKey(event: KeyEvent, ctx: PermissionHandle
 // ─── Session Picker ──────────────────────────────────────────────────────────
 
 export interface SessionItem {
+  title?: string;
   name: string;
   messageCount: number;
   createdAt: string;
@@ -257,7 +258,7 @@ export function handleInlineSessionPickerKey(event: KeyEvent, ctx: SessionPicker
       const newItems = ctx.items.filter(s => s.name !== selected.name);
       ctx.setItems(newItems);
       ctx.setIndex(Math.min(ctx.index, Math.max(0, newItems.length - 1)));
-      if (newItems.length === 0) ctx.setDeleteMode(false);
+      ctx.setDeleteMode(false);
       ctx.notify(`Deleted: ${selected.name}`);
       ctx.render();
       return;

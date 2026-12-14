@@ -282,6 +282,51 @@ describe('Chat frame and pickers', () => {
     expect(pick).toHaveBeenCalledWith(items[1]);
   });
 
+  const sessions = [
+    { name: 'first', title: 'Checkout', messageCount: 6, createdAt: '2026-03-04' },
+    { name: 'second', title: 'Android build', messageCount: 4, createdAt: '2026-03-03' },
+  ];
+
+  it('resumes a filtered result by ID without triggering N or D in the search', () => {
+    const { app, rows, send } = chat(40, 10);
+    const pick = vi.fn(), remove = vi.fn();
+    app.showSessionPicker(sessions, pick, remove);
+    Object.assign(app, { questionShownAt: 0 });
+    for (const key of '/and') send(key);
+    const page = rows().join('\n');
+    expect(page).toContain('Android build');
+    expect(page).not.toContain('Checkout');
+    expect(page).toContain('ID · second');
+    send('\r');
+    expect(pick).toHaveBeenCalledWith('second');
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('clears an empty search before closing without changing the current chat', () => {
+    const { app, rows, send } = chat(80, 24);
+    const pick = vi.fn();
+    app.showSessionPicker(sessions, pick, undefined, 'first');
+    Object.assign(app, { questionShownAt: 0 });
+    send('/');
+    send('z');
+    expect(rows().join('\n')).toContain('No matches');
+    send('\x1b');
+    expect(rows().join('\n')).toContain('Current · first');
+    send('\x1b');
+    expect(rows().join('\n')).not.toContain('Current · first');
+    expect(pick).not.toHaveBeenCalled();
+  });
+
+  it('offers a new conversation with no saved sessions', () => {
+    const { app, rows, send } = chat(40, 10);
+    const pick = vi.fn();
+    app.showSessionPicker([], pick, undefined, 'first');
+    Object.assign(app, { questionShownAt: 0 });
+    expect(rows().join('\n')).toContain('No saved sessions');
+    send('n');
+    expect(pick).toHaveBeenCalledWith(null);
+  });
+
   it('only uses spare space for welcome art; resizing never costs a notice or a shortcut', () => {
     const { app, rows } = chat(40, 10);
     app.addMessage({ role: 'welcome', content: 'Codeep v1  ·  A  ·  M\n\n  Project  /repo\n  ⚠  Agent Mode ON\n\n  /help  ·  Esc cancel' });

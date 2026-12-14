@@ -38,7 +38,9 @@ import {
   confirmFooter,
   handleLoginKey,
   type LoginProvider,
+  type SessionItem,
 } from './handlers';
+import { drawSessions, matchingSessions } from './components/SessionPicker';
 import { loginNoteLines } from './components/LoginPanel';
 import clipboardy from 'clipboardy';
 import { readImageFromClipboard } from '../utils/clipboard.js';
@@ -302,7 +304,10 @@ export class App {
   // Inline session picker state
   private sessionPickerOpen = false;
   private sessionPickerIndex = 0;
-  private sessionPickerItems: Array<{ name: string; messageCount: number; createdAt: string }> = [];
+  private sessionPickerItems: SessionItem[] = [];
+  private sessionMatches: SessionItem[] = [];
+  private sessionQuery: string | null = null;
+  private currentSession?: string;
   private sessionPickerCallback: ((sessionName: string | null) => void) | null = null;
   private sessionPickerDeleteMode = false;
   private sessionPickerDeleteCallback: ((sessionName: string) => void) | null = null;
@@ -867,22 +872,22 @@ export class App {
   }
   
   /**
-   * Show session picker (inline, below status bar)
+   * Startup uses Esc for a new session. In chat, pass the current ID so Esc returns to it.
    */
   showSessionPicker(
-    sessions: Array<{ name: string; messageCount: number; createdAt: string }>,
+    sessions: SessionItem[],
     callback: (sessionName: string | null) => void,
-    deleteCallback?: (sessionName: string) => void
+    deleteCallback?: (sessionName: string) => void,
+    currentSession?: string,
   ): void {
+    this.currentSession = currentSession;
+    this.sessionQuery = null;
+    this.sessionMatches = sessions;
     this.sessionPickerItems = sessions;
     this.sessionPickerIndex = 0;
     this.sessionPickerCallback = callback;
     this.sessionPickerDeleteCallback = deleteCallback || null;
     this.sessionPickerDeleteMode = false;
-    // Repaint from scratch on the way IN as well as out. The overlay draws
-    // below the managed area and scrolls the terminal, so anything already
-    // stale underneath it stays visible for as long as the picker is up —
-    // clearing only on close left the artifact on screen the whole time.
     this.screen.invalidate();
     this.sessionPickerOpen = true;
     this.questionShownAt = Date.now();
@@ -1143,7 +1148,7 @@ export class App {
       this.questionShownAt = Date.now();
       return;
     }
-    if ((panel === 'permission' || panel === 'confirm') && event.key !== 'escape') {
+    if ((panel === 'permission' || panel === 'sessionPicker' || panel === 'confirm') && event.key !== 'escape') {
       const { width, height } = this.screen.getSize();
       if (width < 40 || height < 10) return; // the resize notice hides the decision
     }
@@ -1600,23 +1605,48 @@ export class App {
   }
   
   private handleInlineSessionPickerKey(event: KeyEvent): void {
+    const query = this.sessionQuery;
+    if (!this.sessionPickerDeleteMode && (query !== null || event.key === '/')) {
+      if (query === null) this.sessionQuery = '';
+      else if (event.key === 'escape') this.sessionQuery = null;
+      else if (event.key === 'backspace') this.sessionQuery = Array.from(query).slice(0, -1).join('');
+      else if (!event.ctrl && !event.alt && (event.isPaste || Array.from(event.key).length === 1)) {
+        this.sessionQuery = safeText(query + event.key, 256);
+      } else {
+        this.dispatchSessionKey(event);
+        return;
+      }
+      this.sessionMatches = matchingSessions(this.sessionPickerItems, this.sessionQuery ?? '');
+      this.sessionPickerIndex = 0;
+      this.scheduleRender();
+      return;
+    }
+    this.dispatchSessionKey(event);
+  }
+
+  private dispatchSessionKey(event: KeyEvent): void {
     handleInlineSessionPickerKey(event, {
       index: this.sessionPickerIndex,
-      items: this.sessionPickerItems,
+      items: this.sessionMatches,
       deleteMode: this.sessionPickerDeleteMode,
       hasDeleteCallback: !!this.sessionPickerDeleteCallback,
       setIndex: (v) => { this.sessionPickerIndex = v; },
-      setItems: (items) => { this.sessionPickerItems = items; },
-      setDeleteMode: (v) => { this.sessionPickerDeleteMode = v; },
+      setItems: (items) => { this.sessionMatches = this.sessionPickerItems = items; },
+      setDeleteMode: (v) => {
+        this.sessionPickerDeleteMode = v;
+        if (v) this.questionShownAt = Date.now();
+      },
       close: (sessionName) => {
         const callback = this.sessionPickerCallback;
-        // The picker drew below the managed area and scrolled the terminal, so
-        // the shadow buffer no longer matches what is on screen.
         this.screen.invalidate();
         this.sessionPickerOpen = false;
         this.sessionPickerCallback = null;
         this.sessionPickerDeleteMode = false;
-        if (callback) callback(sessionName);
+        this.sessionPickerDeleteCallback = null;
+        this.sessionPickerItems = [];
+        this.sessionMatches = [];
+        this.sessionQuery = null;
+        if (event.key !== 'escape' || this.currentSession === undefined) callback?.(sessionName);
       },
       onDelete: (name) => {
         if (this.sessionPickerDeleteCallback) this.sessionPickerDeleteCallback(name);
@@ -1757,6 +1787,14 @@ export class App {
     this.screen.clear();
 
     const panel = this.focusedPanel();
+    if (panel === 'sessionPicker') {
+      drawSessions(this.screen, {
+        items: this.sessionMatches, total: this.sessionPickerItems.length, index: this.sessionPickerIndex, query: this.sessionQuery,
+        current: this.currentSession, deleting: this.sessionPickerDeleteMode, canDelete: !!this.sessionPickerDeleteCallback,
+      });
+      this.screen.render();
+      return;
+    }
     const setup = panel === 'menu' && this.menuKind === 'server' ? 'server'
       : panel === 'login' && this.textPlain ? this.setupField : undefined;
     if (setup) {
@@ -1912,11 +1950,6 @@ export class App {
     // Inline permission renders BELOW status bar
     if (this.permissionOpen) {
       this.renderInlinePermission(statusLine + 1, width);
-    }
-    
-    // Inline session picker renders BELOW status bar
-    if (this.sessionPickerOpen && !this.permissionOpen) {
-      this.renderInlineSessionPicker(statusLine + 1, width);
     }
     
     // An approval owns these rows while the agent is waiting.
@@ -2324,14 +2357,6 @@ export class App {
         : this.permissionOpen ? `Choose access: ${showControlsInline(this.permissionPath)}`
         : `Review: ${showControlsInline(this.confirmOptions?.target || this.confirmOptions?.title || '')}`;
       this.screen.write(0, y, truncateMiddle(prompt, width), palette.attention);
-      this.screen.showCursor(false);
-      return;
-    }
-
-    // Session picker open - show different prompt
-    if (this.sessionPickerOpen) {
-      this.screen.write(0, y, '> ', fg.gray);
-      this.screen.write(2, y, 'Select a session below or press N for new...', palette.attention);
       this.screen.showCursor(false);
       return;
     }
@@ -2842,85 +2867,6 @@ export class App {
     
     // Footer
     this.screen.writeLine(y, '↑↓ navigate • Enter select • Esc skip', fg.gray);
-  }
-  
-  /**
-   * Render inline session picker
-   */
-  private renderInlineSessionPicker(startY: number, width: number): void {
-    const sessions = this.sessionPickerItems;
-    const maxVisible = Math.min(sessions.length, 8);
-    const deleteMode = this.sessionPickerDeleteMode;
-    
-    let y = startY;
-    
-    // Separator line
-    this.screen.horizontalLine(y++, '─', deleteMode ? fg.red : PRIMARY_COLOR);
-    
-    // Title
-    if (deleteMode) {
-      this.screen.writeLine(y++, 'Delete Session (Enter to confirm, Esc to cancel)', fg.red + style.bold);
-    } else {
-      this.screen.writeLine(y++, 'Select Session', PRIMARY_COLOR + style.bold);
-    }
-    
-    if (sessions.length === 0) {
-      this.screen.writeLine(y++, 'No previous sessions found.', fg.gray);
-      this.screen.writeLine(y, 'Press N or Enter to start a new session.', fg.white);
-    } else {
-      // Sessions list
-      const visibleStart = Math.max(0, this.sessionPickerIndex - maxVisible + 1);
-      const visibleSessions = sessions.slice(visibleStart, visibleStart + maxVisible);
-      
-      for (let i = 0; i < visibleSessions.length; i++) {
-        const session = visibleSessions[i];
-        const actualIndex = visibleStart + i;
-        const isSelected = actualIndex === this.sessionPickerIndex;
-        const prefix = isSelected ? (deleteMode ? '✗ ' : '► ') : '  ';
-        
-        // Format relative time
-        const date = new Date(session.createdAt);
-        const now = new Date();
-        const diffDays = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24));
-        const timeStr = diffDays === 0 ? 'today' : diffDays === 1 ? 'yesterday' : `${diffDays}d ago`;
-        
-        const name = session.name.length > 25 ? session.name.slice(0, 22) + '...' : session.name;
-        const meta = `${session.messageCount} msg, ${timeStr}`;
-        
-        let nameStyle = fg.white;
-        if (isSelected && deleteMode) {
-          nameStyle = fg.red + style.bold;
-        } else if (isSelected) {
-          nameStyle = PRIMARY_COLOR + style.bold;
-        }
-        
-        this.screen.write(2, y, prefix + name, nameStyle);
-        this.screen.write(32, y, meta, palette.path);
-        y++;
-      }
-      
-      // Scroll info
-      if (sessions.length > maxVisible) {
-        this.screen.write(2, y++, `(${visibleStart + 1}-${visibleStart + visibleSessions.length}/${sessions.length})`, fg.gray);
-      }
-    }
-    
-    y++;
-    // Options
-    if (deleteMode) {
-      this.screen.writeLine(y++, '[Enter] Delete selected • [Esc] Cancel', fg.red);
-    } else {
-      this.screen.write(0, y, '[N] ', fg.yellow);
-      this.screen.write(4, y, 'New session', fg.white);
-      if (this.sessionPickerDeleteCallback && sessions.length > 0) {
-        this.screen.write(18, y, ' [D] ', fg.red);
-        this.screen.write(23, y, 'Delete mode', fg.white);
-      }
-      y++;
-      
-      // Footer
-      this.screen.writeLine(y, '↑↓ navigate • Enter select', fg.gray);
-    }
   }
   
   /**

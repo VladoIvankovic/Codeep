@@ -60,7 +60,7 @@ describe('which role each place reads', () => {
    * place is legitimately added, moved or removed, change the table with it.
    */
   const ROLE_USES: Record<string, [success: number, path: number]> = {
-    'App.ts': [15, 13], // Includes Agent Run, provider setup, current model and settings editor.
+    'App.ts': [15, 12], // Includes Agent Run, provider setup, current model and settings editor.
     'components/ActionFormatting.ts': [1, 2],
     'components/CommandAutocomplete.ts': [0, 1],
     'components/Export.ts': [4, 0],
@@ -69,6 +69,7 @@ describe('which role each place reads', () => {
     'components/MentionPicker.ts': [0, 1],
     'components/PasteDialog.ts': [1, 1],
     'components/SelectScreen.ts': [1, 0],
+    'components/SessionPicker.ts': [0, 1],
     'components/Status.ts': [2, 0],
     'components/WelcomeFormatter.ts': [1, 1],
   };

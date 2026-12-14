@@ -36,7 +36,7 @@ import { REASONING_TIERS, type ReasoningTier } from '../config/reasoningTiers';
 import type { OpenAIWire } from '../config/openaiWire';
 import { agentTurnReasoningNoteFor } from '../config/providerWire';
 import { defaultStoredProtocol, protocolIdOf, providerInfo, providerKind, replacementFor, resolveFor, type StoredProtocol } from '../config/providerRegistry';
-import { availableTiers, displayTier, reasoningFields, selectableTiers } from '../providers/index';
+import { safeText, availableTiers, displayTier, reasoningFields, selectableTiers } from '../providers/index';
 import { setProjectContext } from '../api/index';
 import { AppExecutionContext, type PendingInteractiveContext, runSkill, runCommandChain } from './agentExecution';
 import { loadProjectIntelligence, saveProjectIntelligence, INTELLIGENCE_NOT_SAVED } from '../utils/projectIntelligence';
@@ -487,26 +487,19 @@ export async function handleCommand(
 
     case 'sessions': {
       const sessions = listSessionsWithInfo(ctx.projectPath);
-      if (sessions.length === 0) { ctx.app.notify('No saved sessions'); return; }
-      // Show the readable title (AI-generated > stored > first-message >
-      // name) with a short date for disambiguation, instead of the raw
-      // session id. Loading still keys off the index → session mapping.
-      const labels = sessions.map(s => {
-        const date = new Date(s.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-        const title = s.title && s.title !== s.name ? s.title : s.name;
-        return `${title}  ·  ${date} · ${s.messageCount} msg`;
-      });
-      ctx.app.showList('Load Session', labels, (index) => {
-        const selected = sessions[index];
-        const loaded = loadSession(selected.name, ctx.projectPath);
-        if (loaded) {
-          ctx.app.setMessages(loaded as Message[]);
-          ctx.setSessionId(selected.name);
-          ctx.app.notify(`Loaded: ${selected.title || selected.name}`);
-        } else {
-          ctx.app.notify('Failed to load session');
+      ctx.app.showSessionPicker(sessions, name => {
+        if (name === null) {
+          void handleCommand('new', [], ctx);
+          return;
         }
-      });
+        const selected = sessions.find(item => item.name === name);
+        const loaded = loadSession(name, ctx.projectPath);
+        if (!loaded) { ctx.app.notify('Failed to load session'); return; }
+        ctx.app.setMessages(loaded as Message[]);
+        ctx.setSessionId(name);
+        ctx.setSessionDisplayName?.(selected?.title ? safeText(selected.title) : null);
+        ctx.app.notify(`Loaded: ${safeText(selected?.title || name)}`);
+      }, undefined, ctx.sessionId);
       break;
     }
 
