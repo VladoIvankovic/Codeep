@@ -548,6 +548,7 @@ function keyStore(): KeyStore {
     _keyStore = createKeyStore({
       config: config as unknown as KeyConfig,
       secure: secureKeyStore,
+      sharedMacKeychain: process.platform === 'darwin',
       env: () => process.env,
       envNames: (providerId) => providerFor(providerId)?.envKey ?? [],
       effectiveOrigin: keyOriginOf,

@@ -12,7 +12,7 @@ import { KeyNotStoredError } from './configStore';
 const OPENAI = 'https://api.openai.com';
 const PROXY = 'http://proxy.example.test';
 
-function world(opts: { env?: Record<string, string>; names?: Record<string, string[]>; origins?: Record<string, string | null>; adoptionOrigins?: Record<string, string | null>; kind?: ConfigStoreKind; values?: Record<string, unknown>; withheld?: (id: string, origin: string | null, name: string) => boolean } = {}) {
+function world(opts: { sharedMacKeychain?: boolean; env?: Record<string, string>; names?: Record<string, string[]>; origins?: Record<string, string | null>; adoptionOrigins?: Record<string, string | null>; kind?: ConfigStoreKind; values?: Record<string, unknown>; withheld?: (id: string, origin: string | null, name: string) => boolean } = {}) {
   const values: Record<string, unknown> = { configuredProviders: [], configuredProviderIds: [], approvedEnvKeys: [], apiKeys: {}, providerApiKeys: [], apiKey: '', keysSecured: false, ...opts.values };
   const accounts = new Map<string, string>();
   const reads: string[] = [];
@@ -46,6 +46,7 @@ function world(opts: { env?: Record<string, string>; names?: Record<string, stri
   const env = { ...opts.env };
   const approvedCalls: string[] = [];
   const deps: KeyStoreDeps = {
+    sharedMacKeychain: opts.sharedMacKeychain,
     config: { get: (k) => structuredClone(values[k]), set: (k, v) => { values[k] = structuredClone(v); } },
     secure: () => backend,
     env: () => env,
@@ -58,7 +59,7 @@ function world(opts: { env?: Record<string, string>; names?: Record<string, stri
   };
   const store = createKeyStore(deps);
   void approvedCalls;
-  return { store, values, accounts, reads, writes, failWrites, failNames, fallback, readMap, stuck, env, origins };
+  return { store, backend, values, accounts, reads, writes, failWrites, failNames, fallback, readMap, stuck, env, origins };
 }
 
 describe('the order of the sources (L4)', () => {
@@ -557,5 +558,36 @@ describe('step 3.5b1 O11: a 3.x record is adopted at the adoption origin, never 
     // the provider already has a slot (any origin): the old record is NOT adopted again, and the explicit key stays at its own slot
     expect(w.store.get('openai', EVIL)).toBe('explicit');
     expect(w.store.get('openai', OPENAI)).toBe('');
+  });
+});
+
+describe('shared macOS Keychain', () => {
+  it('discovers a key saved in the app, refreshes it and forgets a confirmed deletion', async () => {
+    const w = world({ sharedMacKeychain: true });
+    const slot = 'lab@' + OPENAI;
+    w.backend.readWithoutProbe = async name => ({ value: w.accounts.get(name) ?? null, answered: true });
+    w.accounts.set(slot, 'from-app');
+    expect(await w.store.load('lab', OPENAI)).toBe('from-app');
+    expect(w.values.configuredProviders).toEqual([slot]);
+    expect(await w.store.load('lab', PROXY)).toBe('');
+    w.accounts.set(slot, 'rotated');
+    await w.store.readSlot('lab', OPENAI, { mark: false });
+    expect(w.store.get('lab', OPENAI)).toBe('rotated');
+    w.accounts.delete(slot);
+    await w.store.readSlot('lab', OPENAI, { mark: false });
+    expect(w.store.get('lab', OPENAI)).toBe('');
+    expect(w.values.configuredProviders).toEqual([slot]); // a reload is read-only
+    expect(await w.store.load('lab', OPENAI)).toBe('');
+    expect(w.values.configuredProviders).toEqual([]);
+    expect(w.values.apiKeys).toEqual({});
+    expect(w.writes).toEqual([]);
+  });
+
+  it('keeps the index on a denied read', async () => {
+    const slot = 'lab@' + OPENAI;
+    const w = world({ sharedMacKeychain: true, values: { configuredProviders: [slot] } });
+    w.backend.readWithoutProbe = async () => ({ value: null, answered: false });
+    expect(await w.store.load('lab', OPENAI)).toBe('');
+    expect(w.values.configuredProviders).toEqual([slot]);
   });
 });

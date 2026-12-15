@@ -109,6 +109,15 @@ Codeep ships no list of providers: you bring your own. On the first start it
 asks three questions (what kind of server, its address, a model), writes the
 answer to `~/.codeep/providers.json` and asks for the key if the provider needs
 one. The key is stored in your OS keychain, bound to that provider's address.
+
+On macOS, the app and CLI share local Keychain entries for the same provider
+ID and origin (scheme, host and port). Open the updated Mac app once to import
+an existing Mac key. If both clients already have a key, the CLI entry wins.
+The previous Mac entry stays available to older builds. macOS may ask you to
+allow the other client to read the shared entry. Restart the other client
+after changing or removing a key. The CLI updates its provider index when it
+loads the key, so listing providers before first use can show an outdated status.
+
 Any OpenAI-compatible or Anthropic-compatible API works, and so does Ollama on
 your machine. [Recipes](https://codeep.dev/docs/providers/) show tested setups
 for common providers; [Providers](#providers-providersjson) explains the file.

@@ -81,6 +81,8 @@ export interface KeyConfig {
 }
 
 export interface KeyStoreDeps {
+  /** The Mac app writes origin-bound Keychain items without editing the CLI index. */
+  sharedMacKeychain?: boolean;
   config: KeyConfig;
   secure: () => KeyBackend;
   env: () => Readonly<Record<string, string | undefined>>;
@@ -538,6 +540,24 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
     return typeof key === 'string' ? key : '';
   }
 
+  // Reconcile only the exact account the CLI was asked to load. Never enumerate
+  // the Keychain, persist a key, or treat a refused read as a deletion.
+  async function readActiveSlot(slot: string, gen: number): Promise<string> {
+    if (!deps.sharedMacKeychain) return readStored(slot);
+    const backend = deps.secure();
+    if (!backend.readWithoutProbe) return readStored(slot);
+    const { value, answered } = await backend.readWithoutProbe(slot);
+    if (readMayLand(slot, gen) && answered) {
+      if (nonEmpty(value)) addSlot(slot);
+      else {
+        cache.delete(slot);
+        readSet.delete(slot);
+        removeSlot(slot);
+      }
+    }
+    return value ?? '';
+  }
+
   async function loadStored(id: string, origin: string | null): Promise<string> {
     const slot = slotOf(id, origin);
     if (slot === null) { settleSecuredFlag(); return ''; } // 3.x flagged the store on every stored read, whatever the name
@@ -556,7 +576,7 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
     settleSecuredFlag();
     const fromEnv = envKey(id, origin);
     if (fromEnv) return fromEnv;
-    const stored = await readStored(slot);
+    const stored = await readActiveSlot(slot, gen);
     landRead(slot, gen, stored);
     return stored;
   }
@@ -566,8 +586,15 @@ export function createKeyStore(deps: KeyStoreDeps): KeyStore {
     const slot = slotOf(id, origin);
     if (slot === null) return false;
     const gen = genOf(slot); // when the read STARTS
-    const stored = await readStored(slot); // never adopts
-    if (!nonEmpty(stored) || !readMayLand(slot, gen)) return false;
+    const stored = await readStored(slot); // reload never adopts or edits the index
+    if (!readMayLand(slot, gen)) return false;
+    if (!nonEmpty(stored)) {
+      if (deps.sharedMacKeychain) {
+        cache.delete(slot);
+        readSet.delete(slot);
+      }
+      return false;
+    }
     cache.set(slot, stored);
     if (options.mark) readSet.add(slot);
     return true;
