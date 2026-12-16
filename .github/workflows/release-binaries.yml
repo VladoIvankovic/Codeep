@@ -1,15 +1,19 @@
 name: Release Binaries
 
-# Triggered when any v*-prefixed tag is pushed. Three jobs run in sequence:
+# Triggered when any v*-prefixed tag is pushed. Four jobs:
 #
 #   1. build           — compiles cross-platform binaries and uploads them to
-#                        a GitHub Release for the tag.
+#                        a DRAFT GitHub Release for the tag. A draft is not
+#                        public and is not /releases/latest, so install.sh
+#                        keeps serving the previous version.
 #   2. publish-npm     — publishes the matching tarball to npm.
-#   3. update-homebrew — bumps Formula/codeep.rb in the homebrew-codeep tap to
-#                        point at the just-published npm tarball.
+#   3. publish-release — only after npm succeeded: publishes the draft and
+#                        marks it latest.
+#   4. update-homebrew — after npm: bumps Formula/codeep.rb in the
+#                        homebrew-codeep tap to the just-published tarball.
 #
-# Each job depends on the previous one so a failure halts the chain (no half-
-# released states). All credentials come from repository secrets:
+# A failure before step 3 leaves only a draft: nothing users can see. Fix,
+# then re-run the failed jobs (see RELEASE.md). Credentials:
 #
 #   GITHUB_TOKEN        (provided by Actions)
 #   (npm needs no secret: publish-npm uses npm Trusted Publishing, an OIDC
@@ -113,6 +117,8 @@ jobs:
           # exclusive — only one is non-empty per run.
           body_path: ${{ steps.notes.outputs.found == 'true' && 'release-notes.md' || '' }}
           generate_release_notes: ${{ steps.notes.outputs.found != 'true' }}
+          # Public only after npm publish succeeds (publish-release below).
+          draft: true
           files: |
             dist/bin/codeep-darwin-aarch64.tar.gz
             dist/bin/codeep-darwin-x86_64.tar.gz
@@ -160,6 +166,22 @@ jobs:
 
       - name: Publish
         run: npm publish --access public
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: publish-npm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the draft and mark it latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets \
+            --jq '"draft=\(.isDraft) assets=\(.assets | length)"'
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
   update-homebrew:
     name: Update Homebrew formula
