@@ -49,7 +49,7 @@ const SEVERITY_RANK: Record<string, number> = { suggestion: 0, info: 1, warning:
 export const REVIEW_HELP = `Usage: codeep review [options] [files...]
 
 Run a deterministic, offline code review (no API key required). With no files,
-reviews your unstaged git changes, falling back to a src/ scan when the tree is
+reviews staged, unstaged and untracked files, falling back to a src/ scan when the tree is
 clean. Pass files (or let your CI pass the PR's changed files) to scope it.
 
 Custom/disabled rules come from .codeep/review.yml (or .json) in the repo.

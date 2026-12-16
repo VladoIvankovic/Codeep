@@ -2,8 +2,9 @@
  * Code Review Mode - AI-powered code review
  */
 
-import { existsSync, readFileSync, readdirSync } from 'fs';
+import { existsSync, readdirSync } from 'fs';
 import { join, extname, relative } from 'path';
+import { readProjectFile } from './projectPaths';
 import { ProjectContext } from './project';
 import { getChangedFilesResult } from './git';
 import { loadReviewConfig, globToRegExp } from './reviewConfig';
@@ -387,7 +388,7 @@ function getFilesToReview(
   // --list` plus a second `git status` on every review.
   const changed = getChangedFilesResult(projectRoot);
   if (changed.files.length > 0) {
-    return { files: changed.files.map(f => join(projectRoot, f)), source: 'git' };
+    return { files: [...new Set(changed.files)].sort().map(f => join(projectRoot, f)), source: 'git' };
   }
 
   // Otherwise, review src directory
@@ -467,14 +468,23 @@ export function performCodeReview(
 
   const allIssues: ReviewIssue[] = [];
 
+  // Match Mac ReviewInputs. Only files actually read count toward the scope.
+  const reviewed: string[] = [];
+  for (const filePath of filesToReview) {
+    const input = readProjectFile(projectRoot, filePath, { maxBytes: 2_000_000, requireUtf8: true });
+    if (!input) continue;
+    allIssues.push(...analyzeFile(filePath, input.text, projectRoot, effectiveRules, disabled));
+    reviewed.push(relative(projectRoot, filePath));
+  }
+
   // Determine scope — reports the branch getFilesToReview actually took,
   // rather than re-deriving it, so the two can no longer disagree.
-  const count = `${filesToReview.length} file${filesToReview.length === 1 ? '' : 's'}`;
+  const count = `${reviewed.length} file${reviewed.length === 1 ? '' : 's'}`;
   let scope: string;
   if (selection.source === 'specific') {
-    scope = `specific file${specificFiles?.length === 1 ? '' : 's'} (${filesToReview.length})`;
+    scope = `specific file${specificFiles?.length === 1 ? '' : 's'} (${reviewed.length})`;
   } else if (selection.source === 'git') {
-    scope = `unstaged git changes (${count})`;
+    scope = `working tree changes (${count})`;
   } else if (selection.gitError) {
     // Not "no git changes": git would not run here, so nobody knows whether
     // there are any. Say which, and say why — the message carries the fix.
@@ -483,14 +493,6 @@ export function performCodeReview(
     scope = `full src/ scan — no git changes (${count})`;
   }
 
-  for (const filePath of filesToReview) {
-    try {
-      const content = readFileSync(filePath, 'utf-8');
-      const issues = analyzeFile(filePath, content, projectRoot, effectiveRules, disabled);
-      allIssues.push(...issues);
-    } catch {}
-  }
-  
   // Calculate summary
   const summary: ReviewSummary = {
     totalIssues: allIssues.length,
@@ -511,7 +513,7 @@ export function performCodeReview(
   score = Math.max(0, Math.min(100, score));
   
   return {
-    files: filesToReview.map(f => relative(projectRoot, f)),
+    files: reviewed,
     issues: allIssues,
     summary,
     score,

@@ -155,7 +155,7 @@ export const COMMANDS: CommandDef[] = [
   },
   {
     name: 'review',
-    description: 'AI review of unstaged git changes (not full codebase)',
+    description: 'AI review of working tree changes (not full codebase)',
     category: 'git',
     usage: ['--staged', '--static', '<file>'],
   },
@@ -383,7 +383,7 @@ export const HELP_LAYOUT: HelpCategorySpec[] = [
       { key: '/memory list', description: 'Show all memory notes' },
       { key: '/memory remove <n>', description: 'Remove note by index' },
       { key: '/memory clear', description: 'Clear all memory notes' },
-      { key: '/review', description: 'AI review of unstaged git changes (not full codebase)' },
+      { key: '/review', description: 'AI review of working tree changes (not full codebase)' },
       { key: '/review --staged', description: 'AI review of staged git changes' },
       { key: '/review --static', description: 'Static analysis — changed files, or whole src/ if clean' },
       { key: '/review <file>', description: 'Static analysis of specific file(s)' },

@@ -11,6 +11,7 @@
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, type Stats,
 } from 'fs';
+import { isUtf8 } from 'node:buffer';
 import { StringDecoder } from 'string_decoder';
 import { dirname, join, relative, resolve, isAbsolute, sep } from 'path';
 import { PRIVATE_FILE_MODE, ensurePrivateDir, writeThroughDescriptor } from './privateFiles';
@@ -232,6 +233,8 @@ export interface ProjectFileRead {
 }
 
 export interface ReadProjectFileOptions {
+  /** Skip malformed text instead of decoding it with replacement characters. */
+  requireUtf8?: boolean;
   /** Longest file taken. Default 1 MiB. */
   maxBytes?: number;
   /** A longer file is cut at `maxBytes` instead of refused. Default: refused. */
@@ -338,6 +341,7 @@ export function readProjectFile(projectRoot: string, filePath: string, opts: Rea
         // StringDecoder holds back a multi-byte character split by the cut.
         return { text: new StringDecoder('utf8').write(all.subarray(0, maxBytes)), truncated: true };
       }
+      if (opts.requireUtf8 && !isUtf8(all)) return null;
       return { text: all.toString('utf8'), truncated: false };
     } finally {
       closeSync(fd);

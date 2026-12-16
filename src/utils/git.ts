@@ -2161,7 +2161,7 @@ export function getChangedFilesResult(cwd: string = process.cwd()): GitChangedFi
   }
 
   try {
-    const output = execSync('git status --porcelain', {
+    const output = execSync('git status --porcelain=v1 -z --untracked-files=all', {
       cwd,
       encoding: 'utf-8',
       // stderr piped, not inherited: execSync sends it to ours by default,
@@ -2171,17 +2171,16 @@ export function getChangedFilesResult(cwd: string = process.cwd()): GitChangedFi
       env: hardenedGitEnv({ cwd, noHooks: true }),
     });
 
-    // Split BEFORE trimming. Porcelain status codes are two columns wide and
-    // an unstaged modification leaves the first one blank (" M a.txt"), so
-    // trimming the whole output ate two characters off the first entry
-    // whenever it was one of those — " M a.txt" came back as ".txt".
-    const files = output
-      .split('\n')
-      .filter(line => line.trim())
-      .map(line => {
-        // Format: "XY filename" where XY are status codes
-        return line.substring(3).trim();
-      });
+    // NUL records keep whitespace and Unicode literal. With -z a rename
+    // or copy lists the destination first, then a separate source path.
+    const entries = output.split('\0');
+    const files: string[] = [];
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (entry.length <= 3) continue;
+      files.push(entry.slice(3));
+      if (/[RC]/.test(entry.slice(0, 2))) i++;
+    }
     return { files };
   } catch (error) {
     return { files: [], error: error instanceof Error ? error.message : 'Failed to list changes' };
