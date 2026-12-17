@@ -3,6 +3,8 @@
  * Low-level building blocks for custom renderer
  */
 
+import { release } from 'node:os';
+
 // Cursor control
 export const cursor = {
   hide: '\x1b[?25l',
@@ -97,6 +99,29 @@ const xterm = [
   ...levels.flatMap(r => levels.flatMap(g => levels.map(b => [r, g, b]))),
   ...Array.from({ length: 24 }, (_, i) => Array(3).fill(8 + i * 10) as number[]),
 ];
+
+/**
+ * How many colours the terminal on `stream` shows, as Node's getColorDepth() counts them
+ * (1, 4, 8 or 24), with one correction for Apple's Terminal. Node answers 8 for
+ * TERM_PROGRAM=Apple_Terminal before it looks at COLORTERM, which was right until macOS 26:
+ * Terminal there draws 24-bit colour and exports COLORTERM=truecolor. At 8 every brand colour
+ * was squeezed into the xterm cube (the red tile came out pink). So Terminal on Darwin 25
+ * (macOS 26) or later that says COLORTERM=truecolor (or 24bit) gets 24. An older Terminal keeps
+ * 8 even with COLORTERM in a dotfile, because it cannot show arbitrary RGB. NO_COLOR, a dumb
+ * TERM and an explicit FORCE_COLOR keep Node's answer.
+ */
+export function terminalColorDepth(
+  stream: { getColorDepth?: (env?: NodeJS.ProcessEnv) => number },
+  env: NodeJS.ProcessEnv = process.env,
+  fallback = 24,
+  darwinRelease = process.platform === 'darwin' ? release() : '',
+): number {
+  const depth = stream.getColorDepth?.(env) ?? fallback;
+  if (depth !== 8 || env.FORCE_COLOR !== undefined || env.TERM_PROGRAM !== 'Apple_Terminal') return depth;
+  const colorterm = env.COLORTERM?.toLowerCase();
+  const darwin = Number.parseInt(darwinRelease, 10);
+  return (colorterm === 'truecolor' || colorterm === '24bit') && darwin >= 25 ? 24 : depth;
+}
 
 /** Adapt colour escapes only at output, leaving palette roles and cell measurements intact. */
 export function terminalStyle(depth: number): (s: string) => string {

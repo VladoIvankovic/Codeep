@@ -28,4 +28,14 @@ describe('welcome landscape', () => {
     expect(night).not.toEqual(paint('15', 'ready'));
     expect(night).not.toEqual(paint('0', 'sleeping'));
   });
+
+  it('paints a two-colour cell as a lower half on the upper colour, so line spacing leaves no seam', () => {
+    const write = vi.fn();
+    drawWelcomeScene({write}, 0, 0, 'ready', '0');
+    const both = write.mock.calls.filter(([, , , ink]) => /\x1b\[48;2;/.test(ink));
+    expect(both.length).toBeGreaterThan(100);
+    expect(both.every(([, , glyph]) => glyph === '▄')).toBe(true);
+    // The visor's eyes are amber in both cells they span: the upper amber half is a background.
+    expect(both.some(([, , , ink]) => ink.endsWith('\x1b[48;2;255;178;15m'))).toBe(true);
+  });
 });

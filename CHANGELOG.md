@@ -11,6 +11,25 @@ For releases before v1.3.35, see [GitHub Releases](https://github.com/VladoIvank
 > as the social-share summary (IFTTT → X/Bluesky), capped at 220 chars.
 > If omitted, the feed falls back to the first paragraph.
 
+## [4.0.1] — 2026-12-17
+
+> TL;DR — Fixes the welcome screen in macOS Terminal: true brand red instead of pink, the picture's own colours, no seams through it, and the picture as designed again (no stray tent and fire).
+
+### Fixed
+
+- **Colours in macOS Terminal.** Node reports 256 colours for Apple's
+  Terminal even when Terminal says `COLORTERM=truecolor`, which it does on
+  macOS 26 and later. Codeep believed it and squeezed every colour into the
+  256-colour palette: the red tile became pink, and the welcome picture's
+  violet hills and night sky turned grey and black. Codeep now uses 24-bit
+  colour in Terminal on macOS 26 and later when it sets `COLORTERM=truecolor`
+  (or `24bit`). Older Terminal keeps 256 colours. `NO_COLOR` and
+  `FORCE_COLOR` still win.
+- **The welcome picture.** It is the same picture as on codeep.dev again: the
+  tent and campfire are gone and Deep Bot stands where it did. Its rows no
+  longer show thin dark lines in Terminal, which leaves a strip above each
+  block character when the line is taller than the font.
+
 ## [4.0.0] — 2026-12-17
 
 > TL;DR — Codeep 4.0: bring your own provider (no built-in list: you set up the provider and model you want in your own providers.json), every key is bound to the address it goes to, no account or telemetry, 51 commands instead of 121, and a new look.

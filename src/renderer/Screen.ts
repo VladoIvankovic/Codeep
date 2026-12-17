@@ -3,7 +3,7 @@
  * Only writes changes to terminal - minimizes flickering
  */
 
-import { cursor, screen, style, visibleLength, charWidth, terminalStyle } from './ansi';
+import { cursor, screen, style, visibleLength, charWidth, terminalStyle, terminalColorDepth } from './ansi';
 
 /** C0 and C1 control characters (escape sequences are parsed before this). */
 function isControlChar(char: string): boolean {
@@ -29,7 +29,7 @@ export class Screen {
   
   private readonly outputStyle: (value: string) => string;
 
-  constructor(readonly colorDepth = process.stdout.getColorDepth?.() ?? 24) {
+  constructor(readonly colorDepth = terminalColorDepth(process.stdout)) {
     this.outputStyle = terminalStyle(colorDepth);
     this.width = process.stdout.columns || 80;
     this.height = process.stdout.rows || 24;

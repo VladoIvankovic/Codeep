@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import tty from 'node:tty';
 import {
   styled,
   stripAnsi,
@@ -12,6 +13,7 @@ import {
   fg,
   bg,
   terminalStyle,
+  terminalColorDepth,
 } from './ansi';
 
 // These pure helpers underpin every bit of TUI layout — width math, wrapping,
@@ -130,5 +132,41 @@ describe('gradientText', () => {
 
   it('only adds colour — the underlying text is preserved', () => {
     expect(stripAnsi(gradientText('abc', [[255, 0, 0], [0, 0, 255]]))).toBe('abc');
+  });
+});
+
+describe('terminalColorDepth', () => {
+  // Node's own answer, from a real WriteStream, for the environment each case gives.
+  const node = { getColorDepth: (env?: NodeJS.ProcessEnv) => tty.WriteStream.prototype.getColorDepth.call({}, env) };
+  const appleTerminal = { TERM: 'xterm-256color', TERM_PROGRAM: 'Apple_Terminal', TERM_PROGRAM_VERSION: '488.9' };
+  const tahoe = '25.0.0';
+  const depth = (env: NodeJS.ProcessEnv, darwin = tahoe) => terminalColorDepth(node, env, 24, darwin);
+
+  it('gives Terminal on macOS 26+ 24 bits when it exports COLORTERM=truecolor, where Node says 8', () => {
+    const env = { ...appleTerminal, COLORTERM: 'truecolor' };
+    expect(node.getColorDepth(env)).toBe(8);
+    expect(depth(env)).toBe(24);
+    expect(depth(env, '27.2.0')).toBe(24);
+    expect(depth({ ...appleTerminal, COLORTERM: '24bit' })).toBe(24);
+  });
+
+  it('keeps 256 colours for a Terminal before macOS 26, even with COLORTERM from a dotfile', () => {
+    const env = { ...appleTerminal, COLORTERM: 'truecolor' };
+    expect(depth(env, '24.6.0')).toBe(8);
+    expect(depth(env, '')).toBe(8);
+    expect(depth(appleTerminal)).toBe(8);
+  });
+
+  it('never overrides NO_COLOR, a dumb terminal or an explicit FORCE_COLOR', () => {
+    expect(depth({ ...appleTerminal, COLORTERM: 'truecolor', NO_COLOR: '1' })).toBe(1);
+    expect(depth({ TERM: 'dumb', COLORTERM: 'truecolor' })).toBe(1);
+    expect(depth({ ...appleTerminal, COLORTERM: 'truecolor', FORCE_COLOR: '2' })).toBe(8);
+  });
+
+  it('leaves other terminals to Node and falls back when the stream cannot tell', () => {
+    expect(depth({ TERM: 'xterm-256color', COLORTERM: 'truecolor' })).toBe(node.getColorDepth({ TERM: 'xterm-256color', COLORTERM: 'truecolor' }));
+    expect(depth({ TERM: 'xterm-256color' })).toBe(8);
+    expect(terminalColorDepth({}, {}, 24, tahoe)).toBe(24);
+    expect(terminalColorDepth({}, {}, 4, tahoe)).toBe(4);
   });
 });

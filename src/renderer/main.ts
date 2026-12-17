@@ -8,7 +8,7 @@
 
 import { App, Message } from './App';
 import { compactMark } from './components/mascot';
-import { terminalStyle } from './ansi';
+import { terminalStyle, terminalColorDepth } from './ansi';
 import { StatusInfo } from './components/Status';
 import { runLoginFlow } from './loginFlow';
 import { firstRunProviders } from './firstRunProviders';
@@ -586,7 +586,7 @@ export async function main(): Promise<void> {
   }
   if (launch.kind === 'help') {
     // Keep redirected help (and machine-readable commands such as --version) plain.
-    const mark = process.stdout.isTTY ? terminalStyle(process.stdout.getColorDepth?.() ?? 4)(compactMark()) + ' ' : '';
+    const mark = process.stdout.isTTY ? terminalStyle(terminalColorDepth(process.stdout, process.env, 4))(compactMark()) + ' ' : '';
     console.log(`
 ${mark}Codeep - AI-powered coding assistant TUI
 
